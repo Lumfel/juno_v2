@@ -52,6 +52,7 @@ from .ollama import (
 from .reminders_ticker import ReminderTicker
 from .songs import SongsService, count_line_syllables, find_offline_rhymes
 from .study import StudyService, compute_sm2, parse_cloze
+from .system_fonts import FALLBACK_FONTS, list_system_fonts
 from .translator import SUPPORTED_LANGUAGES, OfflineTranslator, TranslationResult
 from .voice import DEFAULT_WHISPER_DIR, LocalVoiceTranscriber, VoiceTranscriptionResult
 
@@ -95,6 +96,8 @@ __all__ = [
     "SongsService",
     "StudyService",
     "SymSpellIndex",
+    "FALLBACK_FONTS",
+    "list_system_fonts",
     "THINK_OFF",
     "ViterbiPOSTagger",
     "THINK_SWITCH",

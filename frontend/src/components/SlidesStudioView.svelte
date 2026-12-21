@@ -5,6 +5,15 @@
   import SlideCanvas from './SlideCanvas.svelte';
   import WordDictionarySidebar from './WordDictionarySidebar.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
+  import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
+  import FontFamilyPicker from './shared/FontFamilyPicker.svelte';
+  import type { SlidesGalleryTemplate } from './shared/TemplateGalleryStrip.svelte';
+  import SlidesRibbon, {
+    type ArrangeAction,
+    type SlideLayoutPresetId,
+    type SlidesRibbonTab
+  } from './slides/SlidesRibbon.svelte';
+  import SpeakerNotesDrawer from './slides/SpeakerNotesDrawer.svelte';
   import { computeCardAnchor } from '../lib/grammarHighlight';
   import { THEMES as JUNO_THEMES, type ThemeKey } from '../lib/themes';
   import {
@@ -165,13 +174,14 @@
   let redoStack = $state<string[]>([]);
 
   // Ribbon & Inspector UI state
-  let ribbonTab = $state<'home' | 'insert' | 'design' | 'transitions' | 'slideshow'>('home');
+  let ribbonTab = $state<SlidesRibbonTab>('home');
   let sidebarTab = $state<'format' | 'grammar' | 'dictionary' | 'translate'>('format');
   let showAddSlideMenu = $state(false);
   let addSlideMenuPos = $state({ x: 260, y: 150 });
-  let showSmartArtMenu = $state(false);
-  let smartArtPos = $state({ x: 380, y: 150 });
   let showGalleryModal = $state(false);
+  let snapToGrid = $state(false);
+  let showGuides = $state(false);
+  let notesExpanded = $state(false);
 
   function toggleAddSlideMenu(e: MouseEvent) {
     if (showAddSlideMenu) {
@@ -180,19 +190,7 @@
     }
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     addSlideMenuPos = { x: Math.max(12, Math.min(window.innerWidth - 200, r.left)), y: r.bottom + 6 };
-    showSmartArtMenu = false;
     showAddSlideMenu = true;
-  }
-
-  function toggleSmartArtMenu(e: MouseEvent) {
-    if (showSmartArtMenu) {
-      showSmartArtMenu = false;
-      return;
-    }
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    smartArtPos = { x: Math.max(12, Math.min(window.innerWidth - 220, r.left)), y: r.bottom + 6 };
-    showAddSlideMenu = false;
-    showSmartArtMenu = true;
   }
   let galleryItems = $state<GalleryItem[]>([]);
   let pptxInputEl = $state<HTMLInputElement | null>(null);
@@ -365,6 +363,23 @@
       onNotify(`Created "${res.deck.title}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not create deck.');
+    }
+  }
+
+  async function handleCreateFromSlidesTemplate(tpl: SlidesGalleryTemplate) {
+    try {
+      const res = await createDeck({
+        title: tpl.title,
+        dialect,
+        theme_preset: tpl.theme_preset,
+        slides: tpl.buildSlides()
+      });
+      decks = [res.deck, ...decks];
+      selectDeck(res.deck);
+      ribbonTab = 'home';
+      onNotify(`Created "${tpl.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not create deck from template.');
     }
   }
 
@@ -816,12 +831,328 @@
     scheduleSave();
   }
 
+  function snapCoord(val: number, size: number): number {
+    if (!snapToGrid) return val;
+    // Magnetic center snap to 50% first
+    const center = val + size / 2;
+    if (Math.abs(center - 50) <= 1.4) {
+      return Number((50 - size / 2).toFixed(2));
+    }
+    // Snap to 2% grid step
+    return Number((Math.round(val / 2) * 2).toFixed(2));
+  }
+
+  function applyLayoutToActiveSlide(preset: SlideLayoutPresetId) {
+    if (!activeSlide) return;
+    pushUndoSnapshot();
+    const prevTexts = (activeSlide.elements ?? [])
+      .filter((e) => e.kind === 'text' && e.text?.trim())
+      .map((e) => e.text!.trim());
+    const existingHeading = prevTexts[0] || activeSlide.heading || `Slide ${activeSlideIdx + 1}`;
+    const existingBody = prevTexts[1] || 'Key point 1\nKey point 2\nKey point 3';
+    const existingRight = prevTexts[2] || 'Right column point 1\nRight column point 2';
+
+    let nextEls: SlideElement[] = [];
+    let mappedLayout: SlideLayout = 'title_body';
+
+    if (preset === 'blank') {
+      mappedLayout = 'blank';
+      nextEls = [];
+    } else if (preset === 'title') {
+      mappedLayout = 'title';
+      nextEls = [
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'heading',
+          x: 8,
+          y: 28,
+          w: 84,
+          h: 22,
+          z: 1,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingHeading,
+          font_family: 'Georgia',
+          font_size: 44,
+          bold: true,
+          align: 'center'
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'subheading',
+          x: 14,
+          y: 54,
+          w: 72,
+          h: 14,
+          z: 2,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: prevTexts[1] || 'Subtitle · Speaker Name · Date',
+          font_family: 'Segoe UI',
+          font_size: 20,
+          align: 'center'
+        }
+      ];
+    } else if (preset === 'section_header') {
+      mappedLayout = 'title';
+      nextEls = [
+        {
+          id: uid('el'),
+          kind: 'shape',
+          x: 8,
+          y: 34,
+          w: 16,
+          h: 1.8,
+          z: 1,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          shape_kind: 'rect',
+          fill: activeTheme.accent,
+          stroke: activeTheme.accent
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'heading',
+          x: 8,
+          y: 40,
+          w: 84,
+          h: 20,
+          z: 2,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingHeading,
+          font_family: 'Georgia',
+          font_size: 42,
+          bold: true,
+          align: 'left'
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'subheading',
+          x: 8,
+          y: 62,
+          w: 76,
+          h: 12,
+          z: 3,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: prevTexts[1] || 'Section overview and transition cue',
+          font_size: 18,
+          align: 'left'
+        }
+      ];
+    } else if (preset === 'two_column') {
+      mappedLayout = 'two_column';
+      nextEls = [
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'heading',
+          x: 6,
+          y: 8,
+          w: 88,
+          h: 13,
+          z: 1,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingHeading,
+          font_family: 'Georgia',
+          font_size: 32,
+          bold: true
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'body',
+          x: 6,
+          y: 26,
+          w: 42,
+          h: 62,
+          z: 2,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingBody,
+          font_size: 18,
+          bullets: true
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'body_right',
+          x: 52,
+          y: 26,
+          w: 42,
+          h: 62,
+          z: 3,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingRight,
+          font_size: 18,
+          bullets: true
+        }
+      ];
+    } else if (preset === 'comparison') {
+      mappedLayout = 'two_column';
+      nextEls = [
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'heading',
+          x: 6,
+          y: 7,
+          w: 88,
+          h: 12,
+          z: 1,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingHeading,
+          font_family: 'Georgia',
+          font_size: 32,
+          bold: true
+        },
+        {
+          id: uid('el'),
+          kind: 'shape',
+          x: 6,
+          y: 22,
+          w: 42,
+          h: 66,
+          z: 1,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          shape_kind: 'rounded',
+          fill: activeTheme.surface,
+          stroke: activeTheme.muted,
+          stroke_width: 2
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'body',
+          x: 9,
+          y: 26,
+          w: 36,
+          h: 58,
+          z: 2,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: `Option A\n${existingBody}`,
+          font_size: 18
+        },
+        {
+          id: uid('el'),
+          kind: 'shape',
+          x: 52,
+          y: 22,
+          w: 42,
+          h: 66,
+          z: 1,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          shape_kind: 'rounded',
+          fill: activeTheme.surface,
+          stroke: activeTheme.accent,
+          stroke_width: 3
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'body_right',
+          x: 55,
+          y: 26,
+          w: 36,
+          h: 58,
+          z: 2,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: `Option B\n${existingRight}`,
+          font_size: 18
+        }
+      ];
+    } else {
+      mappedLayout = 'title_body';
+      nextEls = [
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'heading',
+          x: 6,
+          y: 8,
+          w: 88,
+          h: 13,
+          z: 1,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingHeading,
+          font_family: 'Georgia',
+          font_size: 32,
+          bold: true
+        },
+        {
+          id: uid('el'),
+          kind: 'text',
+          role: 'body',
+          x: 6,
+          y: 25,
+          w: 88,
+          h: 62,
+          z: 2,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          text: existingBody,
+          font_size: 20,
+          bullets: true
+        }
+      ];
+    }
+
+    slides = slides.map((s, i) =>
+      i === activeSlideIdx
+        ? { ...s, layout: mappedLayout, heading: existingHeading, elements: nextEls }
+        : s
+    );
+    selectedElId = nextEls[0]?.id ?? null;
+    selectedElIds = selectedElId ? [selectedElId] : [];
+    scheduleSave();
+    scheduleGrammarCheck();
+    onNotify(`Applied ${preset.replace('_', ' ')} layout.`);
+  }
+
   function handleUpdateElement(elId: string, patch: Partial<SlideElement>, commit = false) {
     if (!activeSlide) return;
     if (commit) pushUndoSnapshot();
     slides = slides.map((s, i) => {
       if (i !== activeSlideIdx) return s;
-      const nextEls = (s.elements ?? []).map((el) => (el.id === elId ? { ...el, ...patch } : el));
+      const nextEls = (s.elements ?? []).map((el) => {
+        if (el.id !== elId) return el;
+        const resolved: Partial<SlideElement> = { ...patch };
+        if (snapToGrid && resolved.x !== undefined) {
+          resolved.x = snapCoord(resolved.x, resolved.w ?? el.w);
+        }
+        if (snapToGrid && resolved.y !== undefined) {
+          resolved.y = snapCoord(resolved.y, resolved.h ?? el.h);
+        }
+        return { ...el, ...resolved };
+      });
       const firstTxt = nextEls.find((e) => e.kind === 'text' && e.text?.trim())?.text?.split('\n')[0];
       return { ...s, heading: firstTxt || s.heading, elements: nextEls };
     });
@@ -1032,9 +1363,12 @@
       i === activeSlideIdx
         ? {
             ...s,
-            elements: (s.elements ?? []).map((el) =>
-              deltas[el.id] ? { ...el, x: deltas[el.id].x, y: deltas[el.id].y } : el
-            )
+            elements: (s.elements ?? []).map((el) => {
+              if (!deltas[el.id]) return el;
+              const nx = snapToGrid ? snapCoord(deltas[el.id].x, el.w) : deltas[el.id].x;
+              const ny = snapToGrid ? snapCoord(deltas[el.id].y, el.h) : deltas[el.id].y;
+              return { ...el, x: nx, y: ny };
+            })
           }
         : s
     );
@@ -1102,7 +1436,6 @@
   }
 
   function insertSmartArt(preset: 'process' | 'timeline' | 'matrix' | 'cards' | 'kpi') {
-    showSmartArtMenu = false;
     if (!activeSlide) return;
     pushUndoSnapshot();
     let z = Math.max(0, ...(activeSlide.elements ?? []).map((e) => e.z ?? 0));
@@ -1278,28 +1611,139 @@
     scheduleSave();
   }
 
-  function arrangeSelected(action: 'front' | 'back' | 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom') {
-    if (!activeSlide || !selectedEl) return;
+  function arrangeSelected(action: ArrangeAction) {
+    if (!activeSlide) return;
     const els = activeSlide.elements ?? [];
-    if (action === 'front') {
-      const maxZ = Math.max(0, ...els.map((e) => e.z ?? 0));
-      handleUpdateElement(selectedEl.id, { z: maxZ + 1 }, true);
-    } else if (action === 'back') {
-      const minZ = Math.min(1, ...els.map((e) => e.z ?? 1));
-      handleUpdateElement(selectedEl.id, { z: Math.max(0, minZ - 1) }, true);
-    } else if (action === 'left') {
-      handleUpdateElement(selectedEl.id, { x: 4 }, true);
-    } else if (action === 'center') {
-      handleUpdateElement(selectedEl.id, { x: Number(((100 - selectedEl.w) / 2).toFixed(2)) }, true);
-    } else if (action === 'right') {
-      handleUpdateElement(selectedEl.id, { x: Number((96 - selectedEl.w).toFixed(2)) }, true);
-    } else if (action === 'top') {
-      handleUpdateElement(selectedEl.id, { y: 4 }, true);
-    } else if (action === 'middle') {
-      handleUpdateElement(selectedEl.id, { y: Number(((100 - selectedEl.h) / 2).toFixed(2)) }, true);
-    } else if (action === 'bottom') {
-      handleUpdateElement(selectedEl.id, { y: Number((96 - selectedEl.h).toFixed(2)) }, true);
+    const selSet = new Set(selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : []);
+    const targets = els.filter((e) => selSet.has(e.id) && !e.locked);
+
+    // Layering (Bring to Front, Bring Forward, Send Backward, Send to Back)
+    if (action === 'front' || action === 'back' || action === 'forward' || action === 'backward') {
+      if (!selectedEl) return;
+      const sorted = [...els].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+      const idx = sorted.findIndex((e) => e.id === selectedEl.id);
+      if (idx === -1) return;
+      if (action === 'front') {
+        const maxZ = Math.max(0, ...els.map((e) => e.z ?? 0));
+        handleUpdateElement(selectedEl.id, { z: maxZ + 1 }, true);
+      } else if (action === 'back') {
+        const minZ = Math.min(1, ...els.map((e) => e.z ?? 1));
+        handleUpdateElement(selectedEl.id, { z: Math.max(0, minZ - 1) }, true);
+      } else if (action === 'forward' && idx < sorted.length - 1) {
+        pushUndoSnapshot();
+        const above = sorted[idx + 1];
+        const curZ = selectedEl.z ?? idx;
+        const aboveZ = above.z ?? idx + 1;
+        const nextCurZ = aboveZ >= curZ ? aboveZ + 1 : curZ + 1;
+        slides = slides.map((s, i) =>
+          i === activeSlideIdx
+            ? {
+                ...s,
+                elements: (s.elements ?? []).map((e) =>
+                  e.id === selectedEl.id ? { ...e, z: nextCurZ } : e.id === above.id ? { ...e, z: curZ } : e
+                )
+              }
+            : s
+        );
+        scheduleSave();
+      } else if (action === 'backward' && idx > 0) {
+        pushUndoSnapshot();
+        const below = sorted[idx - 1];
+        const curZ = selectedEl.z ?? idx;
+        const belowZ = below.z ?? idx - 1;
+        const nextCurZ = Math.max(0, belowZ <= curZ ? belowZ - 1 : curZ - 1);
+        slides = slides.map((s, i) =>
+          i === activeSlideIdx
+            ? {
+                ...s,
+                elements: (s.elements ?? []).map((e) =>
+                  e.id === selectedEl.id ? { ...e, z: nextCurZ } : e.id === below.id ? { ...e, z: curZ } : e
+                )
+              }
+            : s
+        );
+        scheduleSave();
+      }
+      return;
     }
+
+    // Distribute Horizontally / Vertically (3+ selected objects, or all unlocked on slide)
+    if (action === 'dist_h' || action === 'dist_v') {
+      const pool = targets.length >= 3 ? targets : els.filter((e) => !e.locked);
+      if (pool.length < 3) {
+        onNotify('Select at least 3 objects to distribute evenly.');
+        return;
+      }
+      pushUndoSnapshot();
+      const sorted = [...pool].sort((a, b) => (action === 'dist_h' ? a.x - b.x : a.y - b.y));
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      const updates: Record<string, { x?: number; y?: number }> = {};
+
+      if (action === 'dist_h') {
+        const totalSpan = last.x + last.w - first.x;
+        const totalW = sorted.reduce((acc, el) => acc + el.w, 0);
+        const gap = (totalSpan - totalW) / (sorted.length - 1);
+        let cursor = first.x;
+        for (const el of sorted) {
+          updates[el.id] = { x: Number(cursor.toFixed(2)) };
+          cursor += el.w + gap;
+        }
+      } else {
+        const totalSpan = last.y + last.h - first.y;
+        const totalH = sorted.reduce((acc, el) => acc + el.h, 0);
+        const gap = (totalSpan - totalH) / (sorted.length - 1);
+        let cursor = first.y;
+        for (const el of sorted) {
+          updates[el.id] = { y: Number(cursor.toFixed(2)) };
+          cursor += el.h + gap;
+        }
+      }
+
+      slides = slides.map((s, i) =>
+        i === activeSlideIdx
+          ? {
+              ...s,
+              elements: (s.elements ?? []).map((el) => (updates[el.id] ? { ...el, ...updates[el.id] } : el))
+            }
+          : s
+      );
+      scheduleSave();
+      onNotify(action === 'dist_h' ? 'Distributed horizontally.' : 'Distributed vertically.');
+      return;
+    }
+
+    if (targets.length === 0) return;
+
+    // Single selection aligns to slide canvas; multi-selection aligns relative to selection bounding box
+    const multi = targets.length > 1;
+    const minX = multi ? Math.min(...targets.map((e) => e.x)) : 4;
+    const maxX = multi ? Math.max(...targets.map((e) => e.x + e.w)) : 96;
+    const midX = (minX + maxX) / 2;
+    const minY = multi ? Math.min(...targets.map((e) => e.y)) : 4;
+    const maxY = multi ? Math.max(...targets.map((e) => e.y + e.h)) : 96;
+    const midY = (minY + maxY) / 2;
+
+    pushUndoSnapshot();
+    const tSet = new Set(targets.map((t) => t.id));
+    slides = slides.map((s, i) =>
+      i === activeSlideIdx
+        ? {
+            ...s,
+            elements: (s.elements ?? []).map((el) => {
+              if (!tSet.has(el.id)) return el;
+              if (action === 'left') return { ...el, x: Number(minX.toFixed(2)) };
+              if (action === 'center') return { ...el, x: Number((midX - el.w / 2).toFixed(2)) };
+              if (action === 'right') return { ...el, x: Number((maxX - el.w).toFixed(2)) };
+              if (action === 'top') return { ...el, y: Number(minY.toFixed(2)) };
+              if (action === 'middle') return { ...el, y: Number((midY - el.h / 2).toFixed(2)) };
+              if (action === 'bottom') return { ...el, y: Number((maxY - el.h).toFixed(2)) };
+              return el;
+            })
+          }
+        : s
+    );
+    scheduleSave();
   }
 
   // Table & Chart data mutators in Format Inspector
@@ -1691,8 +2135,9 @@
       return;
     }
 
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    const targetEl = e.target as HTMLElement | null;
+    const tag = targetEl?.tagName;
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(targetEl?.isContentEditable);
     if (typing) return;
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -1711,7 +2156,8 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
       e.preventDefault();
       const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
-      duplicateElementIds(ids);
+      if (ids.length > 0) duplicateElementIds(ids);
+      else duplicateActiveSlide();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (selectedElId || selectedElIds.length > 0) {
         e.preventDefault();
@@ -1913,261 +2359,90 @@
       </div>
     </div>
 
-    <!-- Tabbed PowerPoint Ribbon -->
-    <div class="ribbon-shell hairline-b">
-      <div class="ribbon-tabs">
-        <button type="button" class="rib-tab" class:active={ribbonTab === 'home'} onclick={() => (ribbonTab = 'home')}>Home</button>
-        <button type="button" class="rib-tab" class:active={ribbonTab === 'insert'} onclick={() => (ribbonTab = 'insert')}>Insert</button>
-        <button type="button" class="rib-tab" class:active={ribbonTab === 'design'} onclick={() => (ribbonTab = 'design')}>Design</button>
-        <button type="button" class="rib-tab" class:active={ribbonTab === 'transitions'} onclick={() => (ribbonTab = 'transitions')}>Transitions</button>
-        <button type="button" class="rib-tab" class:active={ribbonTab === 'slideshow'} onclick={() => (ribbonTab = 'slideshow')}>Slide Show</button>
-      </div>
-
-      <div class="ribbon-strip">
-        {#if ribbonTab === 'home'}
-          <div class="rib-group rel-wrap">
-            <button
-              type="button"
-              class="fmt-btn inner-fill"
-              onclick={toggleAddSlideMenu}
-            >
-              + New Slide ▾
-            </button>
-            <button type="button" class="fmt-btn inner-fill" onclick={duplicateActiveSlide}>Duplicate</button>
-          </div>
-
-          <div class="rib-group">
-            <button type="button" class="fmt-btn inner-fill" disabled={undoStack.length === 0} title="Undo (Ctrl+Z)" onclick={handleUndo}>↶</button>
-            <button type="button" class="fmt-btn inner-fill" disabled={redoStack.length === 0} title="Redo (Ctrl+Y)" onclick={handleRedo}>↷</button>
-          </div>
-
-          {#if selectedEl && selectedEl.kind === 'text'}
-            <div class="rib-group">
-              <button
-                type="button"
-                class="fmt-btn inner-fill"
-                class:active-pill={selectedEl.bold}
-                onclick={() => handleUpdateElement(selectedEl.id, { bold: !selectedEl.bold }, true)}
-              ><strong>B</strong></button>
-              <button
-                type="button"
-                class="fmt-btn inner-fill"
-                class:active-pill={selectedEl.italic}
-                onclick={() => handleUpdateElement(selectedEl.id, { italic: !selectedEl.italic }, true)}
-              ><em>I</em></button>
-              <button
-                type="button"
-                class="fmt-btn inner-fill"
-                class:active-pill={selectedEl.underline}
-                onclick={() => handleUpdateElement(selectedEl.id, { underline: !selectedEl.underline }, true)}
-              ><u>U</u></button>
-              <button
-                type="button"
-                class="fmt-btn inner-fill"
-                class:active-pill={selectedEl.bullets}
-                onclick={() => handleUpdateElement(selectedEl.id, { bullets: !selectedEl.bullets }, true)}
-              >• Bullets</button>
-              <button type="button" class="fmt-btn inner-fill" onclick={() => handleUpdateElement(selectedEl.id, { align: 'left' }, true)}>≡L</button>
-              <button type="button" class="fmt-btn inner-fill" onclick={() => handleUpdateElement(selectedEl.id, { align: 'center' }, true)}>≡C</button>
-              <button type="button" class="fmt-btn inner-fill" onclick={() => handleUpdateElement(selectedEl.id, { align: 'right' }, true)}>≡R</button>
-            </div>
-          {/if}
-
-          {#if selectedEl}
-            <div class="rib-group">
-              <button type="button" class="fmt-btn inner-fill" onclick={() => arrangeSelected('front')}>↑ Front</button>
-              <button type="button" class="fmt-btn inner-fill" onclick={() => arrangeSelected('back')}>↓ Back</button>
-              <button type="button" class="fmt-btn inner-fill" onclick={() => arrangeSelected('center')}>Center X</button>
-              <button
-                type="button"
-                class="fmt-btn inner-fill"
-                onclick={() => handleUpdateElement(selectedEl.id, { locked: !selectedEl.locked }, true)}
-              >{selectedEl.locked ? '🔓 Unlock' : '🔒 Lock'}</button>
-              <button type="button" class="fmt-btn inner-fill danger-btn" onclick={deleteSelectedElement}>Delete</button>
-            </div>
-          {:else}
-            <span class="rib-hint">Click any object on the slide to move, resize, rotate, or format it (double-click text to type).</span>
-          {/if}
-        {:else if ribbonTab === 'insert'}
-          <div class="rib-group">
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertTextBox()}>T Text Box</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('rounded')}>▢ Rounded</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('rect')}>▭ Rect</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('circle')}>◯ Circle</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('arrow')}>➜ Arrow</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('callout')}>💬 Callout</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('triangle')}>△ Triangle</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('diamond')}>◇ Diamond</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('star')}>★ Star</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('badge')}>⬭ Pill</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('line')}>― Line</button>
-          </div>
-          <div class="rib-group">
-            <button type="button" class="fmt-btn inner-fill" onclick={toggleSmartArtMenu}>❖ SmartArt ▾</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => imgInputEl?.click()}>🖼 Upload Image</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={openGalleryModal}>🎨 3D Gallery</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={insertTable}>▦ Table</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertChart('bar')}>📊 Bar Chart</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertChart('line')}>📈 Line Chart</button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => insertChart('donut')}>🍩 Donut Chart</button>
-          </div>
-        {:else if ribbonTab === 'design'}
-          <div class="rib-group theme-swatches">
-            {#each THEME_KEYS as tk}
-              {@const spec = THEMES[tk]}
-              <button
-                type="button"
-                class="theme-chip inner-fill"
-                class:active-pill={themePreset === tk}
-                onclick={() => {
-                  themePreset = tk;
-                  scheduleSave();
-                }}
-              >
-                <span class="chip-dot" style="background:{spec.bg}; border-color:{spec.accent};"></span>
-                <span>{spec.name}</span>
-              </button>
-            {/each}
-          </div>
-          {#if activeSlide}
-            <div class="rib-group">
-              <span class="rib-lbl">Slide BG</span>
-              <input
-                type="color"
-                class="color-inp"
-                value={activeSlide.background?.color || activeTheme.bg}
-                oninput={(e) =>
-                  updateActiveSlide({
-                    background: {
-                      color: (e.currentTarget as HTMLInputElement).value,
-                      gradient: '',
-                      image_filename: ''
-                    }
-                  })}
-              />
-              <select
-                class="rib-sel inner-fill"
-                aria-label="Gradient background"
-                value={activeSlide.background?.gradient || ''}
-                onchange={(e) =>
-                  updateActiveSlide({
-                    background: {
-                      color: '',
-                      gradient: (e.currentTarget as HTMLSelectElement).value,
-                      image_filename: ''
-                    }
-                  })}
-              >
-                {#each GRADIENT_PRESETS as g}
-                  <option value={g.css}>{g.label}</option>
-                {/each}
-              </select>
-              <button
-                type="button"
-                class="fmt-btn inner-fill"
-                onclick={() => {
-                  pushUndoSnapshot();
-                  const bg = { ...(activeSlide.background ?? { color: '', gradient: '', image_filename: '' }) };
-                  const ftr = activeSlide.footer_text ?? '';
-                  const showNum = Boolean(activeSlide.show_slide_number);
-                  slides = slides.map((s) => ({ ...s, background: { ...bg }, footer_text: ftr, show_slide_number: showNum }));
-                  scheduleSave();
-                  onNotify('Applied background, footer & slide numbers to all slides.');
-                }}
-              >
-                Apply to All
-              </button>
-              <label class="rib-chk">
-                <input
-                  type="checkbox"
-                  checked={Boolean(activeSlide.show_slide_number)}
-                  onchange={(e) => updateActiveSlide({ show_slide_number: (e.currentTarget as HTMLInputElement).checked })}
-                />
-                Slide #
-              </label>
-              <input
-                type="text"
-                class="rib-sel inner-fill"
-                style="width:128px;"
-                placeholder="Master footer..."
-                value={activeSlide.footer_text ?? ''}
-                oninput={(e) => updateActiveSlide({ footer_text: (e.currentTarget as HTMLInputElement).value }, false)}
-              />
-            </div>
-          {/if}
-        {:else if ribbonTab === 'transitions'}
-          {#if activeSlide}
-            <div class="rib-group">
-              {#each (['none', 'fade', 'slide', 'zoom'] as SlideTransition[]) as tr}
-                <button
-                  type="button"
-                  class="fmt-btn inner-fill"
-                  class:active-pill={(activeSlide.transition || 'fade') === tr}
-                  onclick={() => updateActiveSlide({ transition: tr })}
-                >
-                  {tr.toUpperCase()}
-                </button>
-              {/each}
-              <span class="rib-lbl">Duration: {activeSlide.transition_ms ?? 420}ms</span>
-              <input
-                type="range"
-                min="150"
-                max="1200"
-                step="50"
-                value={activeSlide.transition_ms ?? 420}
-                oninput={(e) =>
-                  updateActiveSlide({ transition_ms: Number((e.currentTarget as HTMLInputElement).value) }, false)}
-              />
-              <button
-                type="button"
-                class="fmt-btn inner-fill"
-                onclick={() => {
-                  pushUndoSnapshot();
-                  const tr = activeSlide.transition ?? 'fade';
-                  const ms = activeSlide.transition_ms ?? 420;
-                  slides = slides.map((s) => ({ ...s, transition: tr, transition_ms: ms }));
-                  scheduleSave();
-                  onNotify(`Applied ${tr.toUpperCase()} transition to all slides.`);
-                }}
-              >
-                Apply to All
-              </button>
-            </div>
-          {/if}
-        {:else}
-          <div class="rib-group">
-            <button type="button" class="orange-pop-cta rail-cta" onclick={() => startPresenter(true)}>
-              ▶ Play from Start
-            </button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => startPresenter(false)}>
-              ▶ Play from Slide {activeSlideIdx + 1}
-            </button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => pptxInputEl?.click()}>
-              📥 Import .pptx
-            </button>
-            <button type="button" class="fmt-btn inner-fill" onclick={handleExportPptx}>
-              📤 Export .pptx
-            </button>
-            <button type="button" class="fmt-btn inner-fill" onclick={() => window.print()}>
-              🖨 Print / PDF Handouts
-            </button>
-            <select
-              class="rib-sel inner-fill"
-              aria-label="Deck dialect"
-              value={dialect}
-              onchange={(e) => {
-                dialect = (e.currentTarget as HTMLSelectElement).value as DialectCode;
-                scheduleSave();
-                void runSlideGrammar();
-              }}
-            >
-              <option value="en-US">en-US</option>
-              <option value="en-GB">en-GB</option>
-            </select>
-          </div>
-        {/if}
-      </div>
-    </div>
+    <!-- Clean Icon-First PowerPoint Ribbon (extracted component) -->
+    <SlidesRibbon
+      {ribbonTab}
+      {activeSlide}
+      {activeSlideIdx}
+      {selectedEl}
+      selectedCount={selectedElIds.length > 0 ? selectedElIds.length : selectedElId ? 1 : 0}
+      hasClipboard={clipboardEls.length > 0}
+      canUndo={undoStack.length > 0}
+      canRedo={redoStack.length > 0}
+      {snapToGrid}
+      {showGuides}
+      {themePreset}
+      themeKeys={THEME_KEYS}
+      themes={THEMES}
+      {activeTheme}
+      gradientPresets={GRADIENT_PRESETS}
+      {dialect}
+      onTabChange={(t) => (ribbonTab = t)}
+      onNewBlankDeck={handleNewDeck}
+      onSelectTemplate={handleCreateFromSlidesTemplate}
+      onImportPptx={() => pptxInputEl?.click()}
+      onExportPptx={handleExportPptx}
+      onPrintPdf={() => window.print()}
+      onToggleAddSlideMenu={toggleAddSlideMenu}
+      onDuplicateSlide={duplicateActiveSlide}
+      onApplyLayout={applyLayoutToActiveSlide}
+      onUndo={handleUndo}
+      onRedo={handleRedo}
+      onCopyEl={copySelectedElements}
+      onPasteEl={pasteClipboardElements}
+      onDuplicateEl={() => {
+        const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
+        duplicateElementIds(ids);
+      }}
+      onUpdateEl={(patch) => {
+        if (selectedEl) handleUpdateElement(selectedEl.id, patch, true);
+      }}
+      onArrange={arrangeSelected}
+      onToggleSnap={() => {
+        snapToGrid = !snapToGrid;
+        onNotify(snapToGrid ? 'Snap-to-grid enabled (2% grid + center).' : 'Snap-to-grid disabled.');
+      }}
+      onToggleGuides={() => (showGuides = !showGuides)}
+      onDeleteEl={deleteSelectedElement}
+      onInsertTextBox={() => insertTextBox()}
+      onInsertShape={insertShape}
+      onInsertSmartArt={insertSmartArt}
+      onUploadImage={() => imgInputEl?.click()}
+      onOpenGallery={openGalleryModal}
+      onInsertTable={insertTable}
+      onInsertChart={insertChart}
+      onSelectTheme={(tk) => {
+        themePreset = tk;
+        scheduleSave();
+      }}
+      onUpdateSlide={updateActiveSlide}
+      onApplyDesignToAll={() => {
+        if (!activeSlide) return;
+        pushUndoSnapshot();
+        const bg = { ...(activeSlide.background ?? { color: '', gradient: '', image_filename: '' }) };
+        const ftr = activeSlide.footer_text ?? '';
+        const showNum = Boolean(activeSlide.show_slide_number);
+        slides = slides.map((s) => ({ ...s, background: { ...bg }, footer_text: ftr, show_slide_number: showNum }));
+        scheduleSave();
+        onNotify('Applied background, footer & slide numbers to all slides.');
+      }}
+      onApplyTransitionToAll={() => {
+        if (!activeSlide) return;
+        pushUndoSnapshot();
+        const tr = activeSlide.transition ?? 'fade';
+        const ms = activeSlide.transition_ms ?? 420;
+        slides = slides.map((s) => ({ ...s, transition: tr, transition_ms: ms }));
+        scheduleSave();
+        onNotify(`Applied ${tr.toUpperCase()} transition to all slides.`);
+      }}
+      onPlayFromStart={() => startPresenter(true)}
+      onPlayFromCurrent={() => startPresenter(false)}
+      onChangeDialect={(d) => {
+        dialect = d;
+        scheduleSave();
+        void runSlideGrammar();
+      }}
+    />
 
     <!-- Main 16:9 Interactive Stage OR Slide Sorter Light-Table -->
     <div class="stage-viewport">
@@ -2202,7 +2477,7 @@
           {/each}
         </div>
       {:else if activeSlide}
-        <div class="stage-frame">
+        <div class="stage-frame" class:grid-active={snapToGrid}>
           <SlideCanvas
             slide={activeSlide}
             theme={activeTheme}
@@ -2240,25 +2515,31 @@
               };
             }}
           />
+          {#if snapToGrid}
+            <div class="stage-grid-overlay" aria-hidden="true"></div>
+          {/if}
+          {#if showGuides}
+            <div class="stage-guides-overlay" aria-hidden="true">
+              <span class="guide-v"></span>
+              <span class="guide-h"></span>
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
 
-    <!-- Speaker Notes Strip -->
+    <!-- Collapsible Speaker Notes Drawer (exported natively to .pptx slide notes) -->
     {#if activeSlide}
-      <div class="notes-strip hairline-t">
-        <span class="notes-lbl">Speaker Notes · Slide {activeSlideIdx + 1}/{slides.length}</span>
-        <textarea
-          class="notes-area inner-fill"
-          rows="2"
-          placeholder="Presenter cues and talking points (exported to PowerPoint Notes & visible in Presenter Mode)..."
-          value={activeSlide.notes}
-          oninput={(e) => {
-            updateActiveSlide({ notes: (e.currentTarget as HTMLTextAreaElement).value }, false);
-            scheduleGrammarCheck();
-          }}
-        ></textarea>
-      </div>
+      <SpeakerNotesDrawer
+        slideNumber={activeSlideIdx + 1}
+        totalSlides={slides.length}
+        notes={activeSlide.notes}
+        bind:expanded={notesExpanded}
+        onInput={(val) => {
+          updateActiveSlide({ notes: val }, false);
+          scheduleGrammarCheck();
+        }}
+      />
     {/if}
   </div>
 
@@ -2367,16 +2648,12 @@
                 onblur={() => handleUpdateElement(selectedEl.id, {}, true)}
               ></textarea>
               <div class="prop-row">
-                <select
-                  class="rib-sel inner-fill"
+                <FontFamilyPicker
+                  compact={true}
                   value={selectedEl.font_family || 'Segoe UI'}
-                  onchange={(e) => handleUpdateElement(selectedEl.id, { font_family: (e.currentTarget as HTMLSelectElement).value }, true)}
-                >
-                  <option value="Segoe UI">Segoe UI</option>
-                  <option value="Georgia">Georgia Serif</option>
-                  <option value="Inter">Inter Sans</option>
-                  <option value="Consolas">Monospace</option>
-                </select>
+                  title="System font family"
+                  onChange={(fam) => handleUpdateElement(selectedEl.id, { font_family: fam }, true)}
+                />
                 <input
                   type="number"
                   min="10"
@@ -2387,9 +2664,21 @@
                 />
               </div>
               <div class="prop-row">
-                <label class="col-lbl">Text <input type="color" value={selectedEl.color || activeTheme.ink} oninput={(e) => handleUpdateElement(selectedEl.id, { color: (e.currentTarget as HTMLInputElement).value }, false)} /></label>
-                <label class="col-lbl">Fill <input type="color" value={selectedEl.bg_color || activeTheme.bg} oninput={(e) => handleUpdateElement(selectedEl.id, { bg_color: (e.currentTarget as HTMLInputElement).value }, false)} /></label>
-                <button type="button" class="mini-act" onclick={() => handleUpdateElement(selectedEl.id, { bg_color: '' }, true)}>Clear BG</button>
+                <ColorPalettePicker
+                  value={selectedEl.color || activeTheme.ink}
+                  variant="text"
+                  title="Text color palettes"
+                  onChange={(hex) => handleUpdateElement(selectedEl.id, { color: hex }, true)}
+                />
+                <ColorPalettePicker
+                  value={selectedEl.bg_color || activeTheme.bg}
+                  variant="swatch"
+                  label="Fill"
+                  title="Text box fill palettes"
+                  allowClear={true}
+                  onChange={(hex) => handleUpdateElement(selectedEl.id, { bg_color: hex }, true)}
+                  onClear={() => handleUpdateElement(selectedEl.id, { bg_color: '' }, true)}
+                />
               </div>
             </div>
           {:else if selectedEl.kind === 'shape'}
@@ -2419,8 +2708,20 @@
                 oninput={(e) => handleUpdateElement(selectedEl.id, { text: (e.currentTarget as HTMLInputElement).value }, false)}
               />
               <div class="prop-row">
-                <label class="col-lbl">Fill <input type="color" value={selectedEl.fill || '#1E3A5F'} oninput={(e) => handleUpdateElement(selectedEl.id, { fill: (e.currentTarget as HTMLInputElement).value }, false)} /></label>
-                <label class="col-lbl">Stroke <input type="color" value={selectedEl.stroke || '#FF7A3D'} oninput={(e) => handleUpdateElement(selectedEl.id, { stroke: (e.currentTarget as HTMLInputElement).value }, false)} /></label>
+                <ColorPalettePicker
+                  value={selectedEl.fill || '#1E3A5F'}
+                  variant="swatch"
+                  label="Fill"
+                  title="Shape fill color palettes"
+                  onChange={(hex) => handleUpdateElement(selectedEl.id, { fill: hex }, true)}
+                />
+                <ColorPalettePicker
+                  value={selectedEl.stroke || '#FF7A3D'}
+                  variant="swatch"
+                  label="Stroke"
+                  title="Shape border color palettes"
+                  onChange={(hex) => handleUpdateElement(selectedEl.id, { stroke: hex }, true)}
+                />
               </div>
             </div>
           {:else if selectedEl.kind === 'image'}
@@ -2445,7 +2746,13 @@
                 <button type="button" class="fmt-btn inner-fill" onclick={() => tableMutate('addCol')}>+ Col</button>
                 <button type="button" class="fmt-btn inner-fill" onclick={() => tableMutate('delCol')}>− Col</button>
               </div>
-              <label class="col-lbl">Header Accent <input type="color" value={selectedEl.accent_color || activeTheme.accent} oninput={(e) => handleUpdateElement(selectedEl.id, { accent_color: (e.currentTarget as HTMLInputElement).value }, false)} /></label>
+              <ColorPalettePicker
+                value={selectedEl.accent_color || activeTheme.accent}
+                variant="swatch"
+                label="Header Accent"
+                title="Table header accent palettes"
+                onChange={(hex) => handleUpdateElement(selectedEl.id, { accent_color: hex }, true)}
+              />
               <p class="fmt-empty">Click any cell directly on the slide canvas to edit its value.</p>
             </div>
           {:else if selectedEl.kind === 'chart'}
@@ -2573,7 +2880,7 @@
   </aside>
 </section>
 
-<!-- Unclipped Fixed-Position New Slide Layout Picker & SmartArt Presets -->
+<!-- Unclipped Fixed-Position New Slide Layout Picker -->
 {#if showAddSlideMenu}
   <div class="pop-backdrop" role="presentation" onclick={() => (showAddSlideMenu = false)}></div>
   <div
@@ -2585,20 +2892,6 @@
         {lay.label}
       </button>
     {/each}
-  </div>
-{/if}
-
-{#if showSmartArtMenu}
-  <div class="pop-backdrop" role="presentation" onclick={() => (showSmartArtMenu = false)}></div>
-  <div
-    class="layout-menu"
-    style="left: {smartArtPos.x}px; top: {smartArtPos.y}px;"
-  >
-    <button type="button" class="drop-item" onclick={() => insertSmartArt('process')}>3-Step Process Flow</button>
-    <button type="button" class="drop-item" onclick={() => insertSmartArt('timeline')}>4-Milestone Timeline</button>
-    <button type="button" class="drop-item" onclick={() => insertSmartArt('matrix')}>2×2 Priority Matrix</button>
-    <button type="button" class="drop-item" onclick={() => insertSmartArt('cards')}>3-Card Feature Grid</button>
-    <button type="button" class="drop-item" onclick={() => insertSmartArt('kpi')}>KPI Metric Banner</button>
   </div>
 {/if}
 
@@ -3046,45 +3339,6 @@
   .ai-opt-btn {
     border-color: rgba(249, 115, 22, 0.45);
   }
-  .ribbon-shell {
-    display: flex;
-    flex-direction: column;
-  }
-  .ribbon-tabs {
-    display: flex;
-    gap: 4px;
-    padding: 5px 14px 0;
-  }
-  .rib-tab {
-    background: transparent;
-    border: none;
-    border-bottom: 2px solid transparent;
-    color: var(--muted);
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 5px 10px 6px;
-    cursor: pointer;
-  }
-  .rib-tab.active {
-    color: var(--ink);
-    border-bottom-color: var(--accent, #f97316);
-  }
-  .ribbon-strip {
-    padding: 7px 14px 9px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .rib-group {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex-wrap: wrap;
-  }
-  .rel-wrap {
-    position: relative;
-  }
   .pop-backdrop {
     position: fixed;
     inset: 0;
@@ -3129,53 +3383,14 @@
     opacity: 0.4;
     cursor: default;
   }
-  .fmt-btn.active-pill,
-  .theme-chip.active-pill {
-    border-color: var(--accent, #f97316);
-  }
-  .danger-btn {
-    border-color: rgba(239, 68, 68, 0.45);
-    color: var(--danger-soft, #fca5a5);
-  }
   .rib-sel {
     border-radius: 9px;
     padding: 4px 8px;
     font-size: 11.5px;
     color: var(--ink);
   }
-  .rib-lbl {
-    font-size: 11px;
-    color: var(--muted);
-  }
-  .rib-hint {
-    font-size: 11px;
-    color: var(--muted);
-  }
-  .theme-chip {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 9px;
-    border-radius: 999px;
-    font-size: 11px;
-    color: var(--ink);
-    cursor: pointer;
-  }
-  .chip-dot {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    border: 2px solid;
-  }
-  .color-inp {
-    width: 28px;
-    height: 24px;
-    border: none;
-    background: transparent;
-    cursor: pointer;
-  }
 
-  /* 16:9 Stage Viewport & Notes */
+  /* 16:9 Stage Viewport + Snap Grid & Smart Center Guides */
   .stage-viewport {
     flex: 1;
     min-height: 0;
@@ -3187,28 +3402,39 @@
     overflow: auto;
   }
   .stage-frame {
+    position: relative;
     width: min(100%, 920px);
   }
-  .notes-strip {
-    padding: 8px 14px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .notes-lbl {
-    font-size: 10.5px;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-  .notes-area {
-    width: 100%;
+  .stage-grid-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 40;
+    background-image: radial-gradient(rgba(var(--accent-rgb), 0.35) 1px, transparent 1px);
+    background-size: 4% 7.11%;
     border-radius: 10px;
-    padding: 7px 10px;
-    font-size: 12px;
-    color: var(--ink);
-    resize: none;
-    outline: none;
+  }
+  .stage-guides-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 41;
+  }
+  .guide-v {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1px;
+    border-left: 1px dashed rgba(var(--accent-rgb), 0.6);
+  }
+  .guide-h {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 1px;
+    border-top: 1px dashed rgba(var(--accent-rgb), 0.6);
   }
 
   /* Right Inspector */

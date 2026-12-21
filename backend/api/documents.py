@@ -67,6 +67,13 @@ class VersionCreateRequest(BaseModel):
     label: str = Field(default="Checkpoint", max_length=120)
 
 
+class StoryboardUpdateRequest(BaseModel):
+    scenes: list[dict[str, Any]] | None = None
+    nodes: list[dict[str, Any]] | None = None
+    edges: list[dict[str, Any]] = Field(default_factory=list)
+    viewport: dict[str, Any] | None = None
+
+
 def build_documents_router(docs: DocumentsService) -> APIRouter:
     router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -139,6 +146,25 @@ def build_documents_router(docs: DocumentsService) -> APIRouter:
         if not docs.delete_document(id):
             raise HTTPException(status_code=404, detail=f"Document #{id} not found.")
         return {"deleted": True, "id": id}
+
+    @router.get("/{id}/storyboard")
+    def get_storyboard(id: int) -> dict[str, Any]:
+        sb = docs.get_storyboard(id)
+        if sb is None:
+            raise HTTPException(status_code=404, detail=f"Document #{id} not found.")
+        return {"document_id": id, "storyboard": sb}
+
+    @router.patch("/{id}/storyboard")
+    def update_storyboard(id: int, req: StoryboardUpdateRequest) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "scenes": req.scenes if req.scenes is not None else (req.nodes or []),
+            "edges": req.edges,
+            "viewport": req.viewport or {},
+        }
+        updated = docs.update_storyboard(id, payload)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Document #{id} not found.")
+        return {"document_id": id, "storyboard": updated}
 
     @router.get("/{id}/versions")
     def list_versions(id: int) -> dict[str, Any]:

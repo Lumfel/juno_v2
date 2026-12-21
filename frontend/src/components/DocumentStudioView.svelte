@@ -2,13 +2,14 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import HoverDiffCard from './HoverDiffCard.svelte';
   import WordSongwritingMode from './WordSongwritingMode.svelte';
-  import WordStoryboardPanel from './WordStoryboardPanel.svelte';
+  import WordStoryboardPanel, { normalizeStoryboardGraph, type StoryboardGraph } from './WordStoryboardPanel.svelte';
   import DocumentInspectorDrawer from './word/DocumentInspectorDrawer.svelte';
   import FindReplaceBar from './word/FindReplaceBar.svelte';
   import VersionHistoryDrawer from './word/VersionHistoryDrawer.svelte';
   import WordRibbon, { type WordRibbonTab } from './word/WordRibbon.svelte';
   import WordRulers from './word/WordRulers.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
+  import type { WordGalleryTemplate } from './shared/TemplateGalleryStrip.svelte';
   import { engineScheduler } from '../lib/engineScheduler';
   import { escapeHtml, isSafeHref, isSafeLocalImgSrc, sanitizeDocumentHtml } from '../lib/sanitizeHtml';
   import {
@@ -52,7 +53,6 @@
     type GrammarCheckResult,
     type GrammarFinding,
     type LangCode,
-    type StoryboardScene,
     type TranslationResult,
     type WordDocument
   } from '../lib/bridge';
@@ -107,7 +107,7 @@
   let paraSpaceAfterPx = $state(10);
   let customMargins = $state<DocCustomMargins>({ top_in: 1.0, bottom_in: 1.0, left_in: 1.0, right_in: 1.0 });
   let indents = $state<DocIndents>({ first_line_in: 0.0, hanging_in: 0.0, left_in: 0.0, right_in: 0.0 });
-  let storyboardScenes = $state<StoryboardScene[]>([]);
+  let storyboardGraph = $state<StoryboardGraph>({ scenes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
   let wordGoal = $state(0);
   let comments = $state<DocumentComment[]>([]);
   let footnotesList = $state<Array<{ num: number; text: string }>>([]);
@@ -334,7 +334,7 @@
     currentPageNum = Math.max(1, Math.min(pageCount, idx + 1));
   }
 
-  function jumpToHeading(id: string) {
+  function jumpToHeading(id: string, highlight = false) {
     if (!editorEl) return;
     const target = editorEl.querySelector(`[data-juno-hid="${id}"]`) as HTMLElement | null;
     if (target) {
@@ -347,16 +347,30 @@
         sel.removeAllRanges();
         sel.addRange(range);
       }
+      if (highlight) {
+        target.classList.remove('juno-heading-flash');
+        void target.offsetWidth;
+        target.classList.add('juno-heading-flash');
+        setTimeout(() => target.classList.remove('juno-heading-flash'), 2000);
+      }
       editorEl.focus();
     }
   }
 
-  function jumpToStoryboardAnchor(anchorHeading: string) {
+  async function jumpToStoryboardAnchor(anchorHeading: string) {
     const clean = anchorHeading.trim().toLowerCase();
     if (!clean) return;
-    const hit = outlineItems.find((h) => h.text.toLowerCase().includes(clean));
-    if (hit) jumpToHeading(hit.id);
-    else onNotify(`No heading matching "${anchorHeading}" found yet.`);
+    wordMode = 'document';
+    await tick();
+    refreshOutlineAndCounts();
+    const hit =
+      outlineItems.find((h) => h.text.trim().toLowerCase() === clean) ||
+      outlineItems.find((h) => h.text.trim().toLowerCase().includes(clean));
+    if (hit) {
+      jumpToHeading(hit.id, true);
+    } else {
+      onNotify(`No heading matching "${anchorHeading}" found in this document.`);
+    }
   }
 
   function updateContextualCaretState() {
@@ -417,7 +431,7 @@
         word_goal: wordGoal,
         custom_margins: customMargins,
         indents,
-        storyboard: { scenes: storyboardScenes }
+        storyboard: storyboardGraph as unknown as WordDocument['storyboard']
       });
       documents = documents.map((d) => (d.id === res.document.id ? res.document : d));
       saveState = 'saved';
@@ -450,7 +464,7 @@
     wordGoal = doc.word_goal || 0;
     customMargins = doc.custom_margins ? { ...doc.custom_margins } : { top_in: 1, bottom_in: 1, left_in: 1, right_in: 1 };
     indents = doc.indents ? { ...doc.indents } : { first_line_in: 0, hanging_in: 0, left_in: 0, right_in: 0 };
-    storyboardScenes = doc.storyboard?.scenes ? doc.storyboard.scenes.map((s) => ({ ...s })) : [];
+    storyboardGraph = normalizeStoryboardGraph(doc.storyboard);
     activePopover = null;
     saveState = 'saved';
 
@@ -1110,6 +1124,30 @@
     }
   }
 
+  async function createFromGalleryTemplate(tpl: WordGalleryTemplate) {
+    try {
+      const res = await createDocument({
+        title: tpl.title,
+        content_html: tpl.content_html,
+        dialect,
+        page_size: tpl.page_size,
+        margins: tpl.margins,
+        orientation: tpl.orientation,
+        paper_style: tpl.paper_style,
+        header_text: tpl.header_text,
+        footer_text: tpl.footer_text,
+        line_spacing: tpl.line_spacing
+      });
+      documents = [res.document, ...documents];
+      columns = tpl.columns;
+      ribbonTab = 'home';
+      await selectDocument(res.document);
+      onNotify(`Created "${tpl.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not create from template.');
+    }
+  }
+
   async function createFromTemplate(tpl: DocumentTemplate) {
     try {
       const res = await createDocument({
@@ -1254,8 +1292,11 @@
         aria-selected={wordMode === 'storyboard'}
         class="wm-tab"
         class:active={wordMode === 'storyboard'}
-        onclick={() => (wordMode = 'storyboard')}
-      >Storyboard{storyboardScenes.length > 0 ? ` (${storyboardScenes.length})` : ''}</button>
+        onclick={() => {
+          refreshOutlineAndCounts();
+          wordMode = 'storyboard';
+        }}
+      >Storyboard{storyboardGraph.scenes.length > 0 ? ` (${storyboardGraph.scenes.length})` : ''}</button>
       <button
         type="button"
         role="tab"
@@ -1363,7 +1404,7 @@
 
       <!-- Main Word Pro Viewport -->
       <section class="aerogel-rain word-canvas-shell">
-        {#if !focusMode}
+        {#if !focusMode && wordMode !== 'storyboard'}
           <WordRibbon
             {ribbonTab}
             {fontFamily}
@@ -1395,6 +1436,7 @@
             {rightInspectorOpen}
             onTabChange={(t) => (ribbonTab = t)}
             onNewDoc={() => handleNewDocument(false)}
+            onSelectGalleryTemplate={createFromGalleryTemplate}
             onOpenTemplates={openTemplatesModal}
             onImportFile={() => fileInputEl?.click()}
             onExport={handleExport}
@@ -1527,7 +1569,7 @@
 
         <!-- Find & Replace Bar (`Ctrl+H` / `Ctrl+F`) -->
         <FindReplaceBar
-          open={showFindBar}
+          open={showFindBar && wordMode !== 'storyboard'}
           {findQuery}
           {replaceQuery}
           caseSensitive={findCaseSensitive}
@@ -1555,21 +1597,21 @@
         />
 
         <!-- Inline Micro-Bars (Link / Footnote / Comment) -->
-        {#if showLinkBar}
+        {#if showLinkBar && wordMode !== 'storyboard'}
           <div class="micro-bar hairline-b no-print">
             <input type="url" class="mb-inp inner-fill" bind:value={linkUrlInput} placeholder="https://…" />
             <button type="button" class="mb-btn inner-fill" onclick={confirmInsertLink}>Insert Link</button>
             <button type="button" class="mb-btn inner-fill" onclick={() => (showLinkBar = false)}>×</button>
           </div>
         {/if}
-        {#if showFootnoteBar}
+        {#if showFootnoteBar && wordMode !== 'storyboard'}
           <div class="micro-bar hairline-b no-print">
             <input type="text" class="mb-inp inner-fill" bind:value={footnoteDraftText} placeholder="Footnote text…" />
             <button type="button" class="mb-btn inner-fill" onclick={confirmInsertFootnote}>Insert Footnote</button>
             <button type="button" class="mb-btn inner-fill" onclick={() => (showFootnoteBar = false)}>×</button>
           </div>
         {/if}
-        {#if showCommentBar}
+        {#if showCommentBar && wordMode !== 'storyboard'}
           <div class="micro-bar hairline-b no-print">
             <input type="text" class="mb-inp inner-fill" bind:value={commentDraftText} placeholder="Comment note…" />
             <button type="button" class="mb-btn inner-fill" onclick={confirmAddComment}>Add Comment</button>
@@ -1578,15 +1620,15 @@
         {/if}
 
         <VersionHistoryDrawer
-          open={showVersionsPanel}
+          open={showVersionsPanel && wordMode !== 'storyboard'}
           {versions}
           onSaveCheckpoint={handleSaveCheckpoint}
           onRestore={handleRestoreVersion}
           onClose={() => (showVersionsPanel = false)}
         />
 
-        <!-- Paginated Paper Desk + Synchronized Horizontal & Vertical Rulers -->
-        <div class="desk-host">
+        <!-- Paginated Paper Desk + Synchronized Horizontal & Vertical Rulers (kept mounted for live heading anchors) -->
+        <div class="desk-host" class:hidden-for-storyboard={wordMode === 'storyboard'}>
           {#if showRuler && !focusMode}
             <WordRulers
               {paperWidthPx}
@@ -1696,24 +1738,23 @@
           </div>
         </div>
 
-        <!-- Storyboard Note Progressions Panel -->
+        <!-- Full-Viewport Storyboard Workflow Node Canvas -->
         {#if wordMode === 'storyboard'}
           <WordStoryboardPanel
-            scenes={storyboardScenes}
-            {liveWordCount}
-            {wordGoal}
-            headingOptions={outlineItems.map((h) => h.text)}
+            graph={storyboardGraph}
+            headingOptions={outlineItems}
             onChange={(next) => {
-              storyboardScenes = next;
+              storyboardGraph = next;
               scheduleSave();
             }}
             onJumpAnchor={jumpToStoryboardAnchor}
+            {onNotify}
             onClose={() => (wordMode = 'document')}
           />
         {/if}
 
         <!-- Word-Style Bottom Status Bar -->
-        <footer class="status-bar hairline-t no-print">
+        <footer class="status-bar hairline-t no-print" class:hidden-for-storyboard={wordMode === 'storyboard'}>
           <div class="sb-left">
             <span>Page {currentPageNum} of {pageCount}</span>
             <span class="sep">·</span>
@@ -2209,6 +2250,15 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+  .hidden-for-storyboard {
+    display: none !important;
+  }
+  :global(.word-paper .juno-heading-flash) {
+    border-radius: 6px;
+    background: rgba(var(--accent-rgb), 0.24);
+    box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.22);
+    transition: background 0.4s ease, box-shadow 0.4s ease;
   }
   /* Neutral MS-Word-style desk surface with safe block scroll (zero left-edge flex clipping!) */
   .paper-scroll {

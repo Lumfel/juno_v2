@@ -56,6 +56,38 @@ export interface HealthInfo {
   ollama_url: string;
 }
 
+export interface SystemFontsResponse {
+  fonts: string[];
+  count: number;
+  platform: string;
+  used_ai: boolean;
+}
+
+export const STARTER_FONTS: string[] = [
+  'Arial',
+  'Calibri',
+  'Cambria',
+  'Consolas',
+  'Courier New',
+  'Georgia',
+  'Inter',
+  'Segoe UI',
+  'Tahoma',
+  'Times New Roman',
+  'Trebuchet MS',
+  'Verdana'
+];
+
+let _cachedFontsPromise: Promise<string[]> | null = null;
+
+export function getSystemFonts(): Promise<string[]> {
+  if (_cachedFontsPromise) return _cachedFontsPromise;
+  _cachedFontsPromise = apiFetch<SystemFontsResponse>('/api/system/fonts')
+    .then((res) => (Array.isArray(res.fonts) && res.fonts.length > 0 ? res.fonts : STARTER_FONTS))
+    .catch(() => STARTER_FONTS);
+  return _cachedFontsPromise;
+}
+
 export interface TaskItem {
   id: number;
   workspace_id: number;

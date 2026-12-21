@@ -81,12 +81,25 @@
   let lastHoverCandidateId: string | null = null;
 
   // Phase 3 Authoritative Offline Dictionary (`data/dictionary.db`, FTS5)
+  interface PackImportSummary {
+    filename: string;
+    added: number;
+    updated: number;
+    skipped: number;
+    total_entries: number;
+    elapsed_ms?: number;
+  }
+
   let dictQuery = $state('');
   let dictLang = $state<'all' | DictionaryLang>('all');
   let dictEntries = $state<DictionaryEntry[]>([]);
   let dictStats = $state<DictionaryStats | null>(null);
   let dictElapsedMs = $state('0.0');
   let dictPackInputEl = $state<HTMLInputElement | null>(null);
+  let dictImporting = $state(false);
+  let dictImportingName = $state('');
+  let dictDragActive = $state(false);
+  let dictLastImport = $state<PackImportSummary | null>(null);
   let showAddDictForm = $state(false);
   let newDictWord = $state('');
   let newDictLang = $state<DictionaryLang>('en');
@@ -300,18 +313,58 @@
     }
   }
 
+  async function processDictPackFile(file: File) {
+    if (dictImporting) return;
+    dictImporting = true;
+    dictImportingName = file.name;
+    try {
+      const res = (await importDictionaryPack(file)) as {
+        imported: number;
+        added?: number;
+        updated?: number;
+        skipped: number;
+        total_entries: number;
+        by_lang?: Record<DictionaryLang, number>;
+        elapsed_ms?: number;
+        filename: string;
+      };
+      const added = typeof res.added === 'number' ? res.added : res.imported;
+      const updated = typeof res.updated === 'number' ? res.updated : 0;
+      dictLastImport = {
+        filename: res.filename || file.name,
+        added,
+        updated,
+        skipped: res.skipped,
+        total_entries: res.total_entries,
+        elapsed_ms: res.elapsed_ms
+      };
+      dictStats = await getDictionaryStats();
+      await runOfflineDictSearch();
+      onNotify(
+        `Imported ${res.filename}: +${added.toLocaleString()} added, ${updated.toLocaleString()} updated, ${res.skipped.toLocaleString()} skipped (${res.total_entries.toLocaleString()} total).`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Dictionary pack import failed.');
+    } finally {
+      dictImporting = false;
+      dictImportingName = '';
+    }
+  }
+
   async function handleImportDictPack(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
-    try {
-      const res = await importDictionaryPack(file);
-      dictStats = await getDictionaryStats();
-      await runOfflineDictSearch();
-      onNotify(`Imported ${res.imported} entries from ${res.filename} (${res.total_entries} total offline).`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Dictionary pack import failed.');
+    await processDictPackFile(file);
+  }
+
+  function handleDictPackDrop(e: DragEvent) {
+    e.preventDefault();
+    dictDragActive = false;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      void processDictPackFile(file);
     }
   }
 
@@ -575,15 +628,16 @@
           <button
             type="button"
             class="swap-btn inner-fill"
+            disabled={dictImporting}
             onclick={() => dictPackInputEl?.click()}
-            title="Import offline CSV, TSV (WordNet), or JSONL (Wiktionary Kaikki) pack"
+            title="Import offline .jsonl, .jsonl.gz (Wiktionary Kaikki), WordNet, .csv, or .tsv pack"
           >
-            Import Pack
+            {dictImporting ? 'Importing…' : 'Import Pack'}
           </button>
           <input
             bind:this={dictPackInputEl}
             type="file"
-            accept=".csv,.tsv,.jsonl,.ndjson"
+            accept=".jsonl,.jsonl.gz,.ndjson,.ndjson.gz,.csv,.csv.gz,.tsv,.tsv.gz,.gz,.noun,.verb,.adj,.adv"
             style="display:none;"
             onchange={handleImportDictPack}
           />
@@ -789,8 +843,12 @@
       </div>
 
       <div class="dict-filters">
-        <div class="filter-group">
-          {#each (['all', 'en', 'hil', 'tl', 'es'] as const) as lc}
+        <div class="filter-group" aria-label="Filter by language with live counts">
+          {#each (['all', 'en', 'tl', 'hil', 'es'] as const) as lc}
+            {@const countVal =
+              lc === 'all'
+                ? dictStats?.total_entries ?? null
+                : dictStats?.by_lang?.[lc] ?? null}
             <button
               type="button"
               class="sample-chip inner-fill"
@@ -800,11 +858,73 @@
                 void runOfflineDictSearch();
               }}
             >
-              {lc === 'all' ? 'All' : lc.toUpperCase()}
+              <span>{lc === 'all' ? 'All' : lc.toUpperCase()}</span>
+              {#if countVal !== null}
+                <span class="lang-count">{countVal.toLocaleString()}</span>
+              {/if}
             </button>
           {/each}
         </div>
       </div>
+
+      <!-- Offline Pack Import Drag-and-Drop Zone (100k+ scalable streaming SQLite FTS5) -->
+      <div
+        class="dict-dropzone inner-fill"
+        class:drop-active={dictDragActive}
+        class:drop-busy={dictImporting}
+        role="region"
+        aria-label="Import offline dictionary pack"
+        ondragover={(e) => {
+          e.preventDefault();
+          dictDragActive = true;
+        }}
+        ondragleave={() => (dictDragActive = false)}
+        ondrop={handleDictPackDrop}
+      >
+        <div class="drop-main">
+          {#if dictImporting}
+            <span class="drop-title">Streaming <strong>{dictImportingName}</strong> into data/dictionary.db…</span>
+            <span class="drop-sub">Batched SQLite transactions · automatic deduplication &amp; FTS5 index rebuild</span>
+          {:else}
+            <span class="drop-title">
+              Drop an offline dictionary pack here (<code>.jsonl</code>, <code>.jsonl.gz</code> Kaikki, WordNet, <code>.csv</code>, <code>.tsv</code>)
+            </span>
+            <span class="drop-sub">
+              Scales to 100,000+ words · deduplicates by (word, lang, POS) · or run <code>scripts/import_dictionary_pack.py</code> for massive dumps
+            </span>
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="orange-pop-cta drop-btn"
+          disabled={dictImporting}
+          onclick={() => dictPackInputEl?.click()}
+        >
+          {dictImporting ? 'Importing…' : 'Choose Pack'}
+        </button>
+      </div>
+
+      {#if dictLastImport}
+        <div class="dict-import-banner inner-fill" role="status">
+          <div class="dib-stats">
+            <strong>{dictLastImport.filename}</strong>
+            <span class="dib-added">+{dictLastImport.added.toLocaleString()} added</span>
+            <span class="dib-updated">{dictLastImport.updated.toLocaleString()} updated</span>
+            <span class="dib-skipped">{dictLastImport.skipped.toLocaleString()} skipped</span>
+            {#if dictLastImport.elapsed_ms !== undefined}
+              <span class="dib-time">{dictLastImport.elapsed_ms.toFixed(0)} ms</span>
+            {/if}
+            <span class="dib-total">DB total: {dictLastImport.total_entries.toLocaleString()}</span>
+          </div>
+          <button
+            type="button"
+            class="dib-close"
+            title="Dismiss import summary"
+            aria-label="Dismiss import summary"
+            onclick={() => (dictLastImport = null)}
+          >×</button>
+        </div>
+      {/if}
 
       {#if showAddDictForm}
         <form
@@ -1242,6 +1362,98 @@
     color: var(--brand-ink);
     border-color: var(--accent);
     font-weight: 600;
+  }
+  .lang-count {
+    margin-left: 5px;
+    font-size: 10.5px;
+    opacity: 0.78;
+    font-variant-numeric: tabular-nums;
+  }
+  .dict-dropzone {
+    padding: 11px 14px;
+    border-radius: 14px;
+    border: 1px dashed rgba(var(--accent-rgb), 0.34);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .dict-dropzone.drop-active {
+    border-style: solid;
+    border-color: var(--brand);
+    background: rgba(var(--brand-rgb), 0.16);
+  }
+  .dict-dropzone.drop-busy {
+    opacity: 0.82;
+  }
+  .drop-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .drop-title {
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .drop-sub {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .drop-title code,
+  .drop-sub code {
+    font-size: 10.5px;
+    padding: 1px 4px;
+    border-radius: 5px;
+    background: rgba(var(--bg-rgb), 0.42);
+    color: var(--accent);
+  }
+  .drop-btn {
+    padding: 6px 13px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+  .dict-import-banner {
+    padding: 9px 13px;
+    border-radius: 12px;
+    border: 1px solid rgba(var(--accent-rgb), 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11.5px;
+  }
+  .dib-stats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .dib-added {
+    color: #10b981;
+    font-weight: 600;
+  }
+  .dib-updated {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .dib-skipped,
+  .dib-time {
+    color: var(--muted);
+  }
+  .dib-total {
+    font-weight: 600;
+  }
+  .dib-close {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 15px;
   }
   .dict-add-form {
     padding: 12px 14px;

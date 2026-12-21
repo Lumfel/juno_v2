@@ -1,4 +1,7 @@
 <script lang="ts">
+  import ColorPalettePicker from '../shared/ColorPalettePicker.svelte';
+  import FontFamilyPicker from '../shared/FontFamilyPicker.svelte';
+  import TemplateGalleryStrip, { type WordGalleryTemplate } from '../shared/TemplateGalleryStrip.svelte';
   import type {
     DialectCode,
     DocCustomMargins,
@@ -50,6 +53,7 @@
     rightInspectorOpen: boolean;
     onTabChange: (t: WordRibbonTab) => void;
     onNewDoc: () => void;
+    onSelectGalleryTemplate: (tpl: WordGalleryTemplate) => void;
     onOpenTemplates: () => void;
     onImportFile: () => void;
     onExport: (fmt: 'docx' | 'md' | 'html' | 'pdf') => void;
@@ -136,6 +140,7 @@
     rightInspectorOpen,
     onTabChange,
     onNewDoc,
+    onSelectGalleryTemplate,
     onOpenTemplates,
     onImportFile,
     onExport,
@@ -201,6 +206,8 @@
     { id: 'review', label: 'Review' },
     { id: 'view', label: 'View' }
   ];
+
+  let fileNewExpanded = $state(true);
 </script>
 
 <div class="word-ribbon hairline-b no-print">
@@ -256,19 +263,11 @@
 
       <!-- Font -->
       <div class="rib-grp">
-        <select
-          class="rsel inner-fill font-sel"
+        <FontFamilyPicker
           value={fontFamily}
-          onchange={(e) => onFontFamily((e.currentTarget as HTMLSelectElement).value)}
-          title="Font family"
-          aria-label="Font family"
-        >
-          <option value="Inter, system-ui, sans-serif">Inter / Calibri</option>
-          <option value="Georgia, serif">Georgia</option>
-          <option value="'Times New Roman', serif">Times New Roman</option>
-          <option value="Arial, sans-serif">Arial</option>
-          <option value="'Courier New', monospace">Courier New</option>
-        </select>
+          title="System font family"
+          onChange={(fam) => onFontFamily(fam)}
+        />
         <select
           class="rsel inner-fill sz-sel"
           value={fontSize}
@@ -284,14 +283,20 @@
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('italic')} title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('underline')} title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('strikeThrough')} title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
-        <label class="color-btn inner-fill" title="Text color">
-          <span style="border-bottom: 2px solid {textColor};">A</span>
-          <input type="color" value={textColor} oninput={(e) => onTextColor((e.currentTarget as HTMLInputElement).value)} />
-        </label>
-        <label class="color-btn inner-fill" title="Highlight color">
-          <span style="background: {highlightColor}; color:#111; padding:0 3px; border-radius:3px;">ab</span>
-          <input type="color" value={highlightColor} oninput={(e) => onHighlightColor((e.currentTarget as HTMLInputElement).value)} />
-        </label>
+        <ColorPalettePicker
+          value={textColor}
+          variant="text"
+          title="Text color palettes"
+          onChange={(hex) => onTextColor(hex)}
+        />
+        <ColorPalettePicker
+          value={highlightColor}
+          variant="highlight"
+          title="Highlight color palettes"
+          allowClear={true}
+          onChange={(hex) => onHighlightColor(hex)}
+          onClear={() => onHighlightColor('transparent')}
+        />
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('removeFormat')} title="Clear formatting" aria-label="Clear formatting">Tx</button>
       </div>
       <span class="rib-div"></span>
@@ -395,10 +400,13 @@
           <option value="sepia">Warm Sepia</option>
           <option value="dark">Night Dark</option>
         </select>
-        <label class="color-btn inner-fill" title="Page background color" aria-label="Page background color">
-          <span style="display:inline-block;width:13px;height:13px;border-radius:3px;border:1px solid var(--muted);background:{pageColor};"></span>
-          <input type="color" value={pageColor} oninput={(e) => onPageColor((e.currentTarget as HTMLInputElement).value)} />
-        </label>
+        <ColorPalettePicker
+          value={pageColor}
+          variant="swatch"
+          label="Page"
+          title="Page background color palettes"
+          onChange={(hex) => onPageColor(hex)}
+        />
         <input
           type="text"
           class="rinp inner-fill"
@@ -568,6 +576,14 @@
       </div>
     {/if}
   </div>
+
+  {#if ribbonTab === 'file'}
+    <TemplateGalleryStrip
+      mode="word"
+      bind:expanded={fileNewExpanded}
+      onSelectWord={onSelectGalleryTemplate}
+    />
+  {/if}
 </div>
 
 <style>
@@ -643,9 +659,6 @@
     font-size: 11.5px;
     color: var(--ink);
   }
-  .font-sel {
-    max-width: 128px;
-  }
   .sz-sel {
     width: 62px;
   }
@@ -654,23 +667,6 @@
   }
   .rnum {
     width: 54px;
-  }
-  .color-btn {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 4px 7px;
-    border-radius: 7px;
-    font-size: 11.5px;
-    cursor: pointer;
-    color: var(--ink);
-  }
-  .color-btn input[type='color'] {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-    cursor: pointer;
   }
   .styles-gal {
     gap: 5px;

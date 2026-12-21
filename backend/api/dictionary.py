@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core import OfflineDictionary
+from backend.core.dictionary import detect_pack_format
 
 DictLangSchema = Literal["en", "hil", "tl", "es"]
+MAX_UPLOAD_PACK_BYTES = 512 * 1024 * 1024  # 512 MB streaming cap for large Kaikki/WordNet packs
+_UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB streaming chunks (low RAM)
 
 
 class OfflineDictionaryEntryCreate(BaseModel):
@@ -70,13 +76,53 @@ def build_dictionary_router(dictionary: OfflineDictionary) -> APIRouter:
         return {"entry": entry, "stats": dictionary.stats()}
 
     @router.post("/import")
-    async def import_dictionary_pack(file: UploadFile = File(...)) -> dict[str, Any]:
-        raw = await file.read()
-        if not raw:
-            raise HTTPException(status_code=400, detail="Uploaded dictionary pack is empty.")
+    async def import_dictionary_pack(
+        file: UploadFile = File(...),
+        lang: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        orig_name = Path(file.filename or "pack.csv").name
         try:
-            return dictionary.import_pack(raw, filename=file.filename or "pack.csv")
+            detect_pack_format(orig_name)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        tmp_path: str | None = None
+        total_bytes = 0
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix="juno_dict_pack_",
+                suffix="_" + orig_name[-24:],
+                delete=False,
+            ) as tmp_fh:
+                tmp_path = tmp_fh.name
+                while True:
+                    chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_UPLOAD_PACK_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Dictionary pack exceeds 512 MB web upload limit. Use scripts/import_dictionary_pack.py for larger dumps.",
+                        )
+                    tmp_fh.write(chunk)
+
+            if total_bytes == 0:
+                raise HTTPException(status_code=400, detail="Uploaded dictionary pack is empty.")
+
+            return dictionary.import_pack_file(
+                tmp_path,
+                original_filename=orig_name,
+                default_lang=lang,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            await file.close()
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     return router

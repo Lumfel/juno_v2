@@ -83,13 +83,58 @@ def _normalize_indents(raw: Any) -> dict[str, float]:
     }
 
 
+_HEX6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if f != f or f in (float("inf"), float("-inf")):
+        return default
+    return round(max(lo, min(hi, f)), 2)
+
+
+def _sanitize_storyboard_image_filename(val: Any) -> str:
+    raw = str(val or "").strip()
+    if not raw or "/" in raw or "\\" in raw or ".." in raw:
+        return ""
+    name = Path(raw).name
+    if name != raw or len(name) > 180:
+        return ""
+    if Path(name).suffix.lower() not in ALLOWED_MEDIA_EXTS:
+        return ""
+    return name
+
+
 def _normalize_storyboard(raw: Any) -> dict[str, Any]:
-    scenes_in = raw.get("scenes", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    if isinstance(raw, dict):
+        scenes_in = raw.get("scenes")
+        if scenes_in is None:
+            scenes_in = raw.get("nodes", [])
+        edges_in = raw.get("edges", [])
+        vp_in = raw.get("viewport", {})
+    elif isinstance(raw, list):
+        scenes_in = raw
+        edges_in = []
+        vp_in = {}
+    else:
+        scenes_in = []
+        edges_in = []
+        vp_in = {}
+
     scenes: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     if isinstance(scenes_in, list):
-        for idx, item in enumerate(scenes_in[:120]):
+        for idx, item in enumerate(scenes_in[:150]):
             if not isinstance(item, dict):
                 continue
+            node_id = str(item.get("id") or f"sc_{idx + 1}_{uuid.uuid4().hex[:6]}").strip()[:80]
+            if not node_id or node_id in seen_ids:
+                node_id = f"sc_{idx + 1}_{uuid.uuid4().hex[:6]}"
+            seen_ids.add(node_id)
+
             try:
                 ant = max(1, min(10, int(item.get("anticipation", 5))))
             except (TypeError, ValueError):
@@ -98,9 +143,27 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
                 wt = max(0, int(item.get("word_target", 0)))
             except (TypeError, ValueError):
                 wt = 0
+
+            default_x = 80.0 + (idx % 4) * 330.0
+            default_y = 70.0 + (idx // 4) * 320.0
+            raw_color = str(item.get("color") or "").strip()
+            color = raw_color if _HEX6_RE.match(raw_color) else ""
+
+            img_file = _sanitize_storyboard_image_filename(item.get("image_filename"))
+            raw_kind = str(item.get("image_src_kind") or "").strip().lower()
+            if not img_file:
+                img_kind = ""
+            elif raw_kind == "gallery":
+                img_kind = "gallery"
+            else:
+                img_kind = "media"
+
+            raw_fit = str(item.get("image_fit") or "cover").strip().lower()
+            img_fit = "contain" if raw_fit == "contain" else "cover"
+
             scenes.append(
                 {
-                    "id": str(item.get("id") or f"sc_{idx + 1}_{uuid.uuid4().hex[:6]}"),
+                    "id": node_id,
                     "title": str(item.get("title") or f"Scene {idx + 1}").strip()[:140],
                     "summary": str(item.get("summary") or "").strip()[:1000],
                     "section_anchor": str(item.get("section_anchor") or "").strip()[:160],
@@ -109,9 +172,50 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
                     "foreshadowing": str(item.get("foreshadowing") or "").strip()[:400],
                     "payoff_done": bool(item.get("payoff_done", False)),
                     "word_target": wt,
+                    "x": _clamp_float(item.get("x"), -4000.0, 8000.0, default_x),
+                    "y": _clamp_float(item.get("y"), -4000.0, 8000.0, default_y),
+                    "color": color,
+                    "image_filename": img_file,
+                    "image_src_kind": img_kind,
+                    "image_fit": img_fit,
                 }
             )
-    return {"scenes": scenes}
+
+    edges: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    if isinstance(edges_in, list):
+        for idx, edge in enumerate(edges_in[:300]):
+            if not isinstance(edge, dict):
+                continue
+            src = str(edge.get("source_id") or "").strip()
+            dst = str(edge.get("target_id") or "").strip()
+            if not src or not dst or src == dst:
+                continue
+            if src not in seen_ids or dst not in seen_ids:
+                continue
+            if (src, dst) in seen_pairs:
+                continue
+            seen_pairs.add((src, dst))
+            raw_ec = str(edge.get("color") or "").strip()
+            ec = raw_ec if _HEX6_RE.match(raw_ec) else ""
+            edges.append(
+                {
+                    "id": str(edge.get("id") or f"edge_{idx + 1}_{uuid.uuid4().hex[:6]}").strip()[:80],
+                    "source_id": src,
+                    "target_id": dst,
+                    "label": str(edge.get("label") or "").strip()[:120],
+                    "color": ec,
+                }
+            )
+
+    vp = vp_in if isinstance(vp_in, dict) else {}
+    viewport = {
+        "x": _clamp_float(vp.get("x"), -5000.0, 5000.0, 0.0),
+        "y": _clamp_float(vp.get("y"), -5000.0, 5000.0, 0.0),
+        "zoom": _clamp_float(vp.get("zoom"), 0.25, 2.0, 1.0),
+    }
+
+    return {"scenes": scenes, "edges": edges, "viewport": viewport}
 
 
 DOCUMENTS_SCHEMA_SQL = """
@@ -1344,6 +1448,18 @@ class DocumentsService:
             )
             row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
             return _row_to_doc(row)
+
+    def get_storyboard(self, doc_id: int) -> dict[str, Any] | None:
+        doc = self.get_document(doc_id)
+        if doc is None:
+            return None
+        return doc.get("storyboard") or _normalize_storyboard({})
+
+    def update_storyboard(self, doc_id: int, storyboard: dict[str, Any]) -> dict[str, Any] | None:
+        updated = self.update_document(doc_id, storyboard=storyboard)
+        if updated is None:
+            return None
+        return updated.get("storyboard") or _normalize_storyboard({})
 
     def send_to_flashcards(
         self,

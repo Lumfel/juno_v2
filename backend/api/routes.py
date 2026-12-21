@@ -34,6 +34,7 @@ from backend.core import (
     UndoManager,
     classify_intent,
     get_app_info,
+    list_system_fonts,
     strip_think_blocks,
     validate_musescore_exe_path,
 )
@@ -111,6 +112,11 @@ def build_api_router(services: AppServices) -> APIRouter:
         payload["db_pragmas"] = services.db.get_pragmas()
         payload["ollama_url"] = services.ollama.base_url
         return payload
+
+    @router.get("/system/fonts")
+    def system_fonts() -> dict[str, Any]:
+        """Read-only offline enumeration of OS-installed font family names."""
+        return list_system_fonts()
 
     @router.get("/system/session")
     def system_session(request: Request) -> dict[str, Any]:
