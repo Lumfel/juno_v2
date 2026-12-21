@@ -1,0 +1,230 @@
+import { apiFetch } from './http';
+
+import type { DialectCode } from './grammar';
+
+import type { StudyCard } from './study';
+
+export type DocPageSize = 'a4' | 'letter' | 'legal' | 'a5' | 'b5';
+export type DocMargins = 'normal' | 'narrow' | 'wide' | 'custom';
+export type DocOrientation = 'portrait' | 'landscape';
+export type DocPaperStyle = 'print_white' | 'sepia' | 'dark';
+export type DocLineSpacing = '1.15' | '1.5' | '2.0';
+export type DocExportFormat = 'docx' | 'md' | 'html';
+
+export interface DocCustomMargins {
+  top_in: number;
+  bottom_in: number;
+  left_in: number;
+  right_in: number;
+}
+
+export interface DocIndents {
+  first_line_in: number;
+  hanging_in: number;
+  left_in: number;
+  right_in: number;
+}
+
+export interface StoryboardScene {
+  id: string;
+  title: string;
+  summary: string;
+  section_anchor: string;
+  anticipation: number;
+  beat_done: boolean;
+  foreshadowing: string;
+  payoff_done: boolean;
+  word_target: number;
+}
+
+export interface DocStoryboard {
+  scenes: StoryboardScene[];
+}
+
+export interface DocumentComment {
+  id: string;
+  quote: string;
+  text: string;
+  resolved: boolean;
+  created_at: string;
+}
+
+export interface WordDocument {
+  id: number;
+  title: string;
+  content_html: string;
+  plain_text: string;
+  dialect: DialectCode;
+  ignored_rules: string[];
+  page_size: DocPageSize;
+  margins: DocMargins;
+  orientation: DocOrientation;
+  paper_style: DocPaperStyle;
+  header_text: string;
+  footer_text: string;
+  line_spacing: DocLineSpacing;
+  comments?: DocumentComment[];
+  word_goal?: number;
+  custom_margins?: DocCustomMargins;
+  indents?: DocIndents;
+  storyboard?: DocStoryboard;
+  word_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DocumentTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  title: string;
+  page_size: DocPageSize;
+  margins: DocMargins;
+  orientation: DocOrientation;
+  line_spacing: DocLineSpacing;
+  header_text: string;
+  footer_text: string;
+  content_html: string;
+}
+
+export interface DocumentVersion {
+  id: number;
+  document_id: number;
+  label: string;
+  title: string;
+  content_html: string;
+  plain_text: string;
+  word_count: number;
+  created_at: string;
+}
+
+export interface UploadedMedia {
+  filename: string;
+  url: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+export const listDocumentTemplates = () =>
+  apiFetch<{ templates: DocumentTemplate[] }>('/api/documents/templates');
+
+export async function uploadDocumentMedia(file: File): Promise<{ media: UploadedMedia }> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  const res = await fetch('/api/documents/media', {
+    method: 'POST',
+    body: form
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => res.statusText);
+    throw new Error(detail || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as { media: UploadedMedia };
+}
+
+export const listDocuments = () => apiFetch<{ documents: WordDocument[] }>('/api/documents');
+
+export const createDocument = (payload: {
+  title?: string;
+  content_html?: string;
+  plain_text?: string;
+  dialect?: DialectCode;
+  ignored_rules?: string[];
+  page_size?: DocPageSize;
+  margins?: DocMargins;
+  orientation?: DocOrientation;
+  paper_style?: DocPaperStyle;
+  header_text?: string;
+  footer_text?: string;
+  line_spacing?: DocLineSpacing;
+  comments?: DocumentComment[];
+  word_goal?: number;
+  custom_margins?: DocCustomMargins;
+  indents?: DocIndents;
+  storyboard?: DocStoryboard;
+}) =>
+  apiFetch<{ document: WordDocument }>('/api/documents', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+
+export const getDocument = (id: number) => apiFetch<{ document: WordDocument }>(`/api/documents/${id}`);
+
+export const updateDocument = (
+  id: number,
+  payload: {
+    title?: string;
+    content_html?: string;
+    plain_text?: string;
+    dialect?: DialectCode;
+    ignored_rules?: string[];
+    page_size?: DocPageSize;
+    margins?: DocMargins;
+    orientation?: DocOrientation;
+    paper_style?: DocPaperStyle;
+    header_text?: string;
+    footer_text?: string;
+    line_spacing?: DocLineSpacing;
+    comments?: DocumentComment[];
+    word_goal?: number;
+    custom_margins?: DocCustomMargins;
+    indents?: DocIndents;
+    storyboard?: DocStoryboard;
+  }
+) =>
+  apiFetch<{ document: WordDocument }>(`/api/documents/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+
+export const sendToFlashcards = (payload: {
+  front: string;
+  back: string;
+  tags?: string;
+  deck_name?: string;
+}) =>
+  apiFetch<{ card: Record<string, unknown>; deck_name: string }>('/api/documents/send-to-flashcards', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+
+export const deleteDocument = (id: number) =>
+  apiFetch<{ deleted: boolean; id: number }>(`/api/documents/${id}`, { method: 'DELETE' });
+
+export const listDocumentVersions = (id: number) =>
+  apiFetch<{ versions: DocumentVersion[] }>(`/api/documents/${id}/versions`);
+
+export const createDocumentVersion = (id: number, label = 'Checkpoint') =>
+  apiFetch<{ version: DocumentVersion }>(`/api/documents/${id}/versions`, {
+    method: 'POST',
+    body: JSON.stringify({ label })
+  });
+
+export const restoreDocumentVersion = (id: number, versionId: number) =>
+  apiFetch<{ document: WordDocument }>(`/api/documents/${id}/versions/${versionId}/restore`, {
+    method: 'POST'
+  });
+
+export async function importDocxFile(
+  file: File,
+  dialect: DialectCode = 'en-US'
+): Promise<{ document: WordDocument }> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  form.append('dialect', dialect);
+  const res = await fetch('/api/documents/import', {
+    method: 'POST',
+    body: form
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => res.statusText);
+    throw new Error(detail || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as { document: WordDocument };
+}
+
+export function getDocumentExportUrl(id: number, format: DocExportFormat = 'docx'): string {
+  return `/api/documents/${id}/export?format=${encodeURIComponent(format)}`;
+}

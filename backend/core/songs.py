@@ -3,10 +3,10 @@
 Strictly enforces rules.md:
 - 100% offline, zero AI calls.
 - Persists structured songs (collapsible color-coded sections, inline [Chord] lyrics, alternate line takes)
-  in `G:\\june\\juno_v2\\data\\juno.db`.
-- Persists per-section voice memos as files under `G:\\june\\juno_v2\\media\\song_memos\\` (never SQLite blobs).
+  in `data/juno.db`.
+- Persists per-section voice memos as files under `media/song_memos/` (never SQLite blobs).
 - Pure-algorithm English syllable counting, phonetic suffix/vowel-coda rhyme matching against Juno's offline
-  4-language Dictionary & Slang database, and `.md` / `.json` export.
+  4-language Dictionary database, and `.md` / `.json` export.
 """
 
 from __future__ import annotations
@@ -208,7 +208,7 @@ def find_offline_rhymes(word: str, dictionary: OfflineDictionary | None = None, 
                 rows = conn.execute(
                     """
                     SELECT DISTINCT lower(word) AS w
-                    FROM dict_entries
+                    FROM dictionary_entries
                     WHERE lang = 'en'
                       AND (lower(word) LIKE ? OR lower(word) LIKE ?)
                       AND word NOT LIKE '% %'

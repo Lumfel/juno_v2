@@ -1,4 +1,4 @@
-"""SQLite WAL + FTS5 persistence layer for Juno v2 (`G:\\june\\juno_v2\\data\\juno.db`).
+"""SQLite WAL + FTS5 persistence layer for Juno v2 (`data/juno.db`).
 
 Follows rules.md:
 - Always enables WAL mode, synchronous=NORMAL, and 64 MB mmap_size.
@@ -1133,6 +1133,52 @@ class JunoDatabase:
                 (en_c, tl_c, hil_c, pos_c),
             ).fetchone()
             return dict(row)
+
+    def bulk_add_lexicon_entries(
+        self,
+        entries: list[tuple[str, str, str, str, str, str, str, str, str, str, int]],
+    ) -> int:
+        """Bulk insert/upsert lexicon entries in a single immediate transaction."""
+        if not entries:
+            return 0
+        now = utc_now_iso()
+        batch = [
+            (
+                en.strip().lower(),
+                tl.strip().lower(),
+                hil.strip().lower(),
+                fr.strip().lower(),
+                es.strip().lower(),
+                ja.strip(),
+                ja_romaji.strip().lower(),
+                (pos.strip().lower() or "noun"),
+                gender.strip().lower(),
+                notes,
+                1 if user_added else 0,
+                now,
+            )
+            for (en, tl, hil, fr, es, ja, ja_romaji, pos, gender, notes, user_added) in entries
+            if en.strip()
+        ]
+        if not batch:
+            return 0
+        with self.transaction(immediate=True) as conn:
+            conn.executemany(
+                """
+                INSERT INTO lexicon (en, tl, hil, fr, es, ja, ja_romaji, pos, gender, notes, user_added, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(en, tl, hil, pos) DO UPDATE SET
+                    fr = CASE WHEN excluded.fr != '' THEN excluded.fr ELSE lexicon.fr END,
+                    es = CASE WHEN excluded.es != '' THEN excluded.es ELSE lexicon.es END,
+                    ja = CASE WHEN excluded.ja != '' THEN excluded.ja ELSE lexicon.ja END,
+                    ja_romaji = CASE WHEN excluded.ja_romaji != '' THEN excluded.ja_romaji ELSE lexicon.ja_romaji END,
+                    gender = CASE WHEN excluded.gender != '' THEN excluded.gender ELSE lexicon.gender END,
+                    notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE lexicon.notes END,
+                    user_added = MAX(lexicon.user_added, excluded.user_added)
+                """,
+                batch,
+            )
+        return len(batch)
 
     def lookup_lexicon_exact(self, lang: str, term: str) -> list[dict[str, Any]]:
         if lang not in LEXICON_LANG_COLUMNS:

@@ -159,3 +159,152 @@ def test_english_pivot_cross_family_and_six_lang_user_lexicon(tmp_path: Path):
     assert r_tr.json()["translated_text"] == "提灯"
     assert r_tr.json()["romaji"] == "chouchin"
 
+
+def test_phase4_morphological_matrix_and_enclitic_ordering(tmp_path: Path):
+    from backend.core.translator import (
+        decompose_austronesian_matrix,
+        sort_enclitic_cluster,
+    )
+
+    db = JunoDatabase(tmp_path / "phase4_morph.db")
+    tr = OfflineTranslator(db)
+
+    # Expanded offline seed lexicon should be far beyond the old 141 rows
+    assert db.count_lexicon() >= 380
+
+    # Actor focus + CV reduplication (progressive)
+    v_prog = decompose_austronesian_matrix("nagbabasa", "tl", tr._lookup_exact)
+    assert v_prog.root == "basa"
+    assert v_prog.focus_role == "actor"
+    assert v_prog.aspect_tense == "progressive"
+
+    # Patient focus (`gin-` completed in Hiligaynon)
+    v_pat = decompose_austronesian_matrix("ginbasa", "hil", tr._lookup_exact)
+    assert v_pat.root == "basa"
+    assert v_pat.focus_role == "patient"
+    assert v_pat.aspect_tense == "completed"
+
+    # Circumfix (`ka-...-an` / `pag-...-an`)
+    v_circ = decompose_austronesian_matrix("pagtulungan", "tl", tr._lookup_exact)
+    assert v_circ.root == "tulong"
+    assert "pag-" in v_circ.affixes and "-an" in v_circ.affixes
+
+    # Canonical enclitic slot ordering (aspect -> limitative/intensifier -> additive -> evidential -> interrogative)
+    ordered = sort_enclitic_cluster(["ba", "kuno", "gid", "na", "man"])
+    assert ordered == ["na", "gid", "man", "kuno", "ba"]
+
+
+def test_phase4_multi_clause_filipino_and_hiligaynon_matrix_translation(tmp_path: Path):
+    db = JunoDatabase(tmp_path / "phase4_clauses.db")
+    tr = OfflineTranslator(db)
+
+    # 1. Causal + Negated + Enclitic (TL -> EN)
+    r_causal = tr.translate(
+        "Hindi ako kumain ng kanin dahil busog na ako",
+        source_lang="tl",
+        target_lang="en",
+    )
+    assert r_causal.used_ai is False
+    assert r_causal.translated_text == "I did not eat rice because I am already full"
+    assert len(r_causal.stages["clauses"]) == 2
+
+    # 2. Causal + NP subject + Infinitive complement (HIL -> EN)
+    r_hil_causal = tr.translate(
+        "Naglakat ang bata sa eskwelahan bangod gusto niya magtuon",
+        source_lang="hil",
+        target_lang="en",
+    )
+    assert r_hil_causal.translated_text == "The child walked to school because he likes to study"
+
+    # 3. Conditional + Weather verb + Contemplated negation (TL -> EN)
+    r_cond = tr.translate(
+        "Kung umulan, hindi ako pupunta sa paaralan",
+        source_lang="tl",
+        target_lang="en",
+    )
+    assert r_cond.translated_text == "If it rained, I will not go to school"
+
+    # 4. Concessive + Predicate-adjective + Enclitic intensifier (HIL -> EN)
+    r_conc = tr.translate(
+        "Bisan mabudlay ang obra, malipayon gid sila",
+        source_lang="hil",
+        target_lang="en",
+    )
+    assert r_conc.translated_text == "Although the work is hard, they are really happy"
+
+    # 5. Hiligaynon past negation (`wala` + verb) & patient-focus (`ginbasa niya`)
+    r_neg_hil = tr.translate("Wala siya nagkaon sang tinapay kahapon", source_lang="hil", target_lang="en")
+    assert r_neg_hil.translated_text == "He did not eat bread yesterday"
+
+    r_pat = tr.translate("Ginbasa niya ang libro kahapon", source_lang="hil", target_lang="en")
+    assert r_pat.translated_text == "He read the book yesterday"
+
+    # 6. Existentials & WH-Negated Interrogatives
+    r_ex_hil = tr.translate("May ara tubig sa lamesa", source_lang="hil", target_lang="en")
+    assert r_ex_hil.translated_text.lower().startswith("there is water")
+
+    r_ex_tl = tr.translate("Walang tubig sa bahay", source_lang="tl", target_lang="en")
+    assert r_ex_tl.translated_text.lower().startswith("there is no water")
+
+    r_wh = tr.translate("Bakit hindi siya pumunta sa paaralan?", source_lang="tl", target_lang="en")
+    assert r_wh.translated_text == "Why did he not go to school?"
+
+
+def test_phase4_ppmi_sense_disambiguation_and_direct_tl_hil_transfer(tmp_path: Path):
+    from fastapi.testclient import TestClient
+    from backend.api import create_app
+
+    db = JunoDatabase(tmp_path / "phase4_ppmi.db")
+    tr = OfflineTranslator(db)
+
+    # Polysemy: `basa` -> `wet` (with `damit` + `ulan`) vs `read` (with `nag-` + `libro`)
+    r_wet = tr.translate("Basa ang damit dahil sa ulan", source_lang="tl", target_lang="en")
+    assert "wet" in r_wet.translated_text.lower()
+    assert "read" not in r_wet.translated_text.lower()
+
+    r_read = tr.translate("Nagbabasa ako ng libro", source_lang="tl", target_lang="en")
+    assert "reading" in r_read.translated_text.lower()
+    assert "wet" not in r_read.translated_text.lower()
+
+    # Polysemy: `kita` -> `earnings` (with `negosyo`) vs `see` (verb)
+    r_earn = tr.translate("Malaki ang kita ng negosyo", source_lang="tl", target_lang="en")
+    assert "earnings" in r_earn.translated_text.lower()
+
+    # Direct TL <-> HIL multi-clause transfer with enclitic clusters (zero English pivot!)
+    r_tl_hil = tr.translate(
+        "Kumakain na talaga ako ng kanin dahil gutom na ako",
+        source_lang="tl",
+        target_lang="hil",
+    )
+    assert "pivot(" not in str(r_tl_hil.stages.get("5_transfer_rule", ""))
+    assert r_tl_hil.translated_text == "Nagakaon na gid ako sang kan-on bangod gutom na ako"
+
+    r_hil_tl = tr.translate(
+        "Nagakaon na gid ako sang kan-on bangod gutom na ako",
+        source_lang="hil",
+        target_lang="tl",
+    )
+    assert r_hil_tl.translated_text == "Nagkakain na talaga ako ng kanin dahil gutom na ako"
+
+    r_conc_hil = tr.translate(
+        "Hindi ako pumunta sa paaralan kahit na masaya ako",
+        source_lang="tl",
+        target_lang="hil",
+    )
+    assert r_conc_hil.translated_text == "Indi ako nagkadto sa eskwelahan bisan pa malipayon ako"
+
+    # Bulk offline CSV/JSONL lexicon pack import via FastAPI
+    app = create_app(mode="web", db_path=tmp_path / "api_p4.db", music_dir=tmp_path / "music")
+    client = TestClient(app)
+    csv_pack = b"en,tl,hil,pos\nharbor,daungan,pantalan,noun\nwhisper,bulong,hutik,verb\n"
+    r_imp = client.post(
+        "/api/lexicon/import",
+        files={"file": ("ph_pack.csv", csv_pack, "text/csv")},
+    )
+    assert r_imp.status_code == 200
+    assert r_imp.json()["imported"] == 2
+    r_check = client.post("/api/translate", json={"text": "harbor", "source_lang": "en", "target_lang": "hil"})
+    assert r_check.status_code == 200
+    assert r_check.json()["translated_text"].lower() == "pantalan"
+
+

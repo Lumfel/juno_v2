@@ -8,9 +8,9 @@ Strictly enforces rules.md & phase.md (Phase 9):
   - Beat-count timings (`C4` = 1 beat, `C4:2`, `C4:4`, `C4:0.5`, `C4:0.25`, `C4:1.5`, `:w/:h/:q/:e/:s`)
   - Chords (`[C4 E4 G4]:2`), sustain holds (`~`), rests (`-`), triplets (`tri(...)`), bars (`|`),
     `repeat N { ... }`, `@bar N` (`@bar 3`, `@bar 3.5`), dynamics (`@soft`, `@loud`, `@pp`, `@mp`, `@mf`, `@ff`).
-- Persists compositions & mixer settings in `G:\\june\\juno_v2\\data\\juno.db`.
+- Persists compositions & mixer settings in `data/juno.db`.
 - Renders offline stereo 16-bit PCM `.wav` audio for all 8 orchestra instruments and supports
-  1-click saving directly into `G:\\june\\juno_v2\\music\\`.
+  1-click saving directly into `music/`.
 """
 
 from __future__ import annotations
@@ -1623,7 +1623,7 @@ class MusicStudioService:
         time_sig: str = "4/4",
         mixer: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Render `.wav` offline and save directly into `G:\\june\\juno_v2\\music\\`."""
+        """Render `.wav` offline and save directly into `music/`."""
         wav_bytes, parsed = render_sheet_to_wav_bytes(
             sheet_code,
             bpm=bpm,

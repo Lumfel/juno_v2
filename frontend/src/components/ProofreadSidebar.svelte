@@ -174,7 +174,7 @@
   {#if readability}
     <div class="pr-meta-strip">
       <span><strong>{readability.words}</strong>w · Flesch <strong>{readability.flesch_reading_ease}</strong> ({readability.grade_label})</span>
-      <span class="pr-ms">{elapsedMs} ms · 0 AI</span>
+      <span class="pr-ms">{elapsedMs} ms</span>
     </div>
   {/if}
 
@@ -186,7 +186,7 @@
           class="reg-btn"
           class:active={register === 'formal'}
           onclick={() => onChangeRegister('formal')}
-          title="Formal register: flags informal slang gently"
+          title="Formal register: flags informal contractions"
         >
           Formal
         </button>
@@ -195,7 +195,7 @@
           class="reg-btn"
           class:active={register === 'casual'}
           onclick={() => onChangeRegister('casual')}
-          title="Casual / Creative register: accepts recognized generational slang & idioms"
+          title="Casual register: permits conversational style"
         >
           Casual
         </button>

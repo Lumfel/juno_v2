@@ -5,8 +5,8 @@ from .decks import DECK_THEMES, VALID_DECK_THEMES, VALID_SLIDE_LAYOUTS, DecksSer
 from .dictionary import (
     DEFAULT_DICTIONARY_DB_PATH,
     DICTIONARY_LANGS,
-    SLANG_ERAS,
     OfflineDictionary,
+    lemmatize_word,
 )
 from .documents import DEFAULT_MEDIA_DIR, DOCUMENT_TEMPLATES, DocumentsService
 from .gallery import (
@@ -15,6 +15,7 @@ from .gallery import (
     GalleryService,
 )
 from .grammar import CATEGORY_COLORS, GrammarEngine, GrammarFinding, compute_readability
+from .grammar_nlp import SymSpellIndex, ViterbiPOSTagger
 from .info import AppInfo, get_app_info
 from .ledger import ACCOUNTING_TEMPLATES, DEFAULT_RECEIPTS_DIR, LedgerService, UndoManager
 from .ledger_advanced import LedgerAdvancedService
@@ -88,12 +89,14 @@ __all__ = [
     "OfflineDictionary",
     "OfflineTranslator",
     "ReminderTicker",
-    "SLANG_ERAS",
     "STARTER_TEMPLATES",
+    "lemmatize_word",
     "SUPPORTED_LANGUAGES",
     "SongsService",
     "StudyService",
+    "SymSpellIndex",
     "THINK_OFF",
+    "ViterbiPOSTagger",
     "THINK_SWITCH",
     "ThinkStreamFilter",
     "ToolExecutor",

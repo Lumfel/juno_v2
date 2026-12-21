@@ -75,7 +75,7 @@
   let recordingStartedAt = 0;
   let micBusy = false;
 
-  // Offline Word Help sidebar (4-language Dictionary & Slang + Rhyme Finder)
+  // Offline Word Help sidebar (4-language Dictionary + Rhyme Finder)
   let helpQuery = $state('');
   let helpLoading = $state(false);
   let rhymeRes = $state<SongRhymeResult | null>(null);
@@ -355,7 +355,7 @@
     chordSynth.playChord(sym);
   }
 
-  // Click-any-word offline Dictionary + Slang + Rhyme lookup
+  // Click-any-word offline Dictionary + Rhyme lookup
   async function lookupWordHelp(rawWord: string) {
     const clean = rawWord.replace(/[^A-Za-z'-]/g, '').trim();
     if (!clean) return;
@@ -758,7 +758,7 @@
                                     type="button"
                                     class="word-tap"
                                     onclick={() => lookupWordHelp(part)}
-                                    title="Look up word in Dictionary, Slang & Rhymes"
+                                    title="Look up word in Dictionary & Rhymes"
                                   >
                                     {part}
                                   </button>
@@ -857,11 +857,11 @@
         {/each}
       </div>
 
-      <!-- Right Offline Word Help Sidebar (Rhymes + 4-Language Dictionary & Slang) -->
+      <!-- Right Offline Word Help Sidebar (Rhymes + 4-Language Dictionary) -->
       <aside class="word-help-rail aerogel-rain no-print">
         <div class="wh-head hairline-b">
-          <strong class="font-juno-serif">Offline Word Help</strong>
-          <small>Rhymes · EN/HIL/TL/ES · Slang</small>
+          <strong class="font-juno-serif">Word Help</strong>
+          <small>Rhymes · EN/HIL/TL/ES</small>
         </div>
 
         <form
@@ -886,7 +886,7 @@
           {:else if !rhymeRes && !dictRes}
             <p class="wh-muted">
               Click any word in your lyrics to view exact &amp; slant rhymes, syllable count, synonyms,
-              4-language translations, and Boomer–Gen Z slang meanings—100% offline.
+              and 4-language definitions—100% offline.
             </p>
           {:else}
             {#if rhymeRes && rhymeRes.word}
@@ -918,17 +918,17 @@
               {@const entries = [...dictRes.exact, ...dictRes.cross_matches, ...dictRes.related].slice(0, 8)}
               {#if entries.length > 0}
                 <div class="wh-sec hairline-t">
-                  <span class="wh-sub">4-Language Dictionary &amp; Slang</span>
+                  <span class="wh-sub">Dictionary</span>
                   {#each entries as entry}
                     <div class="dict-mini-card">
                       <div class="dm-top">
                         <strong>{entry.word}</strong>
-                        <span class="dm-lang">{entry.lang.toUpperCase()}</span>
-                        {#if entry.era}
-                          <span class="dm-era">{entry.era}</span>
+                        {#if entry.phonetic}
+                          <span class="dm-phon">{entry.phonetic}</span>
                         {/if}
+                        <span class="dm-lang">{entry.lang.toUpperCase()}</span>
                       </div>
-                      <p class="dm-def">{entry.plain_meaning || entry.definition}</p>
+                      <p class="dm-def">{entry.definitions[0] || ''}</p>
                       {#if entry.synonyms.length > 0}
                         <p class="dm-syn">Syn: {entry.synonyms.slice(0, 5).join(', ')}</p>
                       {/if}
@@ -1354,13 +1354,16 @@
     gap: 6px;
     font-size: 12px;
   }
-  .dm-lang,
-  .dm-era {
+  .dm-phon {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-family: ui-monospace, 'Cascadia Mono', monospace;
+  }
+  .dm-lang {
     font-size: 10px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: rgba(var(--accent-rgb), 0.2);
+    font-weight: 600;
     color: var(--accent);
+    margin-left: auto;
   }
   .dm-def {
     margin: 0;

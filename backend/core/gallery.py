@@ -1,9 +1,9 @@
 """File-backed 3D Swiss Art Gallery storage & sub-settings persistence for Juno v2.
 
 Enforces rules.md & phase.md:
-- Stores uploaded artwork images as files in `G:\\june\\juno_v2\\gallery\\` (NEVER as SQLite blobs).
+- Stores uploaded artwork images as files in `gallery/` (NEVER as SQLite blobs).
 - Stores artwork metadata (`id`, `title`, `year`, `room`, `filename`, `width`, `height`, `created_at`)
-  and persisted Gallery sub-settings in `G:\\june\\juno_v2\\data\\juno.db`.
+  and persisted Gallery sub-settings in `data/juno.db`.
 - Validates uploaded images with Pillow and records exact natural dimensions to preserve
   any aspect ratio (including 2560x1440 landscapes and 1223x2700 tall verticals).
 """
@@ -115,7 +115,7 @@ class GalleryService:
         }
 
     # ------------------------------------------------------------------
-    # Artworks CRUD (file-backed in G:\june\juno_v2\gallery\)
+    # Artworks CRUD (file-backed in gallery/)
     # ------------------------------------------------------------------
     def list_items(self, *, room: str | None = None) -> list[dict[str, Any]]:
         if room is not None and room not in VALID_ROOMS:

@@ -1,14 +1,14 @@
 r"""Juno Slides Pro (`decks`) SQLite storage, freeform slide object engine, and offline `.pptx` export/import.
 
 Strictly enforces rules.md & office_grammar_overhaul_plan.md (Overhaul Phase C):
-- 100% offline using `python-pptx` installed inside `G:\june\juno_v2\.venv`.
+- 100% offline using `python-pptx` installed inside `.venv`.
 - Persists decks, 6 curated presentation themes, transitions, speaker notes, and freeform
-  positioned objects (`text`, `image`, `shape`, `table`, `chart`) in `G:\june\juno_v2\data\juno.db`.
+  positioned objects (`text`, `image`, `shape`, `table`, `chart`) in `data/juno.db`.
 - Auto-migrates Phase 7 legacy slides (`heading`/`subheading`/`body`/`image_filename`) cleanly
   into positioned `elements` so zero existing decks or tests break.
 - Exports every object kind to native PowerPoint `.pptx` (including native OOXML tables and
   charts via `CategoryChartData`) and imports `.pptx` files safely, extracting embedded
-  pictures to `G:\june\juno_v2\media\` (never SQLite blobs).
+  pictures to `media/` (never SQLite blobs).
 """
 
 from __future__ import annotations

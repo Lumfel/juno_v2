@@ -195,3 +195,11 @@ SEED_LEXICON: list[tuple[str, str, str, str, str, str, str, str, str]] = [
     ("blue", "asul", "asul", "bleu", "azul", "青い", "aoi", "adjective", ""),
     ("white", "puti", "puti", "blanc", "blanco", "白い", "shiroi", "adjective", ""),
 ]
+
+from .lexicon_expanded import EXPANDED_LEXICON
+
+ALL_SEED_LEXICON: list[tuple[str, str, str, str, str, str, str, str, str]] = [
+    *SEED_LEXICON,
+    *EXPANDED_LEXICON,
+]
+

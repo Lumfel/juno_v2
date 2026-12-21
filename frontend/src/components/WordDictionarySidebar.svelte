@@ -18,9 +18,9 @@
 
   let query = $state('');
   let lang = $state<'all' | DictionaryLang>('all');
-  let era = $state<string>('all');
   let entries = $state<DictionaryEntry[]>([]);
   let crossMatches = $state<DictionaryEntry[]>([]);
+  let resolvedLemma = $state('');
   let elapsedMs = $state('0.0');
   let lastExternal = '';
 
@@ -28,17 +28,16 @@
     const t0 = performance.now();
     const cleaned = qText.trim();
     try {
-      if (cleaned && era === 'all') {
+      if (cleaned) {
         const lk = await lookupDictionaryWord(cleaned, lang);
-        const combined = [...lk.exact, ...lk.related];
-        entries = combined;
+        resolvedLemma = lk.resolved_lemma && lk.resolved_lemma !== cleaned.toLowerCase() ? lk.resolved_lemma : '';
+        entries = [...lk.exact, ...lk.related];
         crossMatches = lk.cross_matches;
       } else {
+        resolvedLemma = '';
         const res = await searchDictionary({
-          q: cleaned,
+          q: '',
           lang,
-          era,
-          slang_only: era === 'slang',
           limit: 28
         });
         entries = res.entries;
@@ -48,15 +47,15 @@
     } catch {
       entries = [];
       crossMatches = [];
+      resolvedLemma = '';
     }
   }
 
   async function handleSendFlashcard(entry: DictionaryEntry) {
-    const front = `${entry.word} (${entry.lang.toUpperCase()}${entry.era ? ` · ${entry.era}` : ''})`;
-    const parts = [entry.definition];
-    if (entry.plain_meaning) parts.unshift(`Plain meaning: ${entry.plain_meaning}`);
+    const front = entry.phonetic ? `${entry.word} ${entry.phonetic}` : entry.word;
+    const parts = entry.definitions.map((d, idx) => `${idx + 1}. ${d}`);
     if (entry.examples[0]) parts.push(`Example: "${entry.examples[0]}"`);
-    const tags = [entry.lang, entry.pos, entry.era, sourceLabel].filter(Boolean).join(', ');
+    const tags = [entry.lang, entry.part_of_speech, sourceLabel].filter(Boolean).join(', ');
     try {
       const res = await sendToFlashcards({
         front,
@@ -75,7 +74,6 @@
     if (incoming && incoming !== lastExternal) {
       lastExternal = incoming;
       query = incoming;
-      era = 'all';
       void runSearch(incoming);
     }
   });
@@ -90,7 +88,7 @@
     type="text"
     bind:value={query}
     oninput={() => void runSearch()}
-    placeholder="Define EN, HIL, TL, ES, or slang..."
+    placeholder="Define EN, HIL, TL, or ES word…"
     class="wdict-in inner-fill"
     aria-label="Dictionary search"
   />
@@ -111,30 +109,17 @@
     {/each}
   </div>
 
-  <div class="wdict-pills">
-    {#each ['all', 'Boomer', 'Gen X', 'Millennial', 'Gen Z'] as e}
-      <button
-        type="button"
-        class="wpill"
-        class:active={era === e}
-        onclick={() => {
-          era = e;
-          void runSearch();
-        }}
-      >
-        {e === 'all' ? 'All Eras' : e}
-      </button>
-    {/each}
-  </div>
-
   <div class="wdict-meta">
-    <span>{entries.length} entries · {elapsedMs} ms · 0 AI</span>
-    <span>Double-click any word in doc</span>
+    <span>{entries.length} entries · {elapsedMs} ms</span>
+    {#if resolvedLemma}
+      <span>→ {resolvedLemma}</span>
+    {:else}
+      <span>Double-click word</span>
+    {/if}
   </div>
 
   {#if crossMatches.length > 0}
     <div class="cross-box inner-fill">
-      <span class="cross-lbl">Cross-language matches:</span>
       <div class="chip-wrap">
         {#each crossMatches as cm (cm.id)}
           <button
@@ -154,39 +139,37 @@
 
   <div class="wdict-list">
     {#if entries.length === 0}
-      <div class="wdict-empty">No offline match for "{query}". Try a root word or switch language/era.</div>
+      <div class="wdict-empty">No match for "{query}".</div>
     {:else}
       {#each entries as entry (entry.id)}
         <article class="wdict-card inner-fill">
           <div class="wc-head">
-            <div>
+            <div class="wc-title">
               <strong class="wc-word">{entry.word}</strong>
-              <span class="wc-pos">{entry.pos}</span>
-            </div>
-            <div class="wc-tags">
-              <span class="wc-tag">{entry.lang.toUpperCase()}</span>
-              {#if entry.era}
-                <span class="wc-tag era">{entry.era}</span>
+              {#if entry.phonetic}
+                <span class="wc-phon">{entry.phonetic}</span>
               {/if}
             </div>
+            <span class="wc-pos">{entry.part_of_speech}</span>
           </div>
 
-          {#if entry.plain_meaning}
-            <div class="wc-plain">Means: <strong>{entry.plain_meaning}</strong></div>
-          {/if}
-
-          <p class="wc-def">{entry.definition}</p>
+          <ol class="wc-defs">
+            {#each entry.definitions as defn}
+              <li>{defn}</li>
+            {/each}
+          </ol>
 
           {#if entry.examples[0]}
             <p class="wc-ex">“{entry.examples[0]}”</p>
           {/if}
 
-          {#if entry.synonyms.length > 0}
+          {#if entry.synonyms.length > 0 || entry.antonyms.length > 0}
             <div class="chip-wrap">
               {#each entry.synonyms.slice(0, 4) as syn}
                 <button
                   type="button"
                   class="wchip"
+                  title="Synonym"
                   onclick={() => {
                     query = syn;
                     void runSearch(syn);
@@ -195,12 +178,31 @@
                   ≈ {syn}
                 </button>
               {/each}
+              {#each entry.antonyms.slice(0, 2) as ant}
+                <button
+                  type="button"
+                  class="wchip ant"
+                  title="Antonym"
+                  onclick={() => {
+                    query = ant;
+                    void runSearch(ant);
+                  }}
+                >
+                  ≠ {ant}
+                </button>
+              {/each}
             </div>
           {/if}
 
           <div class="wc-foot">
-            <button type="button" class="fc-btn" onclick={() => void handleSendFlashcard(entry)}>
-              + Send to Flashcards
+            <button
+              type="button"
+              class="fc-btn"
+              title="Send to Flashcards"
+              aria-label="Send to Flashcards"
+              onclick={() => void handleSendFlashcard(entry)}
+            >
+              + Flashcard
             </button>
           </div>
         </article>
@@ -252,15 +254,8 @@
     color: var(--muted);
   }
   .cross-box {
-    padding: 7px 9px;
     border-radius: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .cross-lbl {
-    font-size: 10.5px;
-    color: var(--muted);
+    padding: 7px 8px;
   }
   .wdict-list {
     display: flex;
@@ -268,65 +263,59 @@
     gap: 8px;
   }
   .wdict-empty {
-    padding: 16px 10px;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--muted);
     text-align: center;
+    padding: 18px 8px;
   }
   .wdict-card {
-    padding: 10px 11px;
     border-radius: 12px;
+    padding: 10px 11px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
   }
   .wc-head {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
+    align-items: baseline;
     gap: 6px;
   }
+  .wc-title {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
   .wc-word {
-    font-size: 14px;
+    font-size: 13.5px;
     color: var(--ink);
+  }
+  .wc-phon {
+    font-size: 11px;
+    color: var(--muted);
+    font-family: ui-monospace, 'Cascadia Mono', monospace;
   }
   .wc-pos {
     font-size: 10.5px;
-    color: var(--muted);
-    margin-left: 5px;
     font-style: italic;
-  }
-  .wc-tags {
-    display: flex;
-    gap: 4px;
-  }
-  .wc-tag {
-    font-size: 9.5px;
-    padding: 2px 6px;
-    border-radius: 999px;
-    background: rgba(var(--brand-rgb), 0.24);
-    color: var(--ink);
-  }
-  .wc-tag.era {
-    background: rgba(var(--accent-rgb), 0.22);
-    color: var(--accent);
-    font-weight: 600;
-  }
-  .wc-plain {
-    font-size: 11px;
     color: var(--accent);
   }
-  .wc-def {
+  .wc-defs {
     margin: 0;
-    font-size: 11.5px;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
     line-height: 1.45;
     color: var(--ink);
   }
   .wc-ex {
     margin: 0;
     font-size: 11px;
-    color: var(--muted);
     font-style: italic;
+    color: var(--muted);
   }
   .chip-wrap {
     display: flex;
@@ -334,28 +323,27 @@
     gap: 4px;
   }
   .wchip {
-    font-size: 10px;
     padding: 2px 7px;
     border-radius: 999px;
-    border: 1px solid rgba(var(--accent-rgb), 0.2);
-    background: rgba(var(--bg-rgb), 0.3);
+    font-size: 10.5px;
     color: var(--ink);
+    background: rgba(var(--accent-rgb), 0.14);
+    border: 1px solid rgba(var(--accent-rgb), 0.22);
+  }
+  .wchip.ant {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.25);
   }
   .wc-foot {
-    margin-top: 2px;
     display: flex;
     justify-content: flex-end;
   }
   .fc-btn {
-    font-size: 10.5px;
-    padding: 3px 9px;
+    padding: 3px 8px;
     border-radius: 999px;
-    background: rgba(var(--brand-rgb), 0.28);
+    font-size: 10.5px;
     color: var(--ink);
-    border: 1px solid rgba(var(--accent-rgb), 0.28);
-  }
-  .fc-btn:hover {
-    background: var(--brand);
-    color: var(--brand-ink);
+    background: rgba(var(--bg-rgb), 0.35);
+    border: 1px solid rgba(var(--accent-rgb), 0.2);
   }
 </style>

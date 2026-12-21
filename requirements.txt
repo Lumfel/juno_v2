@@ -1,4 +1,4 @@
-# Juno v2 full offline dependencies (installed into G:\june\juno_v2\.venv)
+# Juno v2 full offline dependencies (installed into local .venv)
 fastapi>=0.115.0
 uvicorn>=0.34.0
 pywebview>=5.3.0
@@ -9,4 +9,5 @@ python-multipart>=0.0.20
 faster-whisper>=1.1.0
 python-docx>=1.1.2
 python-pptx>=1.0.2
+xlsxwriter>=3.2.0
 pytest>=8.0.0

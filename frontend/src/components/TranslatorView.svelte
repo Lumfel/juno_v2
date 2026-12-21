@@ -42,7 +42,7 @@
 
   let { onPolishInChat, onNotify }: Props = $props();
 
-  // Top-level tab: 6-Language Translator | US/UK Proofread Lab | Offline Dictionary & Slang
+  // Top-level tab: Translator | Proofread | Dictionary
   let activeTab = $state<'translate' | 'grammar' | 'dictionary'>('translate');
 
   // 6-Language Translator state
@@ -80,11 +80,9 @@
   let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let lastHoverCandidateId: string | null = null;
 
-  // Phase 5 Full Offline Dictionary & Generational Slang (`data/dictionary.db`, FTS5)
+  // Phase 3 Authoritative Offline Dictionary (`data/dictionary.db`, FTS5)
   let dictQuery = $state('');
   let dictLang = $state<'all' | DictionaryLang>('all');
-  let dictEra = $state<string>('all');
-  let dictSlangOnly = $state(false);
   let dictEntries = $state<DictionaryEntry[]>([]);
   let dictStats = $state<DictionaryStats | null>(null);
   let dictElapsedMs = $state('0.0');
@@ -92,9 +90,8 @@
   let showAddDictForm = $state(false);
   let newDictWord = $state('');
   let newDictLang = $state<DictionaryLang>('en');
+  let newDictPhonetic = $state('');
   let newDictPos = $state('noun');
-  let newDictEra = $state('');
-  let newDictPlain = $state('');
   let newDictDef = $state('');
   let newDictExample = $state('');
 
@@ -211,14 +208,13 @@
   }
 
   async function sendDictEntryToFlashcards(entry: DictionaryEntry) {
-    const parts = [entry.definition];
-    if (entry.plain_meaning) parts.unshift(`Plain English: ${entry.plain_meaning}`);
+    const parts = entry.definitions.map((d, idx) => `${idx + 1}. ${d}`);
     if (entry.examples[0]) parts.push(`Example: "${entry.examples[0]}"`);
     try {
       const res = await quickAddStudyCard({
-        front: `${entry.word} (${entry.lang.toUpperCase()}${entry.era ? ` · ${entry.era}` : ''})`,
+        front: entry.phonetic ? `${entry.word} ${entry.phonetic}` : entry.word,
         back: parts.join('\n'),
-        tags: [entry.lang, entry.pos, entry.era, 'dictionary'].filter(Boolean).join(', '),
+        tags: [entry.lang, entry.part_of_speech, 'dictionary'].filter(Boolean).join(', '),
         deck_name: 'Word & Dictionary'
       });
       onNotify(`Sent "${entry.word}" to Flashcards (${res.deck_name}).`);
@@ -257,8 +253,6 @@
       const res = await searchDictionary({
         q: dictQuery.trim(),
         lang: dictLang,
-        era: dictEra,
-        slang_only: dictSlangOnly,
         limit: 48
       });
       dictEntries = res.entries;
@@ -285,19 +279,17 @@
     try {
       const res = await addOfflineDictionaryEntry({
         word: newDictWord.trim(),
-        definition: newDictDef.trim(),
+        definitions: [newDictDef.trim()],
         lang: newDictLang,
-        pos: newDictPos,
-        era: newDictEra,
-        register: newDictEra ? 'slang' : 'standard',
-        plain_meaning: newDictPlain.trim(),
+        phonetic: newDictPhonetic.trim(),
+        part_of_speech: newDictPos,
         examples: newDictExample.trim() ? [newDictExample.trim()] : []
       });
       dictStats = res.stats;
       const added = res.entry.word;
       newDictWord = '';
+      newDictPhonetic = '';
       newDictDef = '';
-      newDictPlain = '';
       newDictExample = '';
       showAddDictForm = false;
       dictQuery = added;
@@ -475,7 +467,7 @@
   });
 </script>
 
-<!-- Dedicated 100% Algorithmic Language Lab (6-Language Translator + Hover US/UK Proofread Lab, Zero AI) -->
+<!-- Offline Language Studio (Translator, Proofread, Dictionary) -->
 <section class="tr-page">
   <div class="aerogel-rain tr-card">
     <div class="tr-head hairline-b">
@@ -507,25 +499,23 @@
             class:active={activeTab === 'dictionary'}
             onclick={() => void openDictionaryTab()}
           >
-            Offline Dictionary &amp; Slang
+            Dictionary
           </button>
         </div>
         {#if activeTab === 'translate'}
           <h2 class="tr-title font-juno-serif">Offline Translator</h2>
           <p class="tr-sub">
-            100% algorithmic RBMT · zero AI · zero VRAM · EN · HIL · TL · FR · ES · JA (Romaji)
+            100% algorithmic · EN · HIL · TL · FR · ES · JA
           </p>
         {:else if activeTab === 'grammar'}
-          <h2 class="tr-title font-juno-serif">US / UK Proofread &amp; Clarity Lab</h2>
+          <h2 class="tr-title font-juno-serif">US / UK Proofread Lab</h2>
           <p class="tr-sub">
-            Hover over any colored underline for instant "Improve your text" diff cards · Formal &amp; Casual registers · 0 AI
+            Hover over colored underlines for instant diff suggestions · HMM + SymSpell
           </p>
         {:else}
-          <h2 class="tr-title font-juno-serif">Offline Dictionary &amp; Generational Slang</h2>
+          <h2 class="tr-title font-juno-serif">Offline Dictionary</h2>
           <p class="tr-sub">
-            SQLite FTS5 (`data/dictionary.db`) · EN · HIL · TL · ES · Boomer → Gen Z slang · 0 AI{dictStats
-              ? ` · ${dictStats.total_entries} entries`
-              : ''}
+            EN · HIL · TL · ES{dictStats ? ` · ${dictStats.total_entries.toLocaleString()} entries` : ''}
           </p>
         {/if}
       </div>
@@ -586,14 +576,14 @@
             type="button"
             class="swap-btn inner-fill"
             onclick={() => dictPackInputEl?.click()}
-            title="Import offline CSV or JSONL dictionary pack into data/dictionary.db"
+            title="Import offline CSV, TSV (WordNet), or JSONL (Wiktionary Kaikki) pack"
           >
-            Import CSV/JSONL
+            Import Pack
           </button>
           <input
             bind:this={dictPackInputEl}
             type="file"
-            accept=".csv,.jsonl,.ndjson"
+            accept=".csv,.tsv,.jsonl,.ndjson"
             style="display:none;"
             onchange={handleImportDictPack}
           />
@@ -637,10 +627,8 @@
             {/if}
           </div>
           <div class="tr-foot hairline-t">
-            <span class="tr-meta">
-              {elapsedMs} ms · algorithmic (0 AI){result?.stages?.['5_transfer_rule']
-                ? ` · ${result.stages['5_transfer_rule']}`
-                : ''}
+            <span class="tr-meta" title={result?.stages?.['5_transfer_rule'] ? String(result.stages['5_transfer_rule']) : ''}>
+              {elapsedMs} ms{result?.stages?.['5_transfer_rule'] ? ` · ${result.stages['5_transfer_rule']}` : ''}
             </span>
             <div style="display:flex; gap:6px; align-items:center;">
               <button
@@ -787,17 +775,17 @@
         </div>
       {/if}
     {:else}
-      <!-- Phase 5: Full Offline Dictionary & Generational Slang (`data/dictionary.db`, FTS5) -->
+      <!-- Authoritative Offline Dictionary (`data/dictionary.db`, FTS5) -->
       <div class="dict-controls">
         <input
           type="text"
           bind:value={dictQuery}
           oninput={runOfflineDictSearch}
-          placeholder="Search EN, Hiligaynon, Tagalog, Spanish, or Boomer–Gen Z slang (e.g. tubig, rizz, groovy, serendipity)..."
+          placeholder="Search EN, Hiligaynon, Tagalog, or Spanish (inflected words resolve automatically)…"
           class="dict-search inner-fill"
           aria-label="Search offline dictionary"
         />
-        <span class="tr-meta">{dictEntries.length} shown · {dictElapsedMs} ms · 0 AI</span>
+        <span class="tr-meta">{dictEntries.length} shown · {dictElapsedMs} ms</span>
       </div>
 
       <div class="dict-filters">
@@ -812,47 +800,7 @@
                 void runOfflineDictSearch();
               }}
             >
-              {lc === 'all' ? 'All Langs' : lc.toUpperCase()}
-            </button>
-          {/each}
-        </div>
-        <div class="filter-group">
-          <button
-            type="button"
-            class="sample-chip inner-fill"
-            class:chip-active={dictEra === 'all' && !dictSlangOnly}
-            onclick={() => {
-              dictEra = 'all';
-              dictSlangOnly = false;
-              void runOfflineDictSearch();
-            }}
-          >
-            All Eras
-          </button>
-          <button
-            type="button"
-            class="sample-chip inner-fill"
-            class:chip-active={dictSlangOnly && dictEra === 'all'}
-            onclick={() => {
-              dictEra = 'all';
-              dictSlangOnly = !dictSlangOnly;
-              void runOfflineDictSearch();
-            }}
-          >
-            Slang Only
-          </button>
-          {#each ['Boomer', 'Gen X', 'Millennial', 'Gen Z'] as eraName}
-            <button
-              type="button"
-              class="sample-chip inner-fill"
-              class:chip-active={dictEra === eraName}
-              onclick={() => {
-                dictEra = dictEra === eraName ? 'all' : eraName;
-                dictSlangOnly = false;
-                void runOfflineDictSearch();
-              }}
-            >
-              {eraName}
+              {lc === 'all' ? 'All' : lc.toUpperCase()}
             </button>
           {/each}
         </div>
@@ -866,39 +814,33 @@
             void handleAddDictEntry();
           }}
         >
-          <input type="text" bind:value={newDictWord} placeholder="Word or idiom*" class="lex-in inner-fill" required />
+          <input type="text" bind:value={newDictWord} placeholder="Word*" class="lex-in inner-fill" required />
           <select bind:value={newDictLang} class="lex-in inner-fill">
             <option value="en">EN</option>
             <option value="hil">HIL</option>
             <option value="tl">TL</option>
             <option value="es">ES</option>
           </select>
+          <input type="text" bind:value={newDictPhonetic} placeholder="Phonetic (e.g. /wɜːrd/)" class="lex-in inner-fill" style="width:150px;" />
           <select bind:value={newDictPos} class="lex-in inner-fill">
             <option value="noun">noun</option>
             <option value="verb">verb</option>
             <option value="adjective">adjective</option>
             <option value="adverb">adverb</option>
+            <option value="preposition">preposition</option>
+            <option value="conjunction">conjunction</option>
             <option value="phrase">phrase</option>
-            <option value="interjection">interjection</option>
           </select>
-          <select bind:value={newDictEra} class="lex-in inner-fill">
-            <option value="">Standard (No Era)</option>
-            <option value="Boomer">Boomer (1960s–70s)</option>
-            <option value="Gen X">Gen X (1980s–90s)</option>
-            <option value="Millennial">Millennial (2000s–10s)</option>
-            <option value="Gen Z">Gen Z (2020s+)</option>
-          </select>
-          <input type="text" bind:value={newDictPlain} placeholder="Plain meaning (optional)" class="lex-in inner-fill" style="width:180px;" />
           <input type="text" bind:value={newDictDef} placeholder="Definition*" class="lex-in inner-fill" style="flex:1; min-width:220px;" required />
           <input type="text" bind:value={newDictExample} placeholder="Example sentence (optional)" class="lex-in inner-fill" style="flex:1; min-width:200px;" />
-          <button type="submit" class="orange-pop-cta lex-save">Save Entry</button>
+          <button type="submit" class="orange-pop-cta lex-save">Save</button>
         </form>
       {/if}
 
       <div class="dict-grid">
         {#if dictEntries.length === 0}
           <div class="dict-empty inner-fill">
-            No offline entries matched "{dictQuery}". Click <strong>+ Add Word</strong> or import a CSV/JSONL dictionary pack.
+            No offline entries matched "{dictQuery}". Click <strong>+ Add Word</strong> or import a CSV/TSV/JSONL dictionary pack.
           </div>
         {:else}
           {#each dictEntries as entry (entry.id)}
@@ -906,24 +848,19 @@
               <div class="dict-card-head">
                 <div class="dict-word-wrap">
                   <strong class="dict-word">{entry.word}</strong>
-                  <span class="dict-pos">{entry.pos}</span>
-                </div>
-                <div class="dict-badges">
-                  <span class="dict-badge lang-badge">{entry.lang.toUpperCase()}{entry.dialect && entry.dialect !== 'both' && entry.dialect !== entry.lang ? ` · ${entry.dialect}` : ''}</span>
-                  {#if entry.era}
-                    <span class="dict-badge era-badge">{entry.era}{entry.era_years ? ` · ${entry.era_years}` : ''}</span>
+                  {#if entry.phonetic}
+                    <span class="dict-phonetic">{entry.phonetic}</span>
                   {/if}
-                  {#if entry.register && entry.register !== 'standard'}
-                    <span class="dict-badge reg-badge">{entry.register}</span>
-                  {/if}
+                  <span class="dict-pos">{entry.part_of_speech}</span>
                 </div>
+                <span class="dict-lang-code">{entry.lang.toUpperCase()}</span>
               </div>
 
-              {#if entry.plain_meaning}
-                <div class="dict-plain">Plain English: <strong>{entry.plain_meaning}</strong></div>
-              {/if}
-
-              <p class="dict-def">{entry.definition}</p>
+              <ol class="dict-def-list">
+                {#each entry.definitions as defn}
+                  <li>{defn}</li>
+                {/each}
+              </ol>
 
               {#if entry.examples.length > 0}
                 <p class="dict-ex">“{entry.examples[0]}”</p>
@@ -1354,42 +1291,28 @@
     color: var(--ink);
     letter-spacing: 0.01em;
   }
+  .dict-phonetic {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-family: ui-monospace, 'Cascadia Mono', monospace;
+  }
   .dict-pos {
     font-size: 11px;
-    color: var(--muted);
+    color: var(--accent);
     font-style: italic;
   }
-  .dict-badges {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    justify-content: flex-end;
-  }
-  .dict-badge {
-    font-size: 10px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    border: 1px solid rgba(var(--accent-rgb), 0.28);
-    color: var(--ink);
-  }
-  .lang-badge {
-    background: rgba(var(--brand-rgb), 0.24);
-  }
-  .era-badge {
-    background: rgba(var(--accent-rgb), 0.2);
-    color: var(--accent);
+  .dict-lang-code {
+    font-size: 10.5px;
     font-weight: 600;
-  }
-  .reg-badge {
-    background: rgba(var(--bg-rgb), 0.35);
+    letter-spacing: 0.06em;
     color: var(--muted);
   }
-  .dict-plain {
-    font-size: 12px;
-    color: var(--accent);
-  }
-  .dict-def {
+  .dict-def-list {
     margin: 0;
+    padding-left: 17px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--ink);

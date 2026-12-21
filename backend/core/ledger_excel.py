@@ -1,6 +1,6 @@
 r"""Live-Formula `.xlsx` Workbook & CSV Exporter for Juno Ledger (Phase 9).
 
-Uses `XlsxWriter` (already installed in `G:\june\juno_v2\.venv`) to build a 5-sheet
+Uses `XlsxWriter` (installed in `.venv`) to build a 5-sheet
 Excel workbook with REAL Excel formulas (`=SUMIFS`, `=SUM`, `=IF`) so every KPI,
 P&L line, Balance Sheet equation, Trial Balance check, and Budget variance recalculates
 live if the user opens and edits it in Microsoft Excel.

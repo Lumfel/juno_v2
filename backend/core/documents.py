@@ -1,10 +1,10 @@
 """Juno Word Pro (`documents`) SQLite storage, Version History, Templates, Media & `.docx`/`.md`/`.html` I/O.
 
 Strictly enforces rules.md & office_grammar_overhaul_plan.md (Overhaul Phase B):
-- 100% offline using `python-docx` + `Pillow` installed inside `G:\\june\\juno_v2\\.venv`.
+- 100% offline using `python-docx` + `Pillow` installed inside `.venv`.
 - Stores documents, layout settings (`page_size`, `margins`, `orientation`, `paper_style`,
   `header_text`, `footer_text`, `line_spacing`), and `document_versions` snapshots in `data\\juno.db`.
-- Stores uploaded/imported document images as files in `G:\\june\\juno_v2\\media\\` (never SQLite blobs).
+- Stores uploaded/imported document images as files in `media/` (never SQLite blobs).
 - Bidirectional `.docx` round-trip preserving H1-H3, tables, embedded images (from `/gallery/` or `/media/`),
   bold/italic/underline/strikethrough, text colors, alignment, lists, blockquotes, headers, footers,
   page size, margins, and orientation.
@@ -1135,7 +1135,7 @@ class DocumentsService:
         return list(DOCUMENT_TEMPLATES)
 
     # ------------------------------------------------------------------
-    # File-Backed Document Media (`G:\june\juno_v2\media\`)
+    # File-Backed Document Media (`media/`)
     # ------------------------------------------------------------------
     def save_media_bytes(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
         if not raw_bytes:

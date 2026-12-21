@@ -2,7 +2,7 @@ r"""FastAPI router for Juno v2's 3D Fabric Swiss Art Gallery.
 
 Routes:
 - GET    /api/gallery          — list hung artworks + persisted Gallery sub-settings
-- POST   /api/gallery          — multipart image upload + metadata (stored in G:\june\juno_v2\gallery\)
+- POST   /api/gallery          — multipart image upload + metadata (stored in gallery/)
 - PATCH  /api/gallery/settings — update (or reset) persisted Gallery sub-settings
 - PATCH  /api/gallery/{id}     — edit title, year, or room of a hung artwork
 - DELETE /api/gallery/{id}     — remove SQLite row + image file from disk

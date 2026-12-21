@@ -1,7 +1,7 @@
 /**
  * Offline Background Music Player (preserved from G:\june\juno\js\music.js).
  *
- * Scans local G:\june\juno_v2\music\ via GET /api/music, plays via HTML5 Audio from /music/<file>,
+ * Scans local `music/` via GET /api/music, plays via HTML5 Audio from /music/<file>,
  * supports Rescan, Shuffle (no repeats until every song plays), Next, Play/Pause, Volume,
  * automatic browser gesture unlock on first click if autoplay is blocked, and clean audio
  * release on `beforeunload`, `pagehide`, or Desktop (`pywebview`) hide/exit hooks.
@@ -104,7 +104,7 @@ export class JunoMusicPlayer {
     const playing = !this.shuttingDown && this.on && cur !== null && !this.audio.paused;
     let statusNote: string;
     if (!cur) {
-      statusNote = 'No songs found. Put audio files in G:\\june\\juno_v2\\music\\, then press Rescan.';
+      statusNote = 'No songs found. Put audio files in music/, then press Rescan.';
     } else if (!this.on) {
       statusNote = 'Music is off.';
     } else if (this.waitingForTap) {

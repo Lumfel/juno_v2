@@ -8,7 +8,9 @@ Strictly enforces rules.md & phase.md (Phase 5):
   - `grammar`  (Blue, `#3b82f6`)
   - `style`    (Purple, `#a855f7`)
   - `dialect`  (Teal, `#14b8a6`)
-- Persisted personal dictionary in `G:\\june\\juno_v2\\data\\juno.db`.
+- Persisted personal dictionary in `data/juno.db`.
+- Backed by a broad offline English word-frequency SymSpell index + deterministic
+  HMM/Viterbi POS tagger (`grammar_nlp.py`).
 - Readability metrics (Flesch Reading Ease, Flesch-Kincaid Grade, reading time)
   and 1-click US <-> UK dialect conversion.
 """
@@ -22,12 +24,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from .db import JunoDatabase
-from .dictionary import (
-    _CASUAL_COLLOQUIALISMS,
-    _SLANG_ENTRIES,
-    ERA_YEARS_MAP,
-    OfflineDictionary,
-)
+from .dictionary import OfflineDictionary
+from .grammar_nlp import SymSpellIndex, ViterbiPOSTagger, analyze_pos_grammar
 
 DialectCode = Literal["en-US", "en-GB"]
 RegisterCode = Literal["formal", "casual"]
@@ -1063,33 +1061,49 @@ def _damerau_levenshtein(a: str, b: str, max_dist: int = 2) -> int:
     return d[la][lb]
 
 
+_SYMSPELL = SymSpellIndex(extra_words=_KNOWN_WORDS)
+_POS_TAGGER = ViterbiPOSTagger()
+
+_INFORMAL_COLLOQUIALISMS: dict[str, str] = {
+    "gonna": "going to",
+    "wanna": "want to",
+    "gotta": "have to",
+    "kinda": "kind of",
+    "sorta": "sort of",
+    "lemme": "let me",
+    "gimme": "give me",
+    "dunno": "do not know",
+    "ain't": "is not",
+}
+
+
 def _is_known_word(word_low: str, personal_words: set[str]) -> bool:
-    """Return True if `word_low` is a valid English word via lexicon or regular morphology."""
+    """Return True if `word_low` is a valid English word via SymSpell lexicon or regular morphology."""
     if len(word_low) <= 1:
         return True
-    if word_low in _KNOWN_WORDS or word_low in personal_words:
+    if _SYMSPELL.contains(word_low) or word_low in _KNOWN_WORDS or word_low in personal_words:
         return True
     # Possessives (e.g. friend's, Juno's)
     if word_low.endswith("'s") and len(word_low) > 2:
         base = word_low[:-2]
-        if base in _KNOWN_WORDS or base in personal_words:
+        if _SYMSPELL.contains(base) or base in _KNOWN_WORDS or base in personal_words:
             return True
     # Regular inflections & productive derivational suffixes
     if word_low.endswith("ies") and len(word_low) > 4:
-        if (word_low[:-3] + "y") in _KNOWN_WORDS:
+        if _SYMSPELL.contains(word_low[:-3] + "y"):
             return True
     if word_low.endswith("ied") and len(word_low) > 4:
-        if (word_low[:-3] + "y") in _KNOWN_WORDS:
+        if _SYMSPELL.contains(word_low[:-3] + "y"):
             return True
     if word_low.endswith("es") and len(word_low) > 3:
-        if word_low[:-2] in _KNOWN_WORDS or word_low[:-1] in _KNOWN_WORDS:
+        if _SYMSPELL.contains(word_low[:-2]) or _SYMSPELL.contains(word_low[:-1]):
             return True
     if word_low.endswith("s") and len(word_low) > 2 and not word_low.endswith("ss"):
-        if word_low[:-1] in _KNOWN_WORDS:
+        if _SYMSPELL.contains(word_low[:-1]):
             return True
     if word_low.endswith("ed") and len(word_low) > 4:
         for cand in (word_low[:-2], word_low[:-1], word_low[:-3] if len(word_low) > 5 and word_low[-3] == word_low[-4] else ""):
-            if cand and cand in _KNOWN_WORDS:
+            if cand and _SYMSPELL.contains(cand):
                 return True
     if word_low.endswith("ing") and len(word_low) > 5:
         for cand in (
@@ -1097,7 +1111,7 @@ def _is_known_word(word_low: str, personal_words: set[str]) -> bool:
             word_low[:-3] + "e",
             word_low[:-4] if len(word_low) > 6 and word_low[-4] == word_low[-5] else "",
         ):
-            if cand and cand in _KNOWN_WORDS:
+            if cand and _SYMSPELL.contains(cand):
                 return True
     for suffix, extra in (
         ("ly", ("", "e")),
@@ -1117,21 +1131,21 @@ def _is_known_word(word_low: str, personal_words: set[str]) -> bool:
         if word_low.endswith(suffix) and len(word_low) > len(suffix) + 2:
             stem = word_low[: -len(suffix)]
             if stem.endswith("i") and suffix in ("ly", "er", "est", "ness", "ful"):
-                if (stem[:-1] + "y") in _KNOWN_WORDS:
+                if _SYMSPELL.contains(stem[:-1] + "y"):
                     return True
             for ext in extra:
-                if (stem + ext) in _KNOWN_WORDS:
+                if _SYMSPELL.contains(stem + ext):
                     return True
     for prefix in ("un", "re", "pre", "dis", "mis", "non", "over", "under", "sub", "inter", "anti", "auto", "multi", "micro", "macro", "co"):
         if word_low.startswith(prefix) and len(word_low) > len(prefix) + 2:
             rest = word_low[len(prefix) :]
-            if rest in _KNOWN_WORDS:
+            if _SYMSPELL.contains(rest):
                 return True
     return False
 
 
 def _suggest_spelling(word_low: str, dialect: DialectCode, personal_words: set[str], limit: int = 4) -> list[str]:
-    if word_low in COMMON_TYPOS:
+    if word_low in COMMON_TYPOS and COMMON_TYPOS[word_low]:
         suggestions = list(COMMON_TYPOS[word_low])
         if dialect == "en-GB":
             suggestions = [_US_TO_UK.get(s, s) for s in suggestions]
@@ -1139,25 +1153,13 @@ def _suggest_spelling(word_low: str, dialect: DialectCode, personal_words: set[s
             suggestions = [_UK_TO_US.get(s, s) for s in suggestions]
         return list(dict.fromkeys(suggestions))[:limit]
 
-    # Candidate pruning by length and first/second letter similarity
-    candidates: list[tuple[int, int, str]] = []
-    pool = _KNOWN_WORDS | personal_words
-    wlen = len(word_low)
-    first_ch = word_low[0]
-    for cand in pool:
-        if abs(len(cand) - wlen) > 2 or "'" in cand:
-            continue
-        # Respect active dialect preference in suggestions
-        if dialect == "en-US" and cand in _UK_TO_US:
-            continue
-        if dialect == "en-GB" and cand in _US_TO_UK:
-            continue
-        dist = _damerau_levenshtein(word_low, cand, max_dist=2)
-        if dist <= 2:
-            same_first = 0 if cand[0] == first_ch else 1
-            candidates.append((dist, same_first, cand))
-    candidates.sort(key=lambda item: (item[0], item[1], abs(len(item[2]) - wlen), item[2]))
-    return [c[2] for c in candidates[:limit]]
+    exclude = set(_UK_TO_US.keys()) if dialect == "en-US" else set(_US_TO_UK.keys())
+    return _SYMSPELL.suggest(
+        word_low,
+        exclude=exclude,
+        extra_pool=personal_words,
+        limit=limit,
+    )
 
 
 def _count_syllables(word: str) -> int:
@@ -1380,28 +1382,7 @@ class GrammarEngine:
     ) -> None:
         self.db = db
         self.dictionary = dictionary
-
-    def _slang_map(self) -> dict[str, dict[str, str]]:
-        if self.dictionary is not None:
-            return self.dictionary.get_slang_map()
-        out: dict[str, dict[str, str]] = {}
-        for w, meaning in _CASUAL_COLLOQUIALISMS.items():
-            out[w.lower()] = {
-                "word": w,
-                "era": "Casual",
-                "era_years": "",
-                "plain_meaning": meaning,
-                "register": "casual",
-            }
-        for word, era, _pos, plain_meaning, _defn, _syns, _ex in _SLANG_ENTRIES:
-            out[word.lower()] = {
-                "word": word,
-                "era": era,
-                "era_years": ERA_YEARS_MAP.get(era, ""),
-                "plain_meaning": plain_meaning,
-                "register": "slang",
-            }
-        return out
+        self.pos_tagger = _POS_TAGGER
 
     def _personal_words(self) -> set[str]:
         if self.db is None:
@@ -1450,13 +1431,6 @@ class GrammarEngine:
         src = text or ""
         utf16_map = _build_utf16_offset_map(src)
         personal_words = self._personal_words()
-        slang_map = self._slang_map()
-        slang_token_set: set[str] = set()
-        for key in slang_map:
-            slang_token_set.add(key)
-            for part in key.split():
-                if len(part) >= 2:
-                    slang_token_set.add(part)
         findings: list[GrammarFinding] = []
         covered_spans: list[tuple[int, int]] = []
         sugg_cache: dict[str, list[str]] = {}
@@ -1579,6 +1553,25 @@ class GrammarEngine:
                     repls = [_match_casing(m.group(0), repl_tmpl)]
                 _add("grammar", rule_id, msg, m.start(), m.end(), repls, severity="error")
                 covered_spans.append((m.start(), m.end()))
+
+        # Deterministic HMM + Viterbi POS-backed grammar rules
+        # (SVA across prepositional phrases, tense consistency, comma splices, contextual homophones)
+        for hit in analyze_pos_grammar(src, self.pos_tagger):
+            if any(s <= hit.start and hit.end <= e for s, e in covered_spans):
+                continue
+            sev: Literal["error", "warning", "info"] = (
+                "warning" if hit.severity == "warning" else "error"
+            )
+            _add(
+                "grammar",
+                hit.rule_id,
+                hit.message,
+                hit.start,
+                hit.end,
+                list(hit.replacements),
+                severity=sev,
+            )
+            covered_spans.append((hit.start, hit.end))
 
         # Standalone lowercase 'i'
         for m in re.finditer(r"(?<![A-Za-z0-9'])i(?![A-Za-z0-9'])", src):
@@ -1755,7 +1748,7 @@ class GrammarEngine:
                 continue
 
             # Explicit high-frequency typos (Red)
-            if low in COMMON_TYPOS and low not in personal_words:
+            if low in COMMON_TYPOS and COMMON_TYPOS[low] and low not in personal_words:
                 suggs = [_match_casing(word, s) for s in _cached_suggest(low)]
                 _add(
                     "spelling",
@@ -1788,36 +1781,24 @@ class GrammarEngine:
                 )
                 continue
 
-            # Unknown word spelling check (Red) — register-aware for Generational Slang
+            # Unknown word spelling check (Red)
             if not _is_known_word(low, personal_words):
-                slang_meta = slang_map.get(low)
-                if slang_meta is not None or low in slang_token_set:
+                if low in _INFORMAL_COLLOQUIALISMS:
                     if register == "casual":
-                        # Casual / Creative register accepts recognized generational slang & colloquialisms
                         continue
-                    if slang_meta is not None:
-                        era_tag = slang_meta.get("era") or "Casual"
-                        plain = slang_meta.get("plain_meaning", "").strip()
-                        repls = [_match_casing(word, plain)] if plain and len(plain.split()) <= 4 else []
-                        _add(
-                            "style",
-                            "style_formal_slang",
-                            (
-                                f"Informal {era_tag} slang '{word}' in Formal register — "
-                                + (
-                                    f"switch to Casual/Creative or consider '{plain}'."
-                                    if plain
-                                    else "switch to Casual/Creative register for creative writing."
-                                )
-                            ),
-                            w_start,
-                            w_end,
-                            repls,
-                            severity="info",
-                            ui_group="delivery",
-                            card_title="Formal register",
-                        )
-                        continue
+                    plain = _INFORMAL_COLLOQUIALISMS[low]
+                    _add(
+                        "style",
+                        "style_informal_colloquial",
+                        f"Informal contraction '{word}' — consider '{plain}' in formal writing.",
+                        w_start,
+                        w_end,
+                        [_match_casing(word, plain)],
+                        severity="info",
+                        ui_group="delivery",
+                        card_title="Improve delivery",
+                    )
+                    continue
                 suggs = [_match_casing(word, s) for s in _cached_suggest(low)]
                 _add(
                     "spelling",

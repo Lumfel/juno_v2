@@ -379,7 +379,7 @@
     <div class="rail-head hairline-b">
       <div>
         <h2 class="rail-title font-juno-serif">Juno Study</h2>
-        <span class="rail-sub">Offline SM-2 · 0 AI</span>
+        <span class="rail-sub">Offline SM-2</span>
       </div>
       <button type="button" class="orange-pop-cta rail-cta" onclick={() => (showNewDeck = !showNewDeck)}>
         {showNewDeck ? 'Cancel' : '+ Deck'}
@@ -805,7 +805,7 @@
         <button type="button" class="mode-pill inner-fill" onclick={() => (showGalleryPicker = false)}>Close</button>
       </div>
       {#if galleryItems.length === 0}
-        <p class="deck-desc" style="padding:18px;">No artworks in G:\june\juno_v2\gallery\ yet.</p>
+        <p class="deck-desc" style="padding:18px;">No artworks in gallery/ yet.</p>
       {:else}
         <div class="gal-grid">
           {#each galleryItems as item (item.id)}

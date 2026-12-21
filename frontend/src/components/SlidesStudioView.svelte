@@ -4,6 +4,7 @@
   import ProofreadSidebar from './ProofreadSidebar.svelte';
   import SlideCanvas from './SlideCanvas.svelte';
   import WordDictionarySidebar from './WordDictionarySidebar.svelte';
+  import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
   import { computeCardAnchor } from '../lib/grammarHighlight';
   import { THEMES as JUNO_THEMES, type ThemeKey } from '../lib/themes';
   import {
@@ -2544,7 +2545,7 @@
             {/each}
           </select>
         </div>
-        <p class="tr-scope">Active slide · {trMs} ms · 0 AI</p>
+        <p class="tr-scope">Active slide · {trMs} ms</p>
         <div class="tr-out inner-fill">
           <div>{trResult?.translated_text || 'Add text to this slide to translate offline…'}</div>
           {#if trResult?.romaji}
@@ -2610,39 +2611,14 @@
   {/each}
 </div>
 
-<!-- Local 3D Gallery Image Picker Modal -->
-{#if showGalleryModal}
-  <div class="modal-backdrop" role="presentation" onclick={() => (showGalleryModal = false)}>
-    <div
-      class="modal-card aerogel-rain"
-      role="dialog"
-      tabindex="-1"
-      aria-label="Insert artwork from 3D Gallery"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.key === 'Escape' && (showGalleryModal = false)}
-    >
-      <div class="modal-head hairline-b">
-        <div>
-          <h3 class="modal-title font-juno-serif">Insert from 3D Gallery</h3>
-          <p class="modal-sub">Select any local artwork from G:\june\juno_v2\gallery\</p>
-        </div>
-        <button type="button" class="fmt-btn inner-fill" onclick={() => (showGalleryModal = false)}>×</button>
-      </div>
-      {#if galleryItems.length === 0}
-        <p class="fmt-empty" style="padding:20px;">No artworks uploaded to 3D Gallery yet. Use "Upload Image" or hang pieces in Gallery.</p>
-      {:else}
-        <div class="gal-grid">
-          {#each galleryItems as item (item.id)}
-            <button type="button" class="gal-card inner-fill" onclick={() => insertGalleryImage(item)}>
-              <img src={item.url} alt={item.title} class="gal-thumb" />
-              <span class="gal-name">{item.title || item.filename}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  </div>
-{/if}
+<!-- Local 3D Gallery Image Picker Modal (shared component) -->
+<GalleryImagePickerModal
+  open={showGalleryModal}
+  items={galleryItems}
+  subtitle="Select any local artwork from gallery/"
+  onSelect={insertGalleryImage}
+  onClose={() => (showGalleryModal = false)}
+/>
 
 <!-- Hover-to-Improve Grammar Diff Card on Slide Text -->
 {#if hoveredFinding}

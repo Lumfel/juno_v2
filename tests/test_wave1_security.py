@@ -79,7 +79,7 @@ def test_c01_word_html_sanitizer_strips_xss_and_external_beacons(tmp_path: Path)
 # 2. C-02, H-04, H-05, H-06 — Desktop Exports, Shutdown & Audio Hooks
 # ----------------------------------------------------------------------
 def test_c02_h04_h05_h06_desktop_downloads_closing_and_exit_guards():
-    src = Path(r"G:\june\juno_v2\app_desktop.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "app_desktop.py").read_text(encoding="utf-8")
     assert 'webview.settings["ALLOW_DOWNLOADS"] = True' in src
     assert "timeout_graceful_shutdown=1" in src
     assert "juno:pause-audio" in app_desktop._JS_PAUSE_AUDIO
@@ -131,7 +131,7 @@ def test_c02_h04_h05_h06_desktop_downloads_closing_and_exit_guards():
 # 3. C-03 — Global Shortcuts Guard in App.svelte
 # ----------------------------------------------------------------------
 def test_c03_global_shortcuts_guard_present_in_app_svelte():
-    src = Path(r"G:\june\juno_v2\frontend\src\App.svelte").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "App.svelte").read_text(encoding="utf-8")
     assert "isContentEditable" in src
     assert "e.ctrlKey || e.metaKey || e.altKey" in src
     assert "page === 'study'" in src

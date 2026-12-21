@@ -3,8 +3,8 @@
 Strictly follows rules.md hardware & safety guardrails:
 - Reserves the 6 GB RTX 4050 VRAM exclusively for Ollama (`qwen3:4b`).
 - Forces `device="cpu"` and `compute_type="int8"` (0 MB GPU VRAM).
-- Stores Whisper model files strictly inside `G:\\june\\juno_v2\\models\\whisper`
-  (never touches `G:\\june\\models` or `OLLAMA_MODELS`).
+- Stores Whisper model files strictly inside `models/whisper`
+  (never touches external Ollama model directories or `OLLAMA_MODELS`).
 - Loads on demand on mic transcription and unloads immediately afterwards (`unload_after=True`)
   so idle overhead returns to 0 MB.
 - Always returns plain text to the UI for edit-before-send (never auto-sends).
@@ -125,7 +125,7 @@ class LocalVoiceTranscriber:
             from faster_whisper import WhisperModel
         except ImportError as exc:
             raise RuntimeError(
-                "faster-whisper is not installed in G:\\june\\juno_v2\\.venv."
+                "faster-whisper is not installed in the local .venv."
             ) from exc
 
         safe_suffix = suffix if suffix.startswith(".") else f".{suffix}"

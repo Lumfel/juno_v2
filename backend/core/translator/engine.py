@@ -15,12 +15,17 @@ Strictly enforces rules.md & phase.md (Phase 5):
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from ..db import JunoDatabase
+from .clause_tree import ClauseNode, segment_clauses
 from .japanese import (
     JA_PARTICLES,
     JA_PUNCT,
@@ -29,7 +34,15 @@ from .japanese import (
     realize_japanese_verb,
     tokenize_japanese,
 )
-from .lexicon_data import SEED_LEXICON
+from .lexicon_data import ALL_SEED_LEXICON, SEED_LEXICON
+from .matrix_transfer import (
+    AustronesianRoleTagger,
+    disambiguate_sense_ppmi,
+    permute_austronesian_to_english,
+    permute_english_to_austronesian,
+    transfer_direct_tl_hil,
+)
+from .morphology_matrix import decompose_austronesian_matrix
 from .romance import (
     EN_SUBJECT_PERSON,
     ES_SUBJECT_PERSON,
@@ -83,7 +96,45 @@ _EN_IRREGULAR_PAST: dict[str, str] = {
     "had": "have",
 }
 
-_EN_TO_PAST: dict[str, str] = {v: k for k, v in _EN_IRREGULAR_PAST.items()}
+_EN_TO_PAST: dict[str, str] = {
+    **{v: k for k, v in _EN_IRREGULAR_PAST.items()},
+    "read": "read",
+    "put": "put",
+    "cut": "cut",
+    "set": "set",
+    "bring": "brought",
+    "find": "found",
+    "tell": "told",
+    "say": "said",
+    "leave": "left",
+    "feel": "felt",
+    "keep": "kept",
+    "hold": "held",
+    "send": "sent",
+    "pay": "paid",
+    "build": "built",
+    "spend": "spent",
+    "teach": "taught",
+    "understand": "understood",
+    "forget": "forgot",
+    "choose": "chose",
+    "sing": "sang",
+    "swim": "swam",
+    "fly": "flew",
+    "wear": "wore",
+    "grow": "grew",
+    "lose": "lost",
+    "win": "won",
+    "fall": "fell",
+    "rise": "rose",
+    "sit": "sat",
+    "stand": "stood",
+    "hear": "heard",
+    "meet": "met",
+    "drive": "drove",
+    "ride": "rode",
+    "draw": "drew",
+}
 
 _EN_AUX_ASPECT: dict[str, str] = {
     "am": "progressive",
@@ -92,6 +143,8 @@ _EN_AUX_ASPECT: dict[str, str] = {
     "will": "contemplative",
     "shall": "contemplative",
     "did": "completed",
+    "do": "base",
+    "does": "base",
 }
 
 _TOKEN_RE = re.compile(
@@ -155,6 +208,7 @@ class MorphemeToken:
     root: str
     affixes: list[str] = field(default_factory=list)
     aspect: str = "base"
+    focus_role: str = "base"
     pos: str = "unknown"
     target_lemma: str = ""
     target_romaji: str = ""
@@ -193,28 +247,78 @@ class OfflineTranslator:
 
     def __init__(self, db: JunoDatabase) -> None:
         self.db = db
+        self.role_tagger = AustronesianRoleTagger()
         self.ensure_seed_lexicon()
 
     def ensure_seed_lexicon(self) -> int:
-        """Seed/backfill 6-language lexicon rows idempotently into SQLite `lexicon`."""
-        # Check if fr/es/ja columns are already populated for our seed lexicon
+        """Bulk-seed 6-language lexicon rows idempotently into SQLite `lexicon` in one transaction."""
         existing_fr = len(self.db.list_lexicon_all("fr"))
-        if self.db.count_lexicon() >= len(SEED_LEXICON) and existing_fr >= len(SEED_LEXICON) - 5:
+        if self.db.count_lexicon() >= len(ALL_SEED_LEXICON) and existing_fr >= len(ALL_SEED_LEXICON) - 10:
             return self.db.count_lexicon()
-        for en, tl, hil, fr, es, ja, ja_romaji, pos, gender in SEED_LEXICON:
-            self.db.add_lexicon_entry(
-                en,
-                tl,
-                hil,
-                fr=fr,
-                es=es,
-                ja=ja,
-                ja_romaji=ja_romaji,
-                pos=pos,
-                gender=gender,
-                user_added=False,
-            )
+        rows = [
+            (en, tl, hil, fr, es, ja, ja_romaji, pos, gender, "", 0)
+            for en, tl, hil, fr, es, ja, ja_romaji, pos, gender in ALL_SEED_LEXICON
+        ]
+        self.db.bulk_add_lexicon_entries(rows)
         return self.db.count_lexicon()
+
+    def import_lexicon_pack(self, content: bytes, *, filename: str) -> dict[str, Any]:
+        """Bulk import offline CSV or JSONL bilingual lexicon packs into SQLite FTS5 `lexicon`."""
+        ext = Path(filename or "").suffix.lower()
+        if ext not in (".csv", ".jsonl", ".ndjson"):
+            raise ValueError("Lexicon pack must be a .csv or .jsonl file.")
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Lexicon pack must be UTF-8 encoded text.") from exc
+
+        records: list[dict[str, Any]] = []
+        if ext == ".csv":
+            for raw in csv.DictReader(io.StringIO(text)):
+                if raw:
+                    records.append({(k or "").strip().lower(): v for k, v in raw.items()})
+        else:
+            for line_no, ln in enumerate(text.splitlines(), start=1):
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"Invalid JSON on line {line_no}: {exc}") from exc
+                if isinstance(obj, dict):
+                    records.append({str(k).strip().lower(): v for k, v in obj.items()})
+
+        batch: list[tuple[str, str, str, str, str, str, str, str, str, str, int]] = []
+        skipped = 0
+        for rec in records:
+            en = str(rec.get("en") or rec.get("english") or "").strip()
+            tl = str(rec.get("tl") or rec.get("tagalog") or rec.get("fil") or "").strip()
+            hil = str(rec.get("hil") or rec.get("hiligaynon") or "").strip()
+            if not en or (not tl and not hil):
+                skipped += 1
+                continue
+            tl_v = tl or en
+            hil_v = hil or tl_v
+            fr = str(rec.get("fr") or rec.get("french") or "").strip()
+            es = str(rec.get("es") or rec.get("spanish") or "").strip()
+            ja = str(rec.get("ja") or rec.get("japanese") or "").strip()
+            ja_rom = str(rec.get("ja_romaji") or rec.get("romaji") or "").strip()
+            if ja and not ja_rom:
+                ja_rom = kana_to_romaji(ja)
+            pos = str(rec.get("pos") or rec.get("part_of_speech") or "noun").strip().lower() or "noun"
+            gender = str(rec.get("gender") or "").strip().lower()
+            notes = str(rec.get("notes") or "").strip()
+            batch.append((en, tl_v, hil_v, fr, es, ja, ja_rom, pos, gender, notes, 1))
+
+        imported = self.db.bulk_add_lexicon_entries(batch)
+        return {
+            "imported": imported,
+            "skipped": skipped,
+            "total": self.db.count_lexicon(),
+            "filename": Path(filename).name,
+            "used_ai": False,
+        }
 
     def add_lexicon_word(
         self,
@@ -378,61 +482,13 @@ class OfflineTranslator:
             return matches[0]
         return None
 
-    def _analyze_austronesian_word(self, word: str, source_lang: LangCode) -> tuple[str, list[str], str, dict[str, Any] | None]:
-        direct = self._lookup_exact(source_lang, word)
-        if direct is not None:
-            return word, [], "base", direct
-
-        if word.endswith("ng") and len(word) > 4:
-            stem = word[:-2]
-            hit = self._lookup_exact(source_lang, stem)
-            if hit is not None:
-                return stem, ["-ng"], "base", hit
-
-        for prefix, aspect in _AUSTRO_PREFIXES:
-            if word.startswith(prefix) and len(word) > len(prefix) + 2:
-                raw_rest = word[len(prefix) :]
-                rest = raw_rest.lstrip("-")
-                if not rest:
-                    continue
-                hit = self._lookup_exact(source_lang, rest)
-                if hit is not None:
-                    return rest, [f"{prefix}-"], aspect, hit
-                # Vowel-only reduplication for vowel-initial roots (e.g. `nag-aaral`, `nagiinom`, `mag-aaral`)
-                if len(rest) >= 4 and rest[0] in "aeiou" and rest[0] == rest[1]:
-                    redup_v_stem = rest[1:]
-                    hit = self._lookup_exact(source_lang, redup_v_stem)
-                    if hit is not None:
-                        eff_aspect = "contemplative" if prefix.startswith("mag") else "progressive"
-                        return redup_v_stem, [f"{prefix}-", f"REDUP({rest[0]}-)"], eff_aspect, hit
-                # CV reduplication (`nagsusulat` -> progressive; `magsusulat` -> contemplative/future)
-                if len(rest) >= 5 and rest[:2] == rest[2:4]:
-                    redup_stem = rest[2:]
-                    hit = self._lookup_exact(source_lang, redup_stem)
-                    if hit is not None:
-                        eff_aspect = "contemplative" if prefix.startswith("mag") else "progressive"
-                        return redup_stem, [f"{prefix}-", f"REDUP({rest[:2]}-)"], eff_aspect, hit
-
-        for infix, aspect in (("um", "completed"), ("in", "completed")):
-            if len(word) > 4 and word[1:3] == infix:
-                rest = word[0] + word[3:]
-                hit = self._lookup_exact(source_lang, rest)
-                if hit is not None:
-                    return rest, [f"<{infix}>"], aspect, hit
-                if len(rest) >= 5 and rest[:2] == rest[2:4]:
-                    redup_stem = rest[2:]
-                    hit = self._lookup_exact(source_lang, redup_stem)
-                    if hit is not None:
-                        return redup_stem, [f"<{infix}>", f"REDUP({rest[:2]}-)"], "progressive", hit
-
-        for suffix in _AUSTRO_SUFFIXES:
-            if word.endswith(suffix) and len(word) > len(suffix) + 2:
-                stem = word[: -len(suffix)]
-                hit = self._lookup_exact(source_lang, stem)
-                if hit is not None:
-                    return stem, [f"-{suffix}"], "contemplative", hit
-
-        return word, [], "base", None
+    def _analyze_austronesian_word(
+        self,
+        word: str,
+        source_lang: LangCode,
+    ) -> tuple[str, list[str], str, str, dict[str, Any] | None]:
+        vec = decompose_austronesian_matrix(word, source_lang, self._lookup_exact)
+        return vec.root, vec.affixes, vec.aspect_tense, vec.focus_role, vec.lex_entry
 
     def _analyze_english_word(self, word: str) -> tuple[str, list[str], str, dict[str, Any] | None]:
         direct = self._lookup_exact("en", word)
@@ -572,17 +628,19 @@ class OfflineTranslator:
                 # Keep as verb if standalone, or mark auxiliary if followed by past participle in Stage 5
                 pass
 
+            focus_role = "base"
             if source_lang == "en":
                 root, affixes, aspect, hit = self._analyze_english_word(item)
             elif source_lang in ("tl", "hil"):
-                root, affixes, aspect, hit = self._analyze_austronesian_word(item, source_lang)
+                root, affixes, aspect, focus_role, hit = self._analyze_austronesian_word(item, source_lang)
             elif source_lang in ("fr", "es"):
                 root, affixes, aspect, hit = analyze_romance_word(item, source_lang, self._lookup_exact)
             else:
                 root, affixes, aspect, hit = analyze_japanese_word(item, self._lookup_exact)
 
             if pending_aspect and hit is not None and hit.get("pos") == "verb":
-                aspect = pending_aspect
+                if pending_aspect != "base":
+                    aspect = pending_aspect
                 pending_aspect = None
 
             if hit is not None:
@@ -595,6 +653,7 @@ class OfflineTranslator:
                             root=root,
                             affixes=affixes,
                             aspect=aspect,
+                            focus_role=focus_role,
                             pos="marker",
                             target_lemma="",
                             target_romaji="",
@@ -616,6 +675,7 @@ class OfflineTranslator:
                             root=root,
                             affixes=affixes,
                             aspect=aspect,
+                            focus_role=focus_role,
                             pos=str(hit.get("pos", "noun")),
                             target_lemma=target_val,
                             target_romaji=rom,
@@ -630,6 +690,7 @@ class OfflineTranslator:
                             root=root,
                             affixes=affixes,
                             aspect=aspect,
+                            focus_role=focus_role,
                             pos="unknown",
                             target_lemma=f"{item}[?]",
                             target_romaji=f"{item}[?]" if target_lang == "ja" else "",
@@ -658,6 +719,7 @@ class OfflineTranslator:
                             root=root,
                             affixes=affixes,
                             aspect=aspect,
+                            focus_role=focus_role,
                             pos=str(exact_fts.get("pos", "noun")),
                             target_lemma=t_val,
                             target_romaji=rom,
@@ -672,12 +734,32 @@ class OfflineTranslator:
                             root=root,
                             affixes=affixes,
                             aspect=aspect,
+                            focus_role=focus_role,
                             pos="unknown",
                             target_lemma=f"{item}[?]",
                             target_romaji=f"{item}[?]" if target_lang == "ja" else "",
                             unknown=True,
                         )
                     )
+
+        # Stage 4b: Sparse PPMI Context Sense Disambiguation for polysemous Austronesian roots
+        if source_lang in ("tl", "hil") and target_lang in ("en", "tl", "hil"):
+            ctx_roots = {t.root.lower() for t in analyzed if not t.is_punct and not t.is_phrase}
+            for idx, tok in enumerate(analyzed):
+                if tok.is_punct or tok.is_phrase or tok.unknown:
+                    continue
+                prev_surf = analyzed[idx - 1].surface if idx > 0 else ""
+                prof = disambiguate_sense_ppmi(
+                    tok.root,
+                    source_lang=source_lang,
+                    affixes=tok.affixes,
+                    prev_surface=prev_surf,
+                    context_roots=ctx_roots - {tok.root.lower()},
+                    is_clause_initial=(idx == 0),
+                )
+                if prof is not None:
+                    tok.pos = prof.pos
+                    tok.target_lemma = getattr(prof, target_lang)
         return analyzed
 
     # ------------------------------------------------------------------
@@ -749,7 +831,11 @@ class OfflineTranslator:
         source_lang: LangCode,
         target_lang: LangCode,
     ) -> tuple[list[MorphemeToken], str]:
-        active = [t for t in tokens if not (t.pos == "aux" and target_lang != "en")]
+        # Keep `aux` when `en -> tl/hil` so Permutation Matrix handles `did not` / `do not` / `will not`
+        if source_lang == "en" and target_lang in ("tl", "hil"):
+            active = list(tokens)
+        else:
+            active = [t for t in tokens if not (t.pos == "aux" and target_lang != "en")]
         if source_lang == target_lang:
             return active, "identity"
 
@@ -757,33 +843,21 @@ class OfflineTranslator:
         while active and active[-1].is_punct:
             trailing_punct.insert(0, active.pop())
 
-        # 1. English SVO -> Austronesian VSO (exact Phase 1 behavior)
+        # 1. English SVO -> Austronesian VSO (Matrix Permutation: negations, existentials, NP subjects)
         if source_lang == "en" and target_lang in ("tl", "hil"):
-            if len(active) >= 2 and active[0].root in _SUBJECT_PRONOUNS_EN and active[1].pos == "verb":
-                subj, verb, obj = active[0], active[1], active[2:]
-                reordered: list[MorphemeToken] = [verb, subj]
-                if obj:
-                    if obj[0].pos != "marker":
-                        marker_word = "ng" if target_lang == "tl" else "sang"
-                        reordered.append(
-                            MorphemeToken(surface=marker_word, root=marker_word, pos="marker", target_lemma=marker_word)
-                        )
-                    reordered.extend(obj)
-                return reordered + trailing_punct, "SVO->VSO"
-            return active + trailing_punct, "linear"
+            reordered_a, rule_a = permute_english_to_austronesian(active, target_lang, MorphemeToken)
+            cleaned_a = [t for t in reordered_a if t.pos != "aux"]
+            return cleaned_a + trailing_punct, rule_a
 
-        # 2. Austronesian VSO -> English SVO (exact Phase 1 behavior)
+        # 2. Austronesian VSO/VOS -> English SVO (Viterbi Role Tagging + Matrix Permutation)
         if source_lang in ("tl", "hil") and target_lang == "en":
-            if len(active) >= 2 and active[0].pos == "verb" and active[1].root in _SUBJECT_PRONOUNS_PH:
-                verb, subj, rest = active[0], active[1], active[2:]
-                if rest and rest[0].root in ("ng", "sang"):
-                    rest = rest[1:]
-                return [subj, verb, *rest, *trailing_punct], "VSO->SVO"
-            return active + trailing_punct, "linear"
+            reordered_e, rule_e = permute_austronesian_to_english(active, MorphemeToken, self.role_tagger)
+            return reordered_e + trailing_punct, rule_e
 
-        # 3. TL <-> HIL direct Austronesian
+        # 3. TL <-> HIL direct Austronesian (direct cognate, affix & enclitic cluster transfer)
         if source_lang in ("tl", "hil") and target_lang in ("tl", "hil"):
-            return active + trailing_punct, "VSO->VSO"
+            reordered_d, rule_d = transfer_direct_tl_hil(active, source_lang, target_lang)
+            return reordered_d + trailing_punct, rule_d
 
         # 4. Direct Romance `fr <-> es` (gender agreement, post-nominal adj, verb conjugation)
         if source_lang in ("fr", "es") and target_lang in ("fr", "es"):
@@ -926,10 +1000,18 @@ class OfflineTranslator:
     @staticmethod
     def _inflect_english_verb(lemma: str, aspect: str, subject_root: str) -> str:
         if aspect == "negative":
-            aux = "does not" if subject_root in ("he", "she") else "do not"
+            aux = "does not" if subject_root in ("he", "she", "it") else "do not"
             return f"{aux} {lemma}"
         if aspect == "completed_negative":
             return f"did not {lemma}"
+        if aspect == "progressive_negative":
+            be = "am" if subject_root == "i" else ("are" if subject_root in ("you", "we", "they") else "is")
+            ing = f"{lemma[:-1]}ing" if (lemma.endswith("e") and not lemma.endswith("ee")) else f"{lemma}ing"
+            return f"{be} not {ing}"
+        if aspect == "contemplative_negative":
+            return f"will not {lemma}"
+        if aspect == "imperative_negative":
+            return f"do not {lemma}"
         if aspect == "progressive":
             be = "am" if subject_root == "i" else ("are" if subject_root in ("you", "we", "they") else "is")
             ing = f"{lemma[:-1]}ing" if (lemma.endswith("e") and not lemma.endswith("ee")) else f"{lemma}ing"
@@ -940,12 +1022,23 @@ class OfflineTranslator:
             return f"{lemma}d" if lemma.endswith("e") else f"{lemma}ed"
         if aspect == "contemplative":
             return f"will {lemma}"
-        if subject_root in ("he", "she") and lemma not in ("can", "will"):
+        if subject_root in ("he", "she", "it") and lemma not in ("can", "will", "must", "should", "would"):
+            if lemma == "have":
+                return "has"
+            if lemma.endswith(("ch", "sh", "s", "x", "z", "o")):
+                return f"{lemma}es"
+            if len(lemma) >= 3 and lemma.endswith("y") and lemma[-2] not in "aeiou":
+                return f"{lemma[:-1]}ies"
             return f"{lemma}s"
         return lemma
 
     @staticmethod
-    def _inflect_austronesian_verb(lemma: str, aspect: str, target_lang: LangCode) -> str:
+    def _inflect_austronesian_verb(
+        lemma: str,
+        aspect: str,
+        target_lang: LangCode,
+        focus_role: str = "actor",
+    ) -> str:
         if not lemma or " " in lemma:
             return lemma
         low = lemma.lower()
@@ -953,6 +1046,27 @@ class OfflineTranslator:
         if aspect == "base" and low in _AUSTRO_STATIVE_VERBS:
             return lemma
         starts_vowel = low[0] in "aeiou"
+
+        # Patient-focus direct realization (`gin-` / `gina-` / `-on` in HIL; `<in>` / `-in` in TL)
+        if focus_role == "patient":
+            if target_lang == "hil":
+                if aspect == "progressive":
+                    return f"gina{lemma}"
+                if aspect == "completed":
+                    return f"gin{lemma}"
+                if aspect == "contemplative":
+                    return f"{lemma}hon" if low[-1] in "aeiou" else f"{lemma}on"
+                return f"gina{lemma}"
+            if target_lang == "tl":
+                if aspect == "progressive":
+                    cv = lemma[:2] if len(lemma) >= 2 else lemma
+                    return f"{lemma[0]}in{cv[1:]}{lemma}" if not starts_vowel else f"ini{lemma}"
+                if aspect == "completed":
+                    return f"{lemma[0]}in{lemma[1:]}" if not starts_vowel else f"in{lemma}"
+                if aspect == "contemplative":
+                    return f"{lemma}hin" if low[-1] in "aeiou" else f"{lemma}in"
+                return f"{lemma}in"
+
         if target_lang == "tl":
             if starts_vowel:
                 if aspect == "completed":
@@ -1039,9 +1153,17 @@ class OfflineTranslator:
 
             if tok.pos == "verb" and not tok.unknown and not tok.is_phrase:
                 if target_lang == "en":
-                    surface_out = self._inflect_english_verb(tok.target_lemma, tok.aspect, subject_root)
+                    if tok.aspect == "infinitive":
+                        surface_out = f"to {tok.target_lemma}"
+                    else:
+                        surface_out = self._inflect_english_verb(tok.target_lemma, tok.aspect, subject_root)
                 elif target_lang in ("tl", "hil"):
-                    surface_out = self._inflect_austronesian_verb(tok.target_lemma, tok.aspect, target_lang)
+                    surface_out = self._inflect_austronesian_verb(
+                        tok.target_lemma,
+                        tok.aspect,
+                        target_lang,
+                        focus_role=tok.focus_role,
+                    )
                 elif target_lang in ("fr", "es"):
                     surface_out = conjugate_romance_verb(tok.target_lemma, tok.aspect, target_lang, person=person)
             elif tok.pos == "adjective" and not tok.unknown and not tok.is_phrase and target_lang in ("fr", "es"):
@@ -1080,6 +1202,20 @@ class OfflineTranslator:
         parts = [p.strip() for p in splitter.split(stripped) if p.strip()]
         return parts or [stripped]
 
+    def _translate_clause_tokens(
+        self,
+        clause_tokens: list[str],
+        *,
+        source_lang: LangCode,
+        target_lang: LangCode,
+        capitalize: bool,
+    ) -> tuple[str, str, list[MorphemeToken], list[str], str]:
+        after_phrases, matched_phrases = self._stage2_phrase_match(clause_tokens, source_lang, target_lang)
+        morpheme_tokens = self._stage3_and_4_analyze_and_lookup(after_phrases, source_lang, target_lang)
+        transferred, transfer_rule = self._stage5_transfer(morpheme_tokens, source_lang, target_lang)
+        realized, romaji = self._stage6_realize(transferred, target_lang, capitalize)
+        return realized, romaji, morpheme_tokens, matched_phrases, transfer_rule
+
     def _translate_single_sentence(
         self,
         text: str,
@@ -1091,10 +1227,64 @@ class OfflineTranslator:
         original_capitalized = bool(stripped) and (stripped[0].isupper() or source_lang == "ja")
 
         norm_tokens = self._stage1_normalize(stripped, source_lang)
-        after_phrases, matched_phrases = self._stage2_phrase_match(norm_tokens, source_lang, target_lang)
-        morpheme_tokens = self._stage3_and_4_analyze_and_lookup(after_phrases, source_lang, target_lang)
-        transferred, transfer_rule = self._stage5_transfer(morpheme_tokens, source_lang, target_lang)
-        realized, romaji = self._stage6_realize(transferred, target_lang, original_capitalized)
+
+        # Clause Segmentation Tree for complex multi-clause Austronesian <-> English & TL <-> HIL sentences
+        if source_lang in ("en", "tl", "hil") and target_lang in ("en", "tl", "hil") and source_lang != target_lang:
+            clauses: list[ClauseNode] = segment_clauses(norm_tokens, source_lang)
+            if len(clauses) > 1 or (clauses and clauses[0].connector_tokens):
+                out_parts: list[str] = []
+                all_morphs: list[MorphemeToken] = []
+                all_phrases: list[str] = []
+                rules: list[str] = []
+                for c_idx, clause in enumerate(clauses):
+                    c_text, _c_rom, c_morphs, c_phrases, c_rule = self._translate_clause_tokens(
+                        clause.tokens,
+                        source_lang=source_lang,
+                        target_lang=target_lang,
+                        capitalize=False,
+                    )
+                    all_morphs.extend(c_morphs)
+                    all_phrases.extend(c_phrases)
+                    if c_rule not in rules:
+                        rules.append(c_rule)
+
+                    conn_out = clause.connector_map.get(target_lang, " ".join(clause.connector_tokens))
+                    piece = f"{conn_out} {c_text}".strip() if conn_out else c_text
+                    if clause.leading_comma and out_parts:
+                        out_parts[-1] = out_parts[-1] + ","
+                    if piece:
+                        out_parts.append(piece)
+
+                realized = " ".join(out_parts).strip()
+                if realized and original_capitalized:
+                    realized = realized[0].upper() + realized[1:]
+                unknown_words = [t.surface for t in all_morphs if t.unknown]
+                return TranslationResult(
+                    source_lang=source_lang,
+                    target_lang=target_lang,
+                    source_text=text,
+                    translated_text=realized,
+                    morphemes=[asdict(m) for m in all_morphs if not m.is_punct],
+                    unknown_words=unknown_words,
+                    stages={
+                        "1_normalized": norm_tokens,
+                        "2_matched_phrases": list(dict.fromkeys(all_phrases)),
+                        "3_affix_count": sum(1 for m in all_morphs if m.affixes),
+                        "4_unknown_count": len(unknown_words),
+                        "5_transfer_rule": f"ClauseTree({len(clauses)}:{'+'.join(rules)})",
+                        "clauses": [c.to_summary() for c in clauses],
+                        "6_realized": realized,
+                    },
+                    romaji="",
+                    used_ai=False,
+                )
+
+        realized, romaji, morpheme_tokens, matched_phrases, transfer_rule = self._translate_clause_tokens(
+            norm_tokens,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            capitalize=original_capitalized,
+        )
         unknown_words = [t.surface for t in morpheme_tokens if t.unknown]
 
         return TranslationResult(

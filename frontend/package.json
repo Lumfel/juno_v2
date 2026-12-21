@@ -20,5 +20,8 @@
     "svelte-check": "^4.1.6",
     "typescript": "^5.8.2",
     "vite": "^6.2.0"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.40.0"
   }
 }

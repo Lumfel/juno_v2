@@ -9,7 +9,7 @@ Follows rules.md & phase.md (Phases 1 & 8):
 - Typed Chart of Accounts (`asset`, `liability`, `equity`, `income`, `expense`), statement
   reconciliation (`uncleared` -> `cleared` -> `reconciled`), monthly category budgets with
   optional rollover, FTS5 search, running balances, and a file-backed Receipt Vault in
-  `G:\\june\\juno_v2\\receipts\\` (never SQLite blobs).
+  `receipts/` (never SQLite blobs).
 """
 
 from __future__ import annotations
@@ -1406,7 +1406,7 @@ class LedgerService:
         }
 
     # ------------------------------------------------------------------
-    # File-Backed Receipt Vault (`G:\june\juno_v2\receipts\`, never SQLite blobs)
+    # File-Backed Receipt Vault (`receipts/`, never SQLite blobs)
     # ------------------------------------------------------------------
     def attach_receipt(self, entry_id: int, raw_bytes: bytes, filename: str) -> dict[str, Any]:
         if not raw_bytes:

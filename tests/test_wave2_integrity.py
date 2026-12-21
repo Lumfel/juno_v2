@@ -34,7 +34,7 @@ def test_c09_dictionary_closes_sqlite_connections_cleanly(tmp_path: Path):
     od = OfflineDictionary(dict_path)
     for _ in range(15):
         od.lookup("water")
-        od.search("groovy", era="Boomer")
+        od.search("water", lang="en")
         od.stats()
     od.add_entry(word="wave2test", definition="Temporary test word.", lang="en")
     # On Windows, an unclosed SQLite handle would block unlinking the DB file.

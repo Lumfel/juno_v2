@@ -587,7 +587,7 @@ def build_api_router(services: AppServices) -> APIRouter:
         return {"deleted": True, "id": id}
 
     # ------------------------------------------------------------------
-    # Local Background Music Library (`G:\june\juno_v2\music\`)
+    # Local Background Music Library (`music/`)
     # ------------------------------------------------------------------
     @router.get("/music")
     def list_music_tracks() -> dict[str, Any]:
@@ -645,6 +645,16 @@ def build_api_router(services: AppServices) -> APIRouter:
             notes=req.notes,
         )
         return {"entry": entry, "total": services.db.count_lexicon()}
+
+    @router.post("/lexicon/import")
+    async def import_lexicon_pack(file: UploadFile = File(...)) -> dict[str, Any]:
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Uploaded lexicon pack is empty.")
+        try:
+            return services.translator.import_lexicon_pack(raw, filename=file.filename or "lexicon.csv")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Pure-Algorithm US/UK Grammar Engine (ZERO AI / ZERO JVM)

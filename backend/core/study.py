@@ -1,10 +1,10 @@
 """Juno Study & Flashcards (`study_decks`, `study_cards`, `study_reviews`) — 100% Offline SM-2 Engine.
 
 Strictly enforces rules.md & phase.md (Phase 8):
-- 100% offline, pure-algorithm SM-2 spaced repetition persisted in `G:\\june\\juno_v2\\data\\juno.db`
+- 100% offline, pure-algorithm SM-2 spaced repetition persisted in `data/juno.db`
   (zero automatic AI calls).
 - Supports standard Front/Back cards, Cloze deletions (`{{c1::answer}}` and `{{c1::answer::hint}}`),
-  tags, and optional gallery artwork references from `G:\\june\\juno_v2\\gallery\\` (never SQLite blobs).
+  tags, and optional gallery artwork references from `gallery/` (never SQLite blobs).
 - Tracks ease factor, interval days, repetitions, due dates, daily review streaks, and retention %.
 """
 
