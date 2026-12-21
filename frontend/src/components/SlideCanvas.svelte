@@ -1,0 +1,1145 @@
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import type {
+    DeckThemeSpec,
+    GrammarFinding,
+    SlideData,
+    SlideElement
+  } from '../lib/bridge';
+
+  interface Props {
+    slide: SlideData;
+    theme: DeckThemeSpec;
+    slideNumber?: number;
+    totalSlides?: number;
+    selectedId?: string | null;
+    selectedIds?: string[];
+    readonly?: boolean;
+    mini?: boolean;
+    revealStep?: number | null;
+    findingsByElement?: Record<string, GrammarFinding[]>;
+    onSelect?: (id: string | null, additive?: boolean) => void;
+    onUpdateElement?: (id: string, patch: Partial<SlideElement>, commit?: boolean) => void;
+    onMoveGroup?: (deltas: Record<string, { x: number; y: number }>, commit?: boolean) => void;
+    onQuickAction?: (action: 'duplicate' | 'front' | 'delete', id: string) => void;
+    onHoverFinding?: (payload: { elementId: string; finding: GrammarFinding; rect: DOMRect } | null) => void;
+  }
+
+  let {
+    slide,
+    theme,
+    slideNumber = 1,
+    totalSlides = 1,
+    selectedId = null,
+    selectedIds = [],
+    readonly = false,
+    mini = false,
+    revealStep = null,
+    findingsByElement = {},
+    onSelect,
+    onUpdateElement,
+    onMoveGroup,
+    onQuickAction,
+    onHoverFinding
+  }: Props = $props();
+
+  let stageEl = $state<HTMLDivElement | null>(null);
+  let stageWidth = $state(960);
+  let editingId = $state<string | null>(null);
+
+  function contrastInkForHex(color: string | undefined): string {
+    const raw = (color || '').trim().replace(/^#/, '');
+    const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+    if (!/^[0-9a-fA-F]{6}$/.test(full)) return '#ffffff';
+    const r = parseInt(full.slice(0, 2), 16) / 255;
+    const g = parseInt(full.slice(2, 4), 16) / 255;
+    const b = parseInt(full.slice(4, 6), 16) / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum > 0.45 ? '#0b0b0d' : '#ffffff';
+  }
+
+  // Magnetic snap guide lines in 0..100% coordinates
+  let snapX = $state<number | null>(null);
+  let snapY = $state<number | null>(null);
+
+  // Pointer drag / resize / rotate interaction state
+  type DragMode =
+    | 'move'
+    | 'rotate'
+    | 'nw'
+    | 'n'
+    | 'ne'
+    | 'e'
+    | 'se'
+    | 's'
+    | 'sw'
+    | 'w';
+
+  let dragState: {
+    mode: DragMode;
+    elId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+    origRot: number;
+    groupOrigins: Record<string, { x: number; y: number }>;
+    centerPxX: number;
+    centerPxY: number;
+    moved: boolean;
+  } | null = null;
+
+  const activeSelectionSet = $derived.by(() => {
+    const s = new Set<string>(selectedIds);
+    if (selectedId) s.add(selectedId);
+    return s;
+  });
+
+  let ro: ResizeObserver | null = null;
+
+  const scaleFactor = $derived(Math.max(0.14, stageWidth / 960));
+
+  const orderedElements = $derived.by(() => {
+    const els = slide.elements ?? [];
+    return [...els].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+  });
+
+  const stageBgStyle = $derived.by(() => {
+    const bg = slide.background;
+    if (bg?.gradient) return `background: ${bg.gradient};`;
+    if (bg?.color) return `background-color: ${bg.color};`;
+    return `background-color: ${theme.bg};`;
+  });
+
+  const CHART_PALETTE = ['#FF7A3D', '#38BDF8', '#A855F7', '#10B981', '#F59E0B', '#EC4899', '#6366F1', '#14B8A6'];
+
+  function assetUrl(el: SlideElement): string {
+    if (!el.filename) return '';
+    return el.src_kind === 'media'
+      ? `/media/${encodeURIComponent(el.filename)}`
+      : `/gallery/${encodeURIComponent(el.filename)}`;
+  }
+
+  function resolveTextColor(el: SlideElement): string {
+    if (el.color && el.color.trim()) return el.color;
+    if (el.role === 'subheading') {
+      return slide.layout === 'title' ? theme.muted : theme.accent;
+    }
+    return theme.ink;
+  }
+
+  function formatDisplayLines(el: SlideElement): string[] {
+    const raw = (el.text || '').split('\n');
+    if (!el.bullets) return raw;
+    return raw.map((ln) => {
+      const t = ln.trim();
+      if (!t) return '';
+      return t.startsWith('•') || t.startsWith('-') ? t : `• ${t}`;
+    });
+  }
+
+  function startDrag(e: PointerEvent, el: SlideElement, mode: DragMode) {
+    if (readonly || mini) return;
+    e.stopPropagation();
+    const additive = e.shiftKey && mode === 'move';
+    onSelect?.(el.id, additive);
+    if (additive || el.locked) return;
+    if (editingId === el.id && mode === 'move') return;
+
+    const rect = stageEl?.getBoundingClientRect();
+    if (!rect) return;
+    const cx = rect.left + ((el.x + el.w / 2) / 100) * rect.width;
+    const cy = rect.top + ((el.y + el.h / 2) / 100) * rect.height;
+
+    const groupOrigins: Record<string, { x: number; y: number }> = {};
+    if (mode === 'move' && activeSelectionSet.has(el.id) && activeSelectionSet.size > 1) {
+      for (const item of slide.elements ?? []) {
+        if (activeSelectionSet.has(item.id) && !item.locked) {
+          groupOrigins[item.id] = { x: item.x, y: item.y };
+        }
+      }
+    }
+
+    dragState = {
+      mode,
+      elId: el.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: el.x,
+      origY: el.y,
+      origW: el.w,
+      origH: el.h,
+      origRot: el.rotation ?? 0,
+      groupOrigins,
+      centerPxX: cx,
+      centerPxY: cy,
+      moved: false
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  }
+
+  function computeSnappedMove(elId: string, x: number, y: number, w: number, h: number): { x: number; y: number } {
+    const THRESH = 1.25;
+    let nx = x;
+    let ny = y;
+    let foundX: number | null = null;
+    let foundY: number | null = null;
+
+    const xTargets: number[] = [50];
+    const yTargets: number[] = [50];
+    for (const sib of slide.elements ?? []) {
+      if (sib.id === elId) continue;
+      xTargets.push(sib.x, sib.x + sib.w / 2, sib.x + sib.w);
+      yTargets.push(sib.y, sib.y + sib.h / 2, sib.y + sib.h);
+    }
+
+    const myXs = [
+      { pos: x, offset: 0 },
+      { pos: x + w / 2, offset: w / 2 },
+      { pos: x + w, offset: w }
+    ];
+    for (const t of xTargets) {
+      for (const m of myXs) {
+        if (Math.abs(m.pos - t) <= THRESH) {
+          nx = t - m.offset;
+          foundX = t;
+          break;
+        }
+      }
+      if (foundX !== null) break;
+    }
+
+    const myYs = [
+      { pos: y, offset: 0 },
+      { pos: y + h / 2, offset: h / 2 },
+      { pos: y + h, offset: h }
+    ];
+    for (const t of yTargets) {
+      for (const m of myYs) {
+        if (Math.abs(m.pos - t) <= THRESH) {
+          ny = t - m.offset;
+          foundY = t;
+          break;
+        }
+      }
+      if (foundY !== null) break;
+    }
+
+    snapX = foundX;
+    snapY = foundY;
+    return { x: Number(nx.toFixed(2)), y: Number(ny.toFixed(2)) };
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (!dragState || !stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const dxPct = ((e.clientX - dragState.startClientX) / rect.width) * 100;
+    const dyPct = ((e.clientY - dragState.startClientY) / rect.height) * 100;
+    if (Math.abs(dxPct) > 0.2 || Math.abs(dyPct) > 0.2) {
+      dragState.moved = true;
+    }
+
+    if (dragState.mode === 'move') {
+      const groupKeys = Object.keys(dragState.groupOrigins);
+      if (groupKeys.length > 1 && onMoveGroup) {
+        const nextMap: Record<string, { x: number; y: number }> = {};
+        for (const id of groupKeys) {
+          const orig = dragState.groupOrigins[id];
+          nextMap[id] = {
+            x: Number(Math.max(-8, Math.min(96, orig.x + dxPct)).toFixed(2)),
+            y: Number(Math.max(-8, Math.min(96, orig.y + dyPct)).toFixed(2))
+          };
+        }
+        onMoveGroup(nextMap, false);
+        return;
+      }
+      const rawX = Math.max(-8, Math.min(96, dragState.origX + dxPct));
+      const rawY = Math.max(-8, Math.min(96, dragState.origY + dyPct));
+      const snapped = computeSnappedMove(dragState.elId, rawX, rawY, dragState.origW, dragState.origH);
+      onUpdateElement?.(dragState.elId, { x: snapped.x, y: snapped.y }, false);
+      return;
+    }
+
+    if (dragState.mode === 'rotate') {
+      const angleRad = Math.atan2(e.clientY - dragState.centerPxY, e.clientX - dragState.centerPxX);
+      let deg = Math.round((angleRad * 180) / Math.PI + 90);
+      if (e.shiftKey) deg = Math.round(deg / 15) * 15;
+      if (deg > 180) deg -= 360;
+      if (deg < -180) deg += 360;
+      onUpdateElement?.(dragState.elId, { rotation: deg }, false);
+      return;
+    }
+
+    let x = dragState.origX;
+    let y = dragState.origY;
+    let w = dragState.origW;
+    let h = dragState.origH;
+    const m = dragState.mode;
+    if (m.includes('e')) w = Math.max(5, Math.min(100 - x, dragState.origW + dxPct));
+    if (m.includes('s')) h = Math.max(4, Math.min(100 - y, dragState.origH + dyPct));
+    if (m.includes('w')) {
+      const maxShift = dragState.origW - 5;
+      const shift = Math.min(maxShift, Math.max(-dragState.origX, dxPct));
+      x = dragState.origX + shift;
+      w = dragState.origW - shift;
+    }
+    if (m.includes('n')) {
+      const maxShift = dragState.origH - 4;
+      const shift = Math.min(maxShift, Math.max(-dragState.origY, dyPct));
+      y = dragState.origY + shift;
+      h = dragState.origH - shift;
+    }
+    onUpdateElement?.(
+      dragState.elId,
+      {
+        x: Number(x.toFixed(2)),
+        y: Number(y.toFixed(2)),
+        w: Number(w.toFixed(2)),
+        h: Number(h.toFixed(2))
+      },
+      false
+    );
+  }
+
+  function onPointerUp() {
+    if (dragState) {
+      if (dragState.moved) {
+        if (Object.keys(dragState.groupOrigins).length > 1 && onMoveGroup) {
+          onMoveGroup({}, true);
+        } else {
+          onUpdateElement?.(dragState.elId, {}, true);
+        }
+      }
+      dragState = null;
+    }
+    snapX = null;
+    snapY = null;
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+  }
+
+  function handleStageClick(e: MouseEvent) {
+    if (readonly || mini) return;
+    if (e.target === stageEl) {
+      editingId = null;
+      onSelect?.(null);
+    }
+  }
+
+  function handleTableCellInput(el: SlideElement, rIdx: number, cIdx: number, val: string) {
+    const nextRows = (el.rows ?? []).map((row, ri) =>
+      ri === rIdx ? row.map((cell, ci) => (ci === cIdx ? val : cell)) : [...row]
+    );
+    onUpdateElement?.(el.id, { rows: nextRows }, true);
+  }
+
+  // Pure-SVG Pie / Donut slice arc path helper
+  function pieSlicePath(cx: number, cy: number, r: number, startAngle: number, endAngle: number): string {
+    const x1 = cx + r * Math.cos(startAngle);
+    const y1 = cy + r * Math.sin(startAngle);
+    const x2 = cx + r * Math.cos(endAngle);
+    const y2 = cy + r * Math.sin(endAngle);
+    const largeArc = endAngle - startAngle > Math.PI ? 1 : 0;
+    return `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+  }
+
+  function buildPieSlices(el: SlideElement): Array<{ path: string; color: string; label: string; pct: number }> {
+    const vals = (el.values ?? []).map((v) => Math.max(0, Number(v) || 0));
+    const labels = el.labels ?? [];
+    const total = vals.reduce((a, b) => a + b, 0) || 1;
+    let angle = -Math.PI / 2;
+    return vals.map((v, i) => {
+      const sweep = Math.min(Math.PI * 1.999, (v / total) * Math.PI * 2);
+      const path = pieSlicePath(110, 100, 74, angle, angle + sweep);
+      angle += sweep;
+      return {
+        path,
+        color: CHART_PALETTE[i % CHART_PALETTE.length],
+        label: labels[i] ?? `S${i + 1}`,
+        pct: Math.round((v / total) * 100)
+      };
+    });
+  }
+
+  // Render lines with optional bullet prefixes AND underlined grammar spans so hovering works on bulleted slides too!
+  function buildAnnotatedLines(
+    text: string,
+    findings: GrammarFinding[],
+    bullets: boolean
+  ): Array<{ prefix: string; parts: Array<{ text: string; finding: GrammarFinding | null }> }> {
+    const rawLines = (text || '').split('\n');
+    const sorted = [...(findings || [])].sort((a, b) => a.start - b.start);
+    let offset = 0;
+
+    return rawLines.map((line) => {
+      const lineStart = offset;
+      const lineEnd = offset + line.length;
+      offset = lineEnd + 1; // +1 for '\n'
+
+      const trimmed = line.trim();
+      const prefix =
+        bullets && trimmed && !trimmed.startsWith('•') && !trimmed.startsWith('-') ? '• ' : '';
+
+      const lineFindings = sorted.filter((f) => f.start < lineEnd && f.end > lineStart);
+      if (lineFindings.length === 0) {
+        return { prefix, parts: [{ text: line || '\u00a0', finding: null }] };
+      }
+
+      const parts: Array<{ text: string; finding: GrammarFinding | null }> = [];
+      let cursor = lineStart;
+      for (const f of lineFindings) {
+        const s = Math.max(lineStart, f.start);
+        const e = Math.min(lineEnd, f.end);
+        if (s < cursor) continue;
+        if (s > cursor) {
+          parts.push({ text: text.slice(cursor, s), finding: null });
+        }
+        parts.push({ text: text.slice(s, e), finding: f });
+        cursor = e;
+      }
+      if (cursor < lineEnd) {
+        parts.push({ text: text.slice(cursor, lineEnd), finding: null });
+      }
+      return { prefix, parts };
+    });
+  }
+
+  onMount(() => {
+    if (stageEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect?.width;
+        if (w && w > 0) stageWidth = w;
+      });
+      ro.observe(stageEl);
+      stageWidth = stageEl.clientWidth || 960;
+    }
+  });
+
+  onDestroy(() => {
+    ro?.disconnect();
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+  });
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  bind:this={stageEl}
+  class="slide-stage"
+  class:is-mini={mini}
+  class:is-readonly={readonly}
+  style={stageBgStyle}
+  onclick={handleStageClick}
+>
+  <!-- Magnetic Snap Guides -->
+  {#if !readonly && !mini && snapX !== null}
+    <div class="snap-guide-v" style="left: {snapX}%;"></div>
+  {/if}
+  {#if !readonly && !mini && snapY !== null}
+    <div class="snap-guide-h" style="top: {snapY}%;"></div>
+  {/if}
+
+  {#each orderedElements as el (el.id)}
+    {@const isSel = !readonly && !mini && activeSelectionSet.has(el.id)}
+    {@const isSingleSel = isSel && activeSelectionSet.size === 1}
+    {@const isEditing = isSingleSel && editingId === el.id}
+    {@const elFindings = !readonly && !mini ? (findingsByElement[el.id] ?? []) : []}
+    {@const animOrder = el.anim_order ?? 0}
+    {@const animKind = el.anim ?? 'none'}
+    {@const isBuildHidden = revealStep !== null && animOrder > 0 && revealStep < animOrder}
+    {@const isBuildRevealed = revealStep !== null && animOrder > 0 && revealStep >= animOrder && animKind !== 'none'}
+    <div
+      class="slide-el"
+      class:selected={isSel}
+      class:locked={el.locked}
+      class:has-shadow={Boolean(el.shadow)}
+      class:build-hidden={isBuildHidden}
+      class:anim-fade_in={isBuildRevealed && animKind === 'fade_in'}
+      class:anim-fly_up={isBuildRevealed && animKind === 'fly_up'}
+      class:anim-zoom_in={isBuildRevealed && animKind === 'zoom_in'}
+      style="
+        left: {el.x}%;
+        top: {el.y}%;
+        width: {el.w}%;
+        height: {el.h}%;
+        z-index: {el.z ?? 1};
+        opacity: {isBuildHidden ? 0 : (el.opacity ?? 1)};
+        transform: rotate({el.rotation ?? 0}deg);
+      "
+      onpointerdown={(e) => startDrag(e, el, 'move')}
+      ondblclick={(e) => {
+        if (readonly || mini || el.locked) return;
+        e.stopPropagation();
+        if (el.kind === 'text' || el.kind === 'shape') {
+          editingId = el.id;
+        }
+      }}
+    >
+      {#if !readonly && !mini && animOrder > 0}
+        <span class="anim-badge" title="Build order step {animOrder}">{animOrder}</span>
+      {/if}
+
+      {#if isSingleSel && !isEditing}
+        <div
+          class="el-mini-tb"
+          onpointerdown={(e) => e.stopPropagation()}
+        >
+          {#if el.kind === 'text'}
+            <button type="button" class="mtb-btn" title="Bold" onclick={() => onUpdateElement?.(el.id, { bold: !el.bold }, true)}><strong>B</strong></button>
+            <button type="button" class="mtb-btn" title="Italic" onclick={() => onUpdateElement?.(el.id, { italic: !el.italic }, true)}><em>I</em></button>
+            <button type="button" class="mtb-btn" title="Smaller text" onclick={() => onUpdateElement?.(el.id, { font_size: Math.max(10, (el.font_size || 20) - 2) }, true)}>A−</button>
+            <button type="button" class="mtb-btn" title="Larger text" onclick={() => onUpdateElement?.(el.id, { font_size: Math.min(84, (el.font_size || 20) + 2) }, true)}>A+</button>
+          {/if}
+          <button type="button" class="mtb-btn" title="Duplicate (Ctrl+D)" onclick={() => onQuickAction?.('duplicate', el.id)}>⧉</button>
+          <button type="button" class="mtb-btn" title="Bring to front" onclick={() => onQuickAction?.('front', el.id)}>↑</button>
+          <button type="button" class="mtb-btn del" title="Delete" onclick={() => onQuickAction?.('delete', el.id)}>×</button>
+        </div>
+      {/if}
+      {#if el.kind === 'text'}
+        {#if isEditing}
+          <textarea
+            class="el-textarea"
+            value={el.text ?? ''}
+            style="
+              font-family: {el.font_family || 'Segoe UI, sans-serif'};
+              font-size: {Math.max(8, Math.round((el.font_size || 20) * scaleFactor))}px;
+              line-height: {el.line_height || 1.28};
+              font-weight: {el.bold ? 700 : 400};
+              font-style: {el.italic ? 'italic' : 'normal'};
+              text-decoration: {el.underline ? 'underline' : 'none'};
+              color: {resolveTextColor(el)};
+              background: {el.bg_color || 'transparent'};
+              text-align: {el.align || 'left'};
+            "
+            onpointerdown={(e) => e.stopPropagation()}
+            oninput={(e) =>
+              onUpdateElement?.(el.id, { text: (e.currentTarget as HTMLTextAreaElement).value }, false)}
+            onblur={() => {
+              editingId = null;
+              onUpdateElement?.(el.id, {}, true);
+            }}
+          ></textarea>
+        {:else}
+          <div
+            class="el-text-view"
+            style="
+              font-family: {el.font_family || 'Segoe UI, sans-serif'};
+              font-size: {Math.max(6, Math.round((el.font_size || 20) * scaleFactor))}px;
+              line-height: {el.line_height || 1.28};
+              font-weight: {el.bold ? 700 : 400};
+              font-style: {el.italic ? 'italic' : 'normal'};
+              text-decoration: {el.underline ? 'underline' : 'none'};
+              color: {resolveTextColor(el)};
+              background: {el.bg_color || 'transparent'};
+              text-align: {el.align || 'left'};
+            "
+          >
+            {#if elFindings.length > 0}
+              {#each buildAnnotatedLines(el.text || '', elFindings, Boolean(el.bullets)) as lineObj}
+                <div class="el-text-line">
+                  {#if lineObj.prefix}{lineObj.prefix}{/if}{#each lineObj.parts as part}{#if part.finding}<span
+                        class="slide-gram-hit"
+                        style="text-decoration-color: {part.finding.color};"
+                        onmouseenter={(e) => {
+                          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                          onHoverFinding?.({ elementId: el.id, finding: part.finding!, rect });
+                        }}
+                      >{part.text}</span>{:else}{part.text}{/if}{/each}
+                </div>
+              {/each}
+            {:else}
+              {#each formatDisplayLines(el) as line}
+                <div class="el-text-line">{line || '\u00a0'}</div>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      {:else if el.kind === 'image'}
+        {#if el.filename}
+          <img
+            src={assetUrl(el)}
+            alt={el.filename}
+            class="el-img"
+            style="object-fit: {el.fit || 'contain'}; border-radius: {Math.round((el.radius || 0) * scaleFactor)}px;"
+            draggable="false"
+          />
+        {:else}
+          <div class="el-img-empty" style="color: {theme.muted};">Image Placeholder</div>
+        {/if}
+      {:else if el.kind === 'shape'}
+        <div class="el-shape-wrap">
+          <svg class="el-shape-svg" viewBox="0 0 200 120" preserveAspectRatio="none">
+            {#if el.shape_kind === 'circle'}
+              <ellipse
+                cx="100"
+                cy="60"
+                rx="95"
+                ry="55"
+                fill={el.fill || '#1E3A5F'}
+                stroke={el.stroke || '#FF7A3D'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else if el.shape_kind === 'rect'}
+              <rect
+                x="3"
+                y="3"
+                width="194"
+                height="114"
+                fill={el.fill || '#1E3A5F'}
+                stroke={el.stroke || '#FF7A3D'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else if el.shape_kind === 'line'}
+              <line
+                x1="4"
+                y1="60"
+                x2="196"
+                y2="60"
+                stroke={el.fill || el.stroke || '#FF7A3D'}
+                stroke-width={Math.max(4, (el.stroke_width ?? 3) * 2)}
+                stroke-linecap="round"
+              />
+            {:else if el.shape_kind === 'arrow'}
+              <polygon
+                points="6,36 132,36 132,12 194,60 132,108 132,84 6,84"
+                fill={el.fill || '#FF7A3D'}
+                stroke={el.stroke || '#FFFFFF'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else if el.shape_kind === 'callout'}
+              <path
+                d="M14,8 H186 Q194,8 194,16 V80 Q194,88 186,88 H66 L36,114 L42,88 H14 Q6,88 6,80 V16 Q6,8 14,8 Z"
+                fill={el.fill || '#1E3A5F'}
+                stroke={el.stroke || '#FF7A3D'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else if el.shape_kind === 'triangle'}
+              <polygon
+                points="100,6 194,114 6,114"
+                fill={el.fill || '#1E3A5F'}
+                stroke={el.stroke || '#FF7A3D'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else if el.shape_kind === 'diamond'}
+              <polygon
+                points="100,6 194,60 100,114 6,60"
+                fill={el.fill || '#1E3A5F'}
+                stroke={el.stroke || '#FF7A3D'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else if el.shape_kind === 'star'}
+              <polygon
+                points="100,6 124,42 168,46 136,74 146,114 100,92 54,114 64,74 32,46 76,42"
+                fill={el.fill || '#F59E0B'}
+                stroke={el.stroke || '#FFFFFF'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else if el.shape_kind === 'badge'}
+              <rect
+                x="4"
+                y="12"
+                width="192"
+                height="96"
+                rx="48"
+                ry="48"
+                fill={el.fill || '#1E3A5F'}
+                stroke={el.stroke || '#FF7A3D'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {:else}
+              <rect
+                x="3"
+                y="3"
+                width="194"
+                height="114"
+                rx="18"
+                ry="18"
+                fill={el.fill || '#1E3A5F'}
+                stroke={el.stroke || '#FF7A3D'}
+                stroke-width={el.stroke_width ?? 2}
+              />
+            {/if}
+          </svg>
+          {#if isEditing}
+            <input
+              type="text"
+              class="shape-label-input"
+              value={el.text ?? ''}
+              style="color: {el.text_color || '#F8FAFC'}; font-size: {Math.max(8, Math.round((el.font_size || 16) * scaleFactor))}px;"
+              onpointerdown={(e) => e.stopPropagation()}
+              oninput={(e) =>
+                onUpdateElement?.(el.id, { text: (e.currentTarget as HTMLInputElement).value }, false)}
+              onblur={() => {
+                editingId = null;
+                onUpdateElement?.(el.id, {}, true);
+              }}
+            />
+          {:else if el.text}
+            <div
+              class="shape-label"
+              style="color: {el.text_color || '#F8FAFC'}; font-size: {Math.max(7, Math.round((el.font_size || 16) * scaleFactor))}px;"
+            >
+              {el.text}
+            </div>
+          {/if}
+        </div>
+      {:else if el.kind === 'table'}
+        {@const hdrBg = el.accent_color || theme.accent}
+        {@const hdrInk = contrastInkForHex(hdrBg)}
+        <div class="el-table-wrap">
+          <table class="el-table" style="font-size: {Math.max(6, Math.round(13 * scaleFactor))}px; color: {theme.ink};">
+            <tbody>
+              {#each el.rows ?? [] as row, rIdx}
+                <tr>
+                  {#each row as cell, cIdx}
+                    {#if rIdx === 0 && el.header_row !== false}
+                      <th style="background: {hdrBg}; color: {hdrInk};">
+                        {#if isSel}
+                          <input
+                            type="text"
+                            class="tbl-cell-input is-head"
+                            style="color: {hdrInk};"
+                            value={cell}
+                            onpointerdown={(e) => e.stopPropagation()}
+                            onchange={(e) =>
+                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value)}
+                          />
+                        {:else}
+                          {cell}
+                        {/if}
+                      </th>
+                    {:else}
+                      <td style="background: {rIdx % 2 === 0 ? 'rgba(128,128,128,0.08)' : 'rgba(128,128,128,0.16)'};">
+                        {#if isSel}
+                          <input
+                            type="text"
+                            class="tbl-cell-input"
+                            style="color: {theme.ink};"
+                            value={cell}
+                            onpointerdown={(e) => e.stopPropagation()}
+                            onchange={(e) =>
+                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value)}
+                          />
+                        {:else}
+                          {cell}
+                        {/if}
+                      </td>
+                    {/if}
+                  {/each}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else if el.kind === 'chart'}
+        {@const labels = el.labels ?? ['Q1', 'Q2', 'Q3', 'Q4']}
+        {@const values = el.values ?? [20, 40, 60, 80]}
+        {@const numValues = values.map((v) => Number(v) || 0)}
+        {@const minVal = Math.min(0, ...numValues)}
+        {@const maxVal = Math.max(0, ...numValues)}
+        {@const span = Math.max(1, maxVal - minVal)}
+        {@const zeroY = 160 - ((0 - minVal) / span) * 126}
+        <div class="el-chart-wrap" style="background: {theme.surface}; color: {theme.ink};">
+          {#if el.title}
+            <div class="chart-title" style="font-size: {Math.max(6, Math.round(13 * scaleFactor))}px;">
+              {el.title}
+            </div>
+          {/if}
+          <svg class="chart-svg" viewBox="0 0 340 200" preserveAspectRatio="xMidYMid meet">
+            {#if el.chart_type === 'pie' || el.chart_type === 'donut'}
+              {@const slices = buildPieSlices(el)}
+              {#each slices as sl}
+                <path d={sl.path} fill={sl.color} stroke={theme.surface} stroke-width="2" />
+              {/each}
+              {#if el.chart_type === 'donut'}
+                <circle cx="110" cy="100" r="38" fill={theme.surface} />
+              {/if}
+              {#each slices as sl, idx}
+                <rect x="206" y={28 + idx * 24} width="12" height="12" rx="3" fill={sl.color} />
+                <text x="224" y={38 + idx * 24} fill={theme.ink} font-size="12">
+                  {sl.label} ({sl.pct}%)
+                </text>
+              {/each}
+            {:else if el.chart_type === 'line'}
+              <line x1="36" y1={zeroY} x2="320" y2={zeroY} stroke={theme.muted} stroke-opacity="0.45" />
+              <line x1="36" y1="22" x2="36" y2="168" stroke={theme.muted} stroke-opacity="0.4" />
+              {@const pts = numValues
+                .map((nv, i) => {
+                  const x = 52 + (i * 252) / Math.max(1, numValues.length - 1);
+                  const y = 160 - ((nv - minVal) / span) * 126;
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                })
+                .join(' ')}
+              <polyline fill="none" stroke={el.color || theme.accent} stroke-width="3.5" points={pts} />
+              {#each numValues as nv, i}
+                {@const cx = 52 + (i * 252) / Math.max(1, numValues.length - 1)}
+                {@const cy = 160 - ((nv - minVal) / span) * 126}
+                <circle {cx} {cy} r="5" fill={el.color || theme.accent} stroke="#fff" stroke-width="1.5" />
+                <text x={cx} y={nv >= 0 ? cy - 10 : cy + 16} text-anchor="middle" fill={theme.ink} font-size="11">{values[i]}</text>
+                <text x={cx} y="186" text-anchor="middle" fill={theme.muted} font-size="11">
+                  {labels[i] ?? ''}
+                </text>
+              {/each}
+            {:else}
+              <!-- Bar Chart (supports positive and negative values cleanly around zero baseline) -->
+              <line x1="34" y1={zeroY} x2="322" y2={zeroY} stroke={theme.muted} stroke-opacity="0.5" />
+              {#each numValues as nv, i}
+                {@const slotW = 276 / Math.max(1, numValues.length)}
+                {@const barW = Math.min(46, slotW * 0.62)}
+                {@const valY = 160 - ((nv - minVal) / span) * 126}
+                {@const barH = Math.max(3, Math.abs(zeroY - valY))}
+                {@const bx = 42 + i * slotW + (slotW - barW) / 2}
+                {@const by = nv >= 0 ? valY : zeroY}
+                <rect
+                  x={bx}
+                  y={by}
+                  width={barW}
+                  height={barH}
+                  rx="4"
+                  fill={i === numValues.length - 1 ? el.color || theme.accent : CHART_PALETTE[i % CHART_PALETTE.length]}
+                />
+                <text
+                  x={bx + barW / 2}
+                  y={nv >= 0 ? by - 6 : by + barH + 12}
+                  text-anchor="middle"
+                  fill={theme.ink}
+                  font-size="11"
+                >{values[i]}</text>
+                <text x={bx + barW / 2} y="186" text-anchor="middle" fill={theme.muted} font-size="11">
+                  {labels[i] ?? ''}
+                </text>
+              {/each}
+            {/if}
+          </svg>
+        </div>
+      {/if}
+
+      <!-- 8 Resize Handles + Rotation Handle when Single Selected -->
+      {#if isSingleSel && !el.locked}
+        <div
+          class="rot-handle"
+          title="Drag to rotate (Shift = 15° snap)"
+          onpointerdown={(e) => startDrag(e, el, 'rotate')}
+        ></div>
+        <div class="rz-handle nw" onpointerdown={(e) => startDrag(e, el, 'nw')}></div>
+        <div class="rz-handle n" onpointerdown={(e) => startDrag(e, el, 'n')}></div>
+        <div class="rz-handle ne" onpointerdown={(e) => startDrag(e, el, 'ne')}></div>
+        <div class="rz-handle e" onpointerdown={(e) => startDrag(e, el, 'e')}></div>
+        <div class="rz-handle se" onpointerdown={(e) => startDrag(e, el, 'se')}></div>
+        <div class="rz-handle s" onpointerdown={(e) => startDrag(e, el, 's')}></div>
+        <div class="rz-handle sw" onpointerdown={(e) => startDrag(e, el, 'sw')}></div>
+        <div class="rz-handle w" onpointerdown={(e) => startDrag(e, el, 'w')}></div>
+      {/if}
+    </div>
+  {/each}
+
+  <!-- Master Slide Footer & Slide Number -->
+  {#if slide.footer_text || slide.show_slide_number}
+    <div
+      class="slide-master-footer"
+      style="color: {theme.muted}; font-size: {Math.max(5, Math.round(11 * scaleFactor))}px;"
+    >
+      <span>{slide.footer_text || ''}</span>
+      <span>{slide.show_slide_number ? `${slideNumber} / ${totalSlides}` : ''}</span>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .slide-stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    user-select: none;
+    border-radius: 12px;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.36);
+  }
+  .slide-stage.is-mini {
+    border-radius: 6px;
+    box-shadow: none;
+    pointer-events: none;
+  }
+  .snap-guide-v {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: #38bdf8;
+    box-shadow: 0 0 6px #38bdf8;
+    z-index: 999;
+    pointer-events: none;
+  }
+  .snap-guide-h {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: #38bdf8;
+    box-shadow: 0 0 6px #38bdf8;
+    z-index: 999;
+    pointer-events: none;
+  }
+  .slide-el {
+    position: absolute;
+    box-sizing: border-box;
+    cursor: grab;
+  }
+  .slide-stage.is-readonly .slide-el {
+    cursor: default;
+  }
+  .slide-el:active {
+    cursor: grabbing;
+  }
+  .slide-el.locked {
+    cursor: not-allowed;
+  }
+  .slide-el.selected {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+  .slide-el.has-shadow {
+    filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.36));
+  }
+  .slide-el.build-hidden {
+    pointer-events: none;
+  }
+  .slide-el.anim-fade_in {
+    animation: elFadeIn 0.38s ease-out both;
+  }
+  .slide-el.anim-fly_up {
+    animation: elFlyUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .slide-el.anim-zoom_in {
+    animation: elZoomIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes elFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes elFlyUp {
+    from { opacity: 0; translate: 0 24px; }
+    to { opacity: 1; translate: 0 0; }
+  }
+  @keyframes elZoomIn {
+    from { opacity: 0; scale: 0.86; }
+    to { opacity: 1; scale: 1; }
+  }
+  .anim-badge {
+    position: absolute;
+    top: -8px;
+    left: -8px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--brand, #0b72a8);
+    color: var(--brand-ink, #fff);
+    font-size: 10px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 25;
+    pointer-events: none;
+  }
+  .el-mini-tb {
+    position: absolute;
+    top: -36px;
+    left: 0;
+    z-index: 40;
+    background: var(--panel, #0f2342);
+    color: var(--ink, #f8fafc);
+    border: 1px solid rgba(var(--accent-rgb, 185, 211, 238), 0.32);
+    border-radius: 999px;
+    padding: 2px 6px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+    white-space: nowrap;
+  }
+  .mtb-btn {
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    color: var(--ink, #f8fafc);
+    cursor: pointer;
+  }
+  .mtb-btn:hover {
+    background: rgba(var(--accent-rgb, 185, 211, 238), 0.18);
+  }
+  .mtb-btn.del {
+    color: #fca5a5;
+  }
+  .slide-master-footer {
+    position: absolute;
+    left: 4%;
+    right: 4%;
+    bottom: 2.5%;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+    opacity: 0.72;
+    z-index: 5;
+  }
+  .el-text-view,
+  .el-textarea {
+    width: 100%;
+    height: 100%;
+    padding: 4px 6px;
+    box-sizing: border-box;
+    line-height: 1.28;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow: hidden;
+    border-radius: 4px;
+  }
+  .el-textarea {
+    border: none;
+    outline: none;
+    resize: none;
+    cursor: text;
+    user-select: text;
+  }
+  .el-text-line {
+    min-height: 1em;
+  }
+  .slide-gram-hit {
+    text-decoration: underline wavy 2px;
+    background: rgba(59, 130, 246, 0.16);
+    border-radius: 2px;
+    cursor: pointer;
+  }
+  .el-img {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .el-img-empty {
+    width: 100%;
+    height: 100%;
+    border: 1.5px dashed rgba(148, 163, 184, 0.5);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+  }
+  .el-shape-wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .el-shape-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .shape-label,
+  .shape-label-input {
+    position: relative;
+    z-index: 2;
+    text-align: center;
+    padding: 4px 10px;
+    font-weight: 600;
+    width: 90%;
+    background: transparent;
+    border: none;
+    outline: none;
+  }
+  .el-table-wrap {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 6px;
+  }
+  .el-table {
+    width: 100%;
+    height: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  .el-table th,
+  .el-table td {
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    padding: 4px 6px;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tbl-cell-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    font: inherit;
+    color: inherit;
+    padding: 0;
+  }
+  .tbl-cell-input.is-head {
+    color: inherit;
+    font-weight: 700;
+  }
+  .el-chart-wrap {
+    width: 100%;
+    height: 100%;
+    border-radius: 10px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+  }
+  .chart-title {
+    font-weight: 700;
+    text-align: center;
+    margin-bottom: 4px;
+    flex-shrink: 0;
+  }
+  .chart-svg {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+  }
+
+  /* Selection Resize & Rotate Handles */
+  .rz-handle {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    background: #ffffff;
+    border: 2px solid #0284c7;
+    border-radius: 2px;
+    z-index: 20;
+  }
+  .rz-handle.nw { left: -5px; top: -5px; cursor: nwse-resize; }
+  .rz-handle.n  { left: calc(50% - 4.5px); top: -5px; cursor: ns-resize; }
+  .rz-handle.ne { right: -5px; top: -5px; cursor: nesw-resize; }
+  .rz-handle.e  { right: -5px; top: calc(50% - 4.5px); cursor: ew-resize; }
+  .rz-handle.se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+  .rz-handle.s  { left: calc(50% - 4.5px); bottom: -5px; cursor: ns-resize; }
+  .rz-handle.sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+  .rz-handle.w  { left: -5px; top: calc(50% - 4.5px); cursor: ew-resize; }
+
+  .rot-handle {
+    position: absolute;
+    top: -22px;
+    left: calc(50% - 6px);
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #f97316;
+    border: 2px solid #ffffff;
+    cursor: grab;
+    z-index: 20;
+  }
+</style>

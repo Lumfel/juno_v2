@@ -1,0 +1,2589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>KUNSTHALLE — 3D Swiss Art Gallery</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      outline: 0;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background-color: #FAFAFA;
+      color: #111111;
+      font-family: 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    #canvas-container:active {
+      cursor: grabbing;
+    }
+
+    .swiss-ui {
+      position: fixed;
+      z-index: 20;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+    }
+
+    #topLeft {
+      top: 28px;
+      left: 32px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    #brandTitle {
+      font-weight: 700;
+      color: #111111;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+
+    #roomSubtitle {
+      color: #888888;
+      font-weight: 400;
+    }
+
+    #topRight {
+      top: 28px;
+      right: 44px;
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      pointer-events: auto;
+    }
+
+    #bottomLeft {
+      bottom: 28px;
+      left: 32px;
+      color: #888888;
+      font-size: 10px;
+      transition: opacity 400ms ease;
+    }
+
+    #bottomRight {
+      bottom: 28px;
+      right: 44px;
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      pointer-events: auto;
+    }
+
+    .ui-btn {
+      background: transparent;
+      color: rgba(17, 17, 17, 0.38);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 2px;
+      transition: color 200ms ease;
+    }
+
+    .ui-btn:hover,
+    .ui-btn.active {
+      color: #111111;
+    }
+
+    .red-dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background-color: #E30613;
+      opacity: 0;
+      transition: opacity 200ms ease;
+    }
+
+    .ui-btn.active .red-dot {
+      opacity: 1;
+    }
+
+    /* 3D-Tracked Floating Swiss Bullet Label */
+    #bulletLabel {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 15;
+      pointer-events: none;
+      opacity: 0;
+      transform: translate(-50%, 0);
+      transition: opacity 220ms ease;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+
+    #bulletLabel.visible {
+      opacity: 1;
+    }
+
+    .bullet-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #111111;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .swiss-bullet {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background-color: #E30613;
+      flex-shrink: 0;
+    }
+
+    .bullet-year {
+      color: #888888;
+      font-weight: 400;
+    }
+
+    .bullet-room {
+      font-size: 9px;
+      font-weight: 500;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #888888;
+    }
+
+    /* Far-Right Vertical Micro-Tick Index */
+    #tickIndex {
+      position: fixed;
+      right: 16px;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+    }
+
+    .tick-item {
+      padding: 3px 0 3px 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+    }
+
+    .tick-bar {
+      width: 8px;
+      height: 1.5px;
+      background-color: rgba(17, 17, 17, 0.25);
+      transition: width 200ms ease, background-color 200ms ease;
+    }
+
+    .tick-item:hover .tick-bar {
+      width: 14px;
+      background-color: #111111;
+    }
+
+    .tick-item.active .tick-bar {
+      width: 18px;
+      background-color: #E30613;
+    }
+
+    .tick-item.dimmed {
+      opacity: 0.15;
+      pointer-events: none;
+    }
+
+    /* Full-Screen Drag & Drop Veil */
+    #dropOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: rgba(250, 250, 250, 0.92);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 220ms ease;
+    }
+
+    #dropOverlay.active {
+      opacity: 1;
+    }
+
+    .drop-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.24em;
+      text-transform: uppercase;
+      color: #111111;
+    }
+
+    .drop-sub {
+      font-size: 10px;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: #888888;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Minimalist Swiss Add-Artwork & Label Modal */
+    #uploadModal {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(250, 250, 250, 0.94);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 240ms ease;
+    }
+
+    #uploadModal.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .upload-sheet {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .upload-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #111111;
+    }
+
+    .upload-dropzone {
+      position: relative;
+      width: 100%;
+      min-height: 210px;
+      max-height: 280px;
+      background: #F1F1EC;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      cursor: pointer;
+      overflow: hidden;
+      padding: 18px;
+      transition: background-color 200ms ease;
+    }
+
+    .upload-dropzone:hover,
+    .upload-dropzone.dragover {
+      background: #E8E8E1;
+    }
+
+    .upload-dropzone img {
+      max-width: 100%;
+      max-height: 224px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: none;
+      box-shadow: 0 12px 28px rgba(17, 17, 17, 0.12);
+    }
+
+    .upload-dropzone.has-image img {
+      display: block;
+    }
+
+    .upload-dropzone.has-image .dropzone-prompt {
+      display: none;
+    }
+
+    .dropzone-prompt {
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .upload-meta {
+      font-size: 10px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #888888;
+      font-variant-numeric: tabular-nums;
+      min-height: 14px;
+    }
+
+    .upload-fields {
+      display: grid;
+      grid-template-columns: 1fr 96px;
+      gap: 20px;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .field-label {
+      font-size: 9px;
+      font-weight: 500;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #888888;
+    }
+
+    .swiss-input {
+      background: transparent;
+      border-bottom: 1px solid rgba(17, 17, 17, 0.2);
+      padding: 8px 0;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #111111;
+      font-variant-numeric: tabular-nums;
+      transition: border-color 200ms ease;
+    }
+
+    .swiss-input:focus {
+      border-bottom-color: #E30613;
+    }
+
+    .room-select-row {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .upload-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 4px;
+    }
+
+    .action-primary {
+      background: transparent;
+      color: #111111;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 0;
+      transition: opacity 200ms ease;
+    }
+
+    .action-primary:disabled {
+      opacity: 0.28;
+      cursor: not-allowed;
+    }
+
+    .action-secondary {
+      background: transparent;
+      color: #888888;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      cursor: pointer;
+      padding: 6px 0;
+      transition: color 200ms ease;
+    }
+
+    .action-secondary:hover {
+      color: #111111;
+    }
+
+    /* Minimalist Swiss Settings Drawer */
+    #settingsPanel {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 340px;
+      max-width: 90vw;
+      z-index: 45;
+      background: rgba(250, 250, 250, 0.93);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      padding: 28px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      overflow-y: auto;
+      transform: translateX(100%);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+    }
+
+    #settingsPanel.open {
+      transform: translateX(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .settings-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #111111;
+    }
+
+    .settings-section {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .settings-section-title {
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.24em;
+      text-transform: uppercase;
+      color: #888888;
+    }
+
+    .setting-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .setting-row-inline {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .setting-label {
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: #111111;
+    }
+
+    .setting-value {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
+      font-variant-numeric: tabular-nums;
+      color: #E30613;
+    }
+
+    .swiss-toggle {
+      background: transparent;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      color: rgba(17, 17, 17, 0.42);
+      padding: 4px 0;
+      transition: color 200ms ease;
+    }
+
+    .swiss-toggle.on {
+      color: #111111;
+    }
+
+    .toggle-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: rgba(17, 17, 17, 0.18);
+      transition: background-color 200ms ease;
+    }
+
+    .swiss-toggle.on .toggle-dot {
+      background: #E30613;
+    }
+
+    input[type="range"].swiss-range {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 2px;
+      background: rgba(17, 17, 17, 0.15);
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="range"].swiss-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #E30613;
+      cursor: pointer;
+      transition: transform 150ms ease;
+    }
+
+    input[type="range"].swiss-range::-webkit-slider-thumb:hover {
+      transform: scale(1.25);
+    }
+
+    input[type="range"].swiss-range::-moz-range-thumb {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 0;
+      background: #E30613;
+      cursor: pointer;
+    }
+
+    .marble-style-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .settings-footer {
+      margin-top: auto;
+      padding-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    @media (max-width: 640px) {
+      #topLeft { top: 22px; left: 20px; gap: 10px; }
+      #roomSubtitle { display: none; }
+      #topRight { top: 22px; right: 32px; gap: 14px; }
+      #bottomLeft { display: none; }
+      #bottomRight { bottom: 22px; right: 32px; gap: 14px; }
+      #tickIndex { right: 8px; gap: 5px; }
+      .bullet-row { font-size: 10px; gap: 8px; }
+      .upload-fields { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Full-Viewport Three.js Canvas -->
+  <div id="canvas-container"></div>
+
+  <!-- Top-Left: Subtle Swiss Brand & Active Room -->
+  <header id="topLeft" class="swiss-ui">
+    <span id="brandTitle">KUNSTHALLE</span>
+    <span id="roomSubtitle">ALL WORKS</span>
+  </header>
+
+  <!-- Top-Right: Minimal Room Filter Links & Add Artwork Trigger -->
+  <nav id="topRight" class="swiss-ui" aria-label="Exhibition Rooms">
+    <button class="ui-btn active" data-filter="ALL"><span>ALL</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-filter="01"><span>01</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-filter="02"><span>02</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-filter="03"><span>03</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-filter="04"><span>04</span><span class="red-dot"></span></button>
+    <button id="addArtBtn" class="ui-btn" type="button"><span>+ ADD</span><span class="red-dot"></span></button>
+    <button id="settingsBtn" class="ui-btn" type="button"><span>SETTINGS</span><span class="red-dot"></span></button>
+  </nav>
+
+  <!-- Bottom-Left: Subtle Mode Micro-Hint -->
+  <div id="bottomLeft" class="swiss-ui">DRAG OR SCROLL TO ORBIT · DROP IMAGE TO HANG</div>
+
+  <!-- Bottom-Right: Five Spatial Modes -->
+  <nav id="bottomRight" class="swiss-ui" aria-label="Gallery Modes">
+    <button class="ui-btn active" data-mode="ORBIT"><span>ORBIT</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-mode="PINCH"><span>PINCH</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-mode="SOLID"><span>SOLID</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-mode="FAN"><span>FAN</span><span class="red-dot"></span></button>
+    <button class="ui-btn" data-mode="WARP"><span>WARP</span><span class="red-dot"></span></button>
+  </nav>
+
+  <!-- 3D-Tracked Floating Swiss Bullet Label -->
+  <div id="bulletLabel" aria-live="polite">
+    <div class="bullet-row">
+      <span class="swiss-bullet"></span>
+      <span id="bulletId">01</span>
+      <span id="bulletTitle">VIERFACHE PROGRESSION</span>
+      <span id="bulletYear" class="bullet-year">1962</span>
+    </div>
+    <div id="bulletRoom" class="bullet-room">RAUM 01 · KONSTRUKTIVE KUNST</div>
+  </div>
+
+  <!-- Far-Right Vertical Micro-Tick Index -->
+  <div id="tickIndex" aria-label="Artwork Index"></div>
+
+  <!-- Full-Screen Drag & Drop Overlay -->
+  <div id="dropOverlay" aria-hidden="true">
+    <div class="drop-title">
+      <span class="swiss-bullet"></span>
+      <span>DROP ARTWORK TO HANG</span>
+    </div>
+    <div class="drop-sub">PRESERVES 2560 × 1440 · 1223 × 2700 · ANY ASPECT RATIO</div>
+  </div>
+
+  <!-- Minimalist Swiss Add-Artwork & Label Modal -->
+  <div id="uploadModal" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+    <div class="upload-sheet">
+      <div class="upload-header">
+        <span id="uploadModalTitle">HANG ARTWORK</span>
+        <button id="closeUploadBtn" class="action-secondary" type="button">ESC</button>
+      </div>
+
+      <div id="modalDropzone" class="upload-dropzone" tabindex="0">
+        <input id="fileInput" type="file" accept="image/*" hidden />
+        <img id="uploadPreviewImg" alt="Artwork preview" />
+        <div class="dropzone-prompt">
+          <div class="drop-title">
+            <span class="swiss-bullet"></span>
+            <span>DROP IMAGE OR CLICK TO BROWSE</span>
+          </div>
+          <div class="drop-sub">2560 × 1440 · 1223 × 2700 · PNG / JPG / WEBP</div>
+        </div>
+      </div>
+
+      <div id="uploadMeta" class="upload-meta">NO FILE SELECTED</div>
+
+      <div class="upload-fields">
+        <div class="field-group">
+          <label class="field-label" for="artLabelInput">ARTWORK LABEL</label>
+          <input id="artLabelInput" class="swiss-input" type="text" placeholder="UNTITLED STUDY" maxlength="48" autocomplete="off" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="artYearInput">YEAR</label>
+          <input id="artYearInput" class="swiss-input" type="text" value="2026" maxlength="4" autocomplete="off" />
+        </div>
+      </div>
+
+      <div class="field-group">
+        <span class="field-label">ROOM</span>
+        <div id="uploadRoomSelect" class="room-select-row">
+          <button class="ui-btn active" type="button" data-upload-room="01"><span>01</span><span class="red-dot"></span></button>
+          <button class="ui-btn" type="button" data-upload-room="02"><span>02</span><span class="red-dot"></span></button>
+          <button class="ui-btn" type="button" data-upload-room="03"><span>03</span><span class="red-dot"></span></button>
+          <button class="ui-btn" type="button" data-upload-room="04"><span>04</span><span class="red-dot"></span></button>
+        </div>
+      </div>
+
+      <div class="upload-actions">
+        <button id="cancelUploadBtn" class="action-secondary" type="button">CANCEL</button>
+        <button id="confirmUploadBtn" class="action-primary" type="button" disabled>
+          <span class="swiss-bullet"></span>
+          <span>HANG WORK</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimalist Swiss Settings Drawer -->
+  <aside id="settingsPanel" aria-label="Gallery Settings">
+    <div class="settings-header">
+      <span>SETTINGS</span>
+      <button id="closeSettingsBtn" class="action-secondary" type="button">ESC</button>
+    </div>
+
+    <div class="settings-section">
+      <div class="settings-section-title">RAY-TRACED REFLECTION</div>
+
+      <div class="setting-row-inline">
+        <span class="setting-label">PLANAR RAY-TRACE</span>
+        <button id="toggleRaytrace" class="swiss-toggle on" type="button">
+          <span class="toggle-dot"></span>
+          <span id="raytraceLabel">ON</span>
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row-inline">
+          <span class="setting-label">REFLECTION INTENSITY</span>
+          <span id="reflectStrengthVal" class="setting-value">68%</span>
+        </div>
+        <input id="reflectStrengthSlider" class="swiss-range" type="range" min="0" max="100" step="1" value="68" />
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row-inline">
+          <span class="setting-label">SURFACE GLOSS BLUR</span>
+          <span id="marbleRoughnessVal" class="setting-value">18%</span>
+        </div>
+        <input id="marbleRoughnessSlider" class="swiss-range" type="range" min="0" max="100" step="1" value="18" />
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <div class="settings-section-title">POLISHED MARBLE FLOOR</div>
+
+      <div class="setting-row-inline">
+        <span class="setting-label">FLOOR SURFACE</span>
+        <button id="toggleFloor" class="swiss-toggle on" type="button">
+          <span class="toggle-dot"></span>
+          <span id="floorLabel">ON</span>
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <span class="setting-label">MARBLE FINISH</span>
+        <div id="marbleStyleSelect" class="marble-style-row">
+          <button class="ui-btn active" type="button" data-marble="CARRARA"><span>CARRARA</span><span class="red-dot"></span></button>
+          <button class="ui-btn" type="button" data-marble="TRAVERTINE"><span>STONE</span><span class="red-dot"></span></button>
+          <button class="ui-btn" type="button" data-marble="NERO"><span>NERO</span><span class="red-dot"></span></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-section">
+      <div class="settings-section-title">GALLERY PHYSICS & OPTICS</div>
+
+      <div class="setting-row">
+        <div class="setting-row-inline">
+          <span class="setting-label">FABRIC MOTION</span>
+          <span id="fabricStrengthVal" class="setting-value">100%</span>
+        </div>
+        <input id="fabricStrengthSlider" class="swiss-range" type="range" min="0" max="150" step="5" value="100" />
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row-inline">
+          <span class="setting-label">OPTICAL FOV</span>
+          <span id="fovVal" class="setting-value">44°</span>
+        </div>
+        <input id="fovSlider" class="swiss-range" type="range" min="36" max="60" step="1" value="44" />
+      </div>
+    </div>
+
+    <div class="settings-footer">
+      <button id="resetSettingsBtn" class="action-secondary" type="button">RESET DEFAULTS</button>
+      <span class="upload-meta" style="min-height:auto;">RT-PLANAR V1</span>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      'use strict';
+
+      if (typeof THREE === 'undefined') {
+        document.body.innerHTML = '<div style="padding:40px;font-family:Inter,sans-serif;font-size:12px;letter-spacing:0.15em;">THREE.JS FAILED TO LOAD</div>';
+        return;
+      }
+
+      /* =====================================================================
+       * 1. EXHIBITION METADATA & 20 PROCEDURAL SWISS MODERNIST ARTWORKS
+       * =================================================================== */
+      const ROOM_NAMES = {
+        ALL: 'ALL WORKS',
+        '01': 'RAUM 01 · KONSTRUKTIVE KUNST',
+        '02': 'RAUM 02 · SKULPTUREN',
+        '03': 'RAUM 03 · MINIMALISMUS',
+        '04': 'RAUM 04 · GRAFIK & TYPOGRAFIE'
+      };
+
+      const MODE_HINTS = {
+        ORBIT: 'DRAG OR SCROLL TO ORBIT · DROP IMAGE TO HANG',
+        PINCH: 'SCROLL FORWARD TO PINCH · DROP IMAGE TO HANG',
+        SOLID: 'DRAG TO TURN · SCROLL TO WALK · DROP IMAGE TO HANG',
+        FAN: 'DRAG OR SCROLL TO SPIN · DROP IMAGE TO HANG',
+        WARP: 'SCROLL TO WALK · DRAG TO WARP · DROP IMAGE TO HANG'
+      };
+
+      const ARTWORKS = [
+        // ROOM 01 — KONSTRUKTIVE KUNST
+        {
+          id: '01', room: '01', title: 'VIERFACHE PROGRESSION', year: '1962',
+          draw(g, w, h) {
+            g.fillStyle = '#F4F3EE'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#141414'; g.fillRect(w * 0.1, h * 0.1, w * 0.38, h * 0.38);
+            g.fillStyle = '#E30613'; g.fillRect(w * 0.52, h * 0.1, w * 0.38, h * 0.38);
+            g.fillStyle = '#C99B3B'; g.fillRect(w * 0.1, h * 0.52, w * 0.38, h * 0.38);
+            g.fillStyle = '#1E4680'; g.fillRect(w * 0.52, h * 0.52, w * 0.18, h * 0.38);
+            g.fillStyle = '#141414'; g.fillRect(w * 0.72, h * 0.52, w * 0.18, h * 0.18);
+          }
+        },
+        {
+          id: '02', room: '01', title: 'MODULARE ORDNUNG IV', year: '1966',
+          draw(g, w, h) {
+            g.fillStyle = '#F7F6F2'; g.fillRect(0, 0, w, h);
+            const cols = ['#141414', '#E30613', '#1E4680', '#C99B3B'];
+            const pad = w * 0.1;
+            const cw = (w - pad * 2) / 4;
+            const ch = (h - pad * 2) / 5;
+            for (let r = 0; r < 5; r++) {
+              for (let c = 0; c < 4; c++) {
+                g.fillStyle = cols[(r + c) % 4];
+                g.fillRect(pad + c * cw, pad + r * ch, cw * 0.9, ch * 0.9);
+              }
+            }
+          }
+        },
+        {
+          id: '03', room: '01', title: 'DIAGONALE ACHSE 02', year: '1971',
+          draw(g, w, h) {
+            g.fillStyle = '#F4F3EE'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#141414';
+            g.beginPath(); g.moveTo(w * 0.5, h * 0.1); g.lineTo(w * 0.9, h * 0.5); g.lineTo(w * 0.5, h * 0.9); g.lineTo(w * 0.1, h * 0.5); g.closePath(); g.fill();
+            g.fillStyle = '#F4F3EE';
+            g.beginPath(); g.moveTo(w * 0.5, h * 0.26); g.lineTo(w * 0.74, h * 0.5); g.lineTo(w * 0.5, h * 0.74); g.lineTo(w * 0.26, h * 0.5); g.closePath(); g.fill();
+            g.fillStyle = '#E30613';
+            g.beginPath(); g.moveTo(w * 0.5, h * 0.26); g.lineTo(w * 0.74, h * 0.5); g.lineTo(w * 0.5, h * 0.5); g.closePath(); g.fill();
+          }
+        },
+        {
+          id: '04', room: '01', title: 'PRIMÄR-KONSTELLATION', year: '1965',
+          draw(g, w, h) {
+            g.fillStyle = '#F5F4F0'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#1E4680'; g.fillRect(w * 0.1, h * 0.08, w * 0.3, h * 0.84);
+            g.fillStyle = '#E30613'; g.fillRect(w * 0.44, h * 0.08, w * 0.46, h * 0.34);
+            g.fillStyle = '#D9A726'; g.fillRect(w * 0.44, h * 0.46, w * 0.26, h * 0.46);
+            g.fillStyle = '#141414'; g.fillRect(w * 0.74, h * 0.46, w * 0.16, h * 0.46);
+          }
+        },
+        {
+          id: '05', room: '01', title: 'KONZENTRISCHE STUDIE', year: '1968',
+          draw(g, w, h) {
+            g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#E4E2DA'; g.fillRect(w * 0.08, h * 0.12, w * 0.84, h * 0.76);
+            g.fillStyle = '#C49A6C'; g.fillRect(w * 0.2, h * 0.26, w * 0.6, h * 0.56);
+            g.fillStyle = '#141414'; g.fillRect(w * 0.32, h * 0.4, w * 0.36, h * 0.34);
+            g.fillStyle = '#E30613'; g.fillRect(w * 0.44, h * 0.52, w * 0.12, h * 0.12);
+          }
+        },
+
+        // ROOM 02 — SKULPTUREN
+        {
+          id: '06', room: '02', title: 'MONOLITH III', year: '1978',
+          draw(g, w, h) {
+            g.fillStyle = '#EAE8E1'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#D6D4CC';
+            g.beginPath(); g.moveTo(w * 0.5, h * 0.16); g.lineTo(w * 0.76, h * 0.28); g.lineTo(w * 0.5, h * 0.4); g.lineTo(w * 0.24, h * 0.28); g.closePath(); g.fill();
+            g.fillStyle = '#7E7C74';
+            g.beginPath(); g.moveTo(w * 0.24, h * 0.28); g.lineTo(w * 0.5, h * 0.4); g.lineTo(w * 0.5, h * 0.86); g.lineTo(w * 0.24, h * 0.74); g.closePath(); g.fill();
+            g.fillStyle = '#242422';
+            g.beginPath(); g.moveTo(w * 0.76, h * 0.28); g.lineTo(w * 0.5, h * 0.4); g.lineTo(w * 0.5, h * 0.86); g.lineTo(w * 0.76, h * 0.74); g.closePath(); g.fill();
+          }
+        },
+        {
+          id: '07', room: '02', title: 'KRAGARM-EBENEN', year: '1984',
+          draw(g, w, h) {
+            g.fillStyle = '#F2F0EA'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#181818'; g.fillRect(w * 0.24, h * 0.14, w * 0.1, h * 0.72);
+            g.fillStyle = '#C49A6C'; g.fillRect(w * 0.34, h * 0.22, w * 0.46, h * 0.1);
+            g.fillStyle = '#9E7B54'; g.fillRect(w * 0.34, h * 0.44, w * 0.46, h * 0.1);
+            g.fillStyle = '#705438'; g.fillRect(w * 0.34, h * 0.66, w * 0.46, h * 0.1);
+          }
+        },
+        {
+          id: '08', room: '02', title: 'BOGEN & ACHSE', year: '1991',
+          draw(g, w, h) {
+            g.fillStyle = '#ECEAE3'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#1A1A1A'; g.fillRect(w * 0.47, h * 0.14, w * 0.06, h * 0.72);
+            g.fillStyle = '#C49A6C';
+            g.beginPath();
+            g.arc(w * 0.5, h * 0.52, w * 0.32, -Math.PI * 0.5, Math.PI * 0.7);
+            g.arc(w * 0.5, h * 0.52, w * 0.2, Math.PI * 0.7, -Math.PI * 0.5, true);
+            g.closePath(); g.fill();
+          }
+        },
+        {
+          id: '09', room: '02', title: 'LEERRAUM-KUBUS', year: '1992',
+          draw(g, w, h) {
+            g.fillStyle = '#EFECE6'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#161616'; g.fillRect(w * 0.26, h * 0.14, w * 0.48, h * 0.72);
+            g.fillStyle = '#EFECE6'; g.fillRect(w * 0.38, h * 0.3, w * 0.24, h * 0.38);
+            g.fillStyle = '#E30613'; g.fillRect(w * 0.38, h * 0.3, w * 0.05, h * 0.38);
+          }
+        },
+        {
+          id: '10', room: '02', title: 'KUBUS-VERSCHIEBUNG', year: '2004',
+          draw(g, w, h) {
+            g.fillStyle = '#F3F2EC'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#B4B2AA'; g.fillRect(w * 0.22, h * 0.52, w * 0.42, h * 0.34);
+            g.fillStyle = '#84827A'; g.fillRect(w * 0.64, h * 0.52, w * 0.12, h * 0.34);
+            g.fillStyle = '#141414'; g.fillRect(w * 0.34, h * 0.18, w * 0.42, h * 0.34);
+            g.fillStyle = '#E30613'; g.fillRect(w * 0.34, h * 0.18, w * 0.08, h * 0.34);
+          }
+        },
+
+        // ROOM 03 — MINIMALISMUS
+        {
+          id: '11', room: '03', title: 'HOMMAGE AN DAS LICHT', year: '1964',
+          draw(g, w, h) {
+            g.fillStyle = '#E2E0D8'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#C9A27B'; g.fillRect(w * 0.1, h * 0.14, w * 0.8, h * 0.78);
+            g.fillStyle = '#A6825E'; g.fillRect(w * 0.2, h * 0.28, w * 0.6, h * 0.58);
+            g.fillStyle = '#F4F3EE'; g.fillRect(w * 0.32, h * 0.44, w * 0.36, h * 0.34);
+          }
+        },
+        {
+          id: '12', room: '03', title: 'APERTUR VII', year: '1981',
+          draw(g, w, h) {
+            const bg = g.createLinearGradient(0, 0, 0, h);
+            bg.addColorStop(0, '#E2E0D8'); bg.addColorStop(1, '#CECCC3');
+            g.fillStyle = bg; g.fillRect(0, 0, w, h);
+            const glow = g.createRadialGradient(w * 0.5, h * 0.5, w * 0.05, w * 0.5, h * 0.5, w * 0.48);
+            glow.addColorStop(0, '#FFFFFF');
+            glow.addColorStop(0.6, 'rgba(244,243,238,0.85)');
+            glow.addColorStop(1, 'rgba(226,224,216,0)');
+            g.fillStyle = glow; g.fillRect(w * 0.12, h * 0.16, w * 0.76, h * 0.68);
+          }
+        },
+        {
+          id: '13', room: '03', title: 'STILLER HORIZONT', year: '1975',
+          draw(g, w, h) {
+            g.fillStyle = '#E8E6DF'; g.fillRect(0, 0, w, h * 0.58);
+            g.fillStyle = '#181818'; g.fillRect(0, h * 0.58, w, h * 0.42);
+            g.fillStyle = '#E30613'; g.fillRect(0, h * 0.575, w, h * 0.01);
+          }
+        },
+        {
+          id: '14', room: '03', title: 'RHYTHMUS DER STILLE', year: '2011',
+          draw(g, w, h) {
+            g.fillStyle = '#F5F4F0'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#141414';
+            const ws = [0.014, 0.024, 0.038, 0.056, 0.08, 0.11];
+            const xs = [0.12, 0.21, 0.32, 0.45, 0.6, 0.77];
+            for (let i = 0; i < ws.length; i++) {
+              g.fillRect(w * xs[i], h * 0.14, w * ws[i], h * 0.72);
+            }
+          }
+        },
+        {
+          id: '15', room: '03', title: 'ALABASTERFELD', year: '1998',
+          draw(g, w, h) {
+            const gr = g.createRadialGradient(w * 0.35, h * 0.3, w * 0.04, w * 0.5, h * 0.5, h * 0.65);
+            gr.addColorStop(0, '#FFFFFF'); gr.addColorStop(0.55, '#EFECE5'); gr.addColorStop(1, '#D4D2C9');
+            g.fillStyle = gr; g.fillRect(0, 0, w, h);
+            g.fillStyle = 'rgba(255,255,255,0.45)'; g.fillRect(w * 0.16, h * 0.18, w * 0.68, h * 0.64);
+          }
+        },
+
+        // ROOM 04 — GRAFIK & TYPOGRAFIE
+        {
+          id: '16', room: '04', title: 'MUSICA VIVA ZÜRICH', year: '1958',
+          draw(g, w, h) {
+            g.fillStyle = '#F4F3EE'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#141414';
+            g.beginPath();
+            g.arc(w * 0.88, h * 0.88, w * 0.72, Math.PI, Math.PI * 1.5);
+            g.arc(w * 0.88, h * 0.88, w * 0.6, Math.PI * 1.5, Math.PI, true);
+            g.closePath(); g.fill();
+            g.fillStyle = '#E30613';
+            g.beginPath();
+            g.arc(w * 0.88, h * 0.88, w * 0.5, Math.PI, Math.PI * 1.5);
+            g.arc(w * 0.88, h * 0.88, w * 0.42, Math.PI * 1.5, Math.PI, true);
+            g.closePath(); g.fill();
+            g.fillStyle = '#141414';
+            g.font = `700 ${w * 0.08}px Inter, Helvetica Neue, sans-serif`;
+            g.fillText('MUSICA VIVA', w * 0.1, h * 0.14);
+          }
+        },
+        {
+          id: '17', room: '04', title: 'AKZIDENZ 04', year: '1961',
+          draw(g, w, h) {
+            g.fillStyle = '#141414'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#F4F3EE';
+            g.font = `700 ${w * 0.92}px Inter, Helvetica Neue, sans-serif`;
+            g.fillText('A', -w * 0.06, h * 0.78);
+            g.fillStyle = '#E30613';
+            g.beginPath(); g.arc(w * 0.78, h * 0.22, w * 0.09, 0, Math.PI * 2); g.fill();
+          }
+        },
+        {
+          id: '18', room: '04', title: 'NEUE GRAFIK 04', year: '1966',
+          draw(g, w, h) {
+            g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#141414';
+            g.font = `700 ${w * 0.5}px Inter, Helvetica Neue, sans-serif`;
+            g.fillText('0', w * 0.08, h * 0.44);
+            g.fillStyle = '#E30613';
+            g.fillText('4', w * 0.52, h * 0.44);
+            g.fillStyle = '#141414';
+            g.font = `600 ${w * 0.06}px Inter, Helvetica Neue, sans-serif`;
+            g.fillText('NEUE GRAFIK', w * 0.12, h * 0.72);
+            g.fillStyle = '#888888';
+            g.fillText('ZÜRICH 1966', w * 0.12, h * 0.8);
+          }
+        },
+        {
+          id: '19', room: '04', title: 'BASEL FORM', year: '1963',
+          draw(g, w, h) {
+            g.fillStyle = '#F4F3EE'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#141414';
+            g.font = `700 ${w * 0.82}px Inter, Helvetica Neue, sans-serif`;
+            g.fillText('g', w * 0.04, h * 0.62);
+            g.fillStyle = '#E30613';
+            g.fillRect(w * 0.56, h * 0.74, w * 0.3, h * 0.025);
+            g.fillStyle = '#141414';
+            g.font = `600 ${w * 0.06}px Inter, Helvetica Neue, sans-serif`;
+            g.fillText('BASEL', w * 0.56, h * 0.84);
+          }
+        },
+        {
+          id: '20', room: '04', title: 'KUNSTHALLE FORM', year: '2026',
+          draw(g, w, h) {
+            g.fillStyle = '#E6E5DF'; g.fillRect(0, 0, w, h);
+            g.fillStyle = '#F6F5F0'; g.fillRect(w * 0.1, h * 0.1, w * 0.8, h * 0.8);
+            g.fillStyle = '#C49A6C';
+            g.beginPath();
+            g.arc(w * 0.5, h * 0.68, w * 0.3, Math.PI, 0);
+            g.arc(w * 0.5, h * 0.68, w * 0.22, 0, Math.PI, true);
+            g.closePath(); g.fill();
+            g.fillStyle = '#E30613';
+            g.beginPath(); g.arc(w * 0.5, h * 0.6, w * 0.05, 0, Math.PI * 2); g.fill();
+            g.fillStyle = '#141414';
+            g.font = `600 ${w * 0.055}px Inter, Helvetica Neue, sans-serif`;
+            g.fillText('KUNSTHALLE', w * 0.18, h * 0.22);
+          }
+        }
+      ];
+
+      /* =====================================================================
+       * 2. THREE.JS SCENE, CAMERA, LIGHTING & RENDERER
+       * =================================================================== */
+      const container = document.getElementById('canvas-container');
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0xFAFAFA);
+      scene.fog = new THREE.Fog(0xFAFAFA, 14, 34);
+
+      const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 100);
+      camera.position.set(0, 0, 0);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      container.appendChild(renderer.domElement);
+
+      const ambientLight = new THREE.AmbientLight(0xFFFFFF, 0.86);
+      scene.add(ambientLight);
+
+      const keyLight = new THREE.DirectionalLight(0xFFFDF8, 0.42);
+      keyLight.position.set(5, 9, 7);
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0xEEF2F8, 0.2);
+      rimLight.position.set(-6, -3, -5);
+      scene.add(rimLight);
+
+      /* =====================================================================
+       * 2B. POLISHED MARBLE FLOOR & REAL-TIME PLANAR RAY-TRACED REFLECTION
+       * =================================================================== */
+      const FLOOR_Y = -1.62;
+
+      const settings = {
+        open: false,
+        floorVisible: true,
+        raytraceEnabled: true,
+        reflectStrength: 0.68,
+        marbleRoughness: 0.18,
+        marbleStyle: 'CARRARA',
+        fabricStrength: 1.0,
+        baseFov: 44
+      };
+
+      // Procedural high-resolution polished marble texture generator
+      function createMarbleTexture(style) {
+        const size = 1024;
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const g = c.getContext('2d');
+
+        const palettes = {
+          CARRARA: {
+            base: '#F5F5F2',
+            cloud: 'rgba(225, 224, 218, 0.35)',
+            veinPrimary: 'rgba(130, 132, 136, 0.22)',
+            veinFine: 'rgba(95, 98, 102, 0.14)',
+            gold: 'rgba(196, 154, 108, 0.08)',
+            seam: 'rgba(17, 17, 17, 0.045)'
+          },
+          TRAVERTINE: {
+            base: '#EDEAE2',
+            cloud: 'rgba(208, 200, 186, 0.38)',
+            veinPrimary: 'rgba(154, 138, 114, 0.22)',
+            veinFine: 'rgba(122, 106, 86, 0.15)',
+            gold: 'rgba(196, 154, 108, 0.12)',
+            seam: 'rgba(60, 50, 38, 0.055)'
+          },
+          NERO: {
+            base: '#191A1C',
+            cloud: 'rgba(42, 44, 48, 0.45)',
+            veinPrimary: 'rgba(232, 230, 224, 0.24)',
+            veinFine: 'rgba(255, 255, 255, 0.14)',
+            gold: 'rgba(196, 154, 108, 0.16)',
+            seam: 'rgba(255, 255, 255, 0.05)'
+          }
+        };
+
+        const pal = palettes[style] || palettes.CARRARA;
+        g.fillStyle = pal.base;
+        g.fillRect(0, 0, size, size);
+
+        // Soft mineral clouding
+        let seed = style === 'NERO' ? 91 : style === 'TRAVERTINE' ? 47 : 19;
+        function rand() {
+          seed = (seed * 16807) % 2147483647;
+          return (seed - 1) / 2147483646;
+        }
+
+        for (let i = 0; i < 28; i++) {
+          const cx = rand() * size;
+          const cy = rand() * size;
+          const rad = 120 + rand() * 280;
+          const grad = g.createRadialGradient(cx, cy, 8, cx, cy, rad);
+          grad.addColorStop(0, pal.cloud);
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = grad;
+          g.fillRect(0, 0, size, size);
+        }
+
+        // Flowing organic marble veins
+        function drawVein(color, width, count) {
+          g.strokeStyle = color;
+          g.lineCap = 'round';
+          for (let v = 0; v < count; v++) {
+            g.lineWidth = width * (0.45 + rand() * 1.15);
+            let x = rand() * size;
+            let y = rand() * size;
+            let angle = (rand() - 0.5) * 0.9 + 0.55;
+            g.beginPath();
+            g.moveTo(x, y);
+            const steps = 42;
+            for (let s = 0; s < steps; s++) {
+              angle += (rand() - 0.5) * 0.42;
+              x += Math.cos(angle) * 26;
+              y += Math.sin(angle) * 26;
+              g.lineTo(x, y);
+            }
+            g.stroke();
+          }
+        }
+
+        drawVein(pal.veinPrimary, 6.5, 16);
+        drawVein(pal.veinFine, 1.8, 34);
+        drawVein(pal.gold, 2.2, 10);
+
+        // Whisper-thin architectural marble slab seams (2x2 large-format slabs)
+        g.strokeStyle = pal.seam;
+        g.lineWidth = 1.5;
+        g.beginPath();
+        g.moveTo(size * 0.5, 0); g.lineTo(size * 0.5, size);
+        g.moveTo(0, size * 0.5); g.lineTo(size, size * 0.5);
+        g.stroke();
+
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(16, 16);
+        tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      // Planar ray-traced reflection render target & mirrored virtual camera
+      function getReflectRTSize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        return {
+          w: Math.max(256, Math.floor(window.innerWidth * dpr * 0.65)),
+          h: Math.max(256, Math.floor(window.innerHeight * dpr * 0.65))
+        };
+      }
+
+      const initRTSize = getReflectRTSize();
+      const reflectRT = new THREE.WebGLRenderTarget(initRTSize.w, initRTSize.h, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat
+      });
+
+      const reflectCamera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 100);
+      const textureMatrix = new THREE.Matrix4();
+      const biasMatrix = new THREE.Matrix4().set(
+        0.5, 0.0, 0.0, 0.5,
+        0.0, 0.5, 0.0, 0.5,
+        0.0, 0.0, 0.5, 0.5,
+        0.0, 0.0, 0.0, 1.0
+      );
+
+      let marbleTexture = createMarbleTexture(settings.marbleStyle);
+
+      const floorUniforms = {
+        uMarbleMap: { value: marbleTexture },
+        uReflectMap: { value: reflectRT.texture },
+        uTextureMatrix: { value: textureMatrix },
+        uCamPos: { value: new THREE.Vector3() },
+        uReflectStrength: { value: settings.reflectStrength },
+        uRoughness: { value: settings.marbleRoughness },
+        uRaytraceEnabled: { value: 1.0 },
+        uFogColor: { value: new THREE.Color(0xFAFAFA) },
+        uFogNear: { value: 13.0 },
+        uFogFar: { value: 33.0 }
+      };
+
+      const floorMaterial = new THREE.ShaderMaterial({
+        uniforms: floorUniforms,
+        vertexShader: `
+          uniform mat4 uTextureMatrix;
+          varying vec2 vUv;
+          varying vec3 vWorldPos;
+          varying vec4 vReflectClip;
+
+          void main() {
+            vUv = uv * 16.0;
+            vec4 worldPos = modelMatrix * vec4(position, 1.0);
+            vWorldPos = worldPos.xyz;
+            vReflectClip = uTextureMatrix * worldPos;
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D uMarbleMap;
+          uniform sampler2D uReflectMap;
+          uniform vec3 uCamPos;
+          uniform float uReflectStrength;
+          uniform float uRoughness;
+          uniform float uRaytraceEnabled;
+          uniform vec3 uFogColor;
+          uniform float uFogNear;
+          uniform float uFogFar;
+
+          varying vec2 vUv;
+          varying vec3 vWorldPos;
+          varying vec4 vReflectClip;
+
+          void main() {
+            vec3 marble = texture2D(uMarbleMap, vUv).rgb;
+
+            // Subtle micro-normal perturbation from marble veining luminance
+            float lum = dot(marble, vec3(0.299, 0.587, 0.114));
+            float lumX = dot(texture2D(uMarbleMap, vUv + vec2(0.004, 0.0)).rgb, vec3(0.299, 0.587, 0.114));
+            float lumY = dot(texture2D(uMarbleMap, vUv + vec2(0.0, 0.004)).rgb, vec3(0.299, 0.587, 0.114));
+            vec2 veinPerturb = vec2(lum - lumX, lum - lumY) * (0.012 + uRoughness * 0.018);
+
+            // Physical Schlick Fresnel on polished stone surface
+            vec3 V = normalize(uCamPos - vWorldPos);
+            vec3 N = normalize(vec3(veinPerturb.x * 2.5, 1.0, veinPerturb.y * 2.5));
+            float NdotV = clamp(dot(N, V), 0.0, 1.0);
+            float fresnel = 0.16 + 0.84 * pow(1.0 - NdotV, 3.4);
+
+            vec3 finalColor = marble;
+
+            if (uRaytraceEnabled > 0.5) {
+              vec2 projUV = vReflectClip.xy / max(0.0001, vReflectClip.w);
+              projUV += veinPerturb;
+
+              // Multi-tap glossy ray-traced blur kernel controlled by roughness
+              float blur = uRoughness * 0.011;
+              vec3 refl = texture2D(uReflectMap, clamp(projUV, 0.002, 0.998)).rgb * 0.28;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2( blur,  blur), 0.002, 0.998)).rgb * 0.11;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2(-blur,  blur), 0.002, 0.998)).rgb * 0.11;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2( blur, -blur), 0.002, 0.998)).rgb * 0.11;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2(-blur, -blur), 0.002, 0.998)).rgb * 0.11;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2( blur * 1.4, 0.0), 0.002, 0.998)).rgb * 0.07;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2(-blur * 1.4, 0.0), 0.002, 0.998)).rgb * 0.07;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2(0.0,  blur * 1.4), 0.002, 0.998)).rgb * 0.07;
+              refl += texture2D(uReflectMap, clamp(projUV + vec2(0.0, -blur * 1.4), 0.002, 0.998)).rgb * 0.07;
+
+              // Gamma lift to match sRGB gallery artworks
+              refl = pow(max(refl, vec3(0.0)), vec3(1.0 / 2.05));
+
+              float blendAmt = clamp(fresnel * uReflectStrength * 1.25, 0.0, 0.92);
+              finalColor = mix(marble, refl, blendAmt);
+            }
+
+            // Soft gallery skylight specular sheen
+            vec3 L = normalize(vec3(5.0, 9.0, 7.0));
+            vec3 H = normalize(L + V);
+            float specPow = mix(96.0, 14.0, uRoughness);
+            float spec = pow(max(dot(N, H), 0.0), specPow) * (0.14 * (1.0 - uRoughness * 0.65));
+            finalColor += vec3(spec);
+
+            // Distance fog blending seamlessly into the Swiss white horizon
+            float dist = length(uCamPos - vWorldPos);
+            float fogFactor = smoothstep(uFogNear, uFogFar, dist);
+            finalColor = mix(finalColor, uFogColor, fogFactor);
+
+            gl_FragColor = vec4(finalColor, 1.0);
+          }
+        `
+      });
+
+      const floorGeo = new THREE.PlaneGeometry(110, 110);
+      const floorMesh = new THREE.Mesh(floorGeo, floorMaterial);
+      floorMesh.rotation.x = -Math.PI * 0.5;
+      floorMesh.position.y = FLOOR_Y;
+      scene.add(floorMesh);
+
+      function renderReflectionPass() {
+        if (!settings.floorVisible || !settings.raytraceEnabled) return;
+
+        reflectCamera.fov = camera.fov;
+        reflectCamera.aspect = camera.aspect;
+        reflectCamera.near = camera.near;
+        reflectCamera.far = camera.far;
+        reflectCamera.updateProjectionMatrix();
+
+        reflectCamera.position.set(
+          camera.position.x,
+          2 * FLOOR_Y - camera.position.y,
+          camera.position.z
+        );
+        reflectCamera.up.set(0, 1, 0);
+        reflectCamera.lookAt(
+          state.camLook.x,
+          2 * FLOOR_Y - state.camLook.y,
+          state.camLook.z
+        );
+        reflectCamera.updateMatrixWorld();
+
+        textureMatrix.copy(biasMatrix);
+        textureMatrix.multiply(reflectCamera.projectionMatrix);
+        textureMatrix.multiply(reflectCamera.matrixWorldInverse);
+
+        floorMesh.visible = false;
+        renderer.setRenderTarget(reflectRT);
+        renderer.clear();
+        renderer.render(scene, reflectCamera);
+        renderer.setRenderTarget(null);
+        floorMesh.visible = true;
+      }
+
+      /* =====================================================================
+       * 3. TEXTURE GENERATOR & 3D ARTWORK PANEL FACTORY
+       * =================================================================== */
+      const PLANE_W = 1.65;
+      const PLANE_H = 2.2;
+      const SEG_X = 20;
+      const SEG_Y = 28;
+      const SOLID_DEPTH = 0.075;
+
+      function createArtworkTexture(drawFn) {
+        const c = document.createElement('canvas');
+        c.width = 768;
+        c.height = 1024;
+        const g = c.getContext('2d');
+        drawFn(g, c.width, c.height);
+
+        const tex = new THREE.CanvasTexture(c);
+        tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.encoding = THREE.sRGBEncoding;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      const panels = [];
+      const galleryGroup = new THREE.Group();
+      scene.add(galleryGroup);
+
+      const backingMatBase = new THREE.MeshStandardMaterial({
+        color: 0xEAEAE5,
+        roughness: 0.88,
+        metalness: 0.02,
+        transparent: true,
+        opacity: 1
+      });
+
+      // Preserve exact aspect ratio for 2560x1440 landscapes, 1223x2700 tall verticals, or any image
+      function computePanelDimensions(imgW, imgH) {
+        const aspect = imgW / Math.max(1, imgH);
+        const maxW = 2.85;
+        const maxH = 2.55;
+        let w, h;
+        if (aspect >= 1) {
+          w = Math.min(maxW, 2.2 * Math.sqrt(aspect));
+          h = w / aspect;
+          if (h > maxH) {
+            h = maxH;
+            w = h * aspect;
+          }
+        } else {
+          h = Math.min(maxH, 2.2 / Math.pow(aspect, 0.2));
+          w = h * aspect;
+          if (w > maxW) {
+            w = maxW;
+            h = w / aspect;
+          }
+        }
+        return { w, h };
+      }
+
+      function createPanel(art, idx, texture, panelW, panelH) {
+        const group = new THREE.Group();
+        const geo = new THREE.PlaneGeometry(panelW, panelH, SEG_X, SEG_Y);
+        const basePos = new Float32Array(geo.attributes.position.array);
+
+        const mat = new THREE.MeshStandardMaterial({
+          map: texture,
+          side: THREE.DoubleSide,
+          roughness: 0.78,
+          metalness: 0.02,
+          transparent: true,
+          opacity: 1
+        });
+
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.userData.panelIndex = idx;
+        group.add(mesh);
+
+        const backingGeo = new THREE.BoxGeometry(panelW, panelH, SOLID_DEPTH);
+        const backingMat = backingMatBase.clone();
+        const backingMesh = new THREE.Mesh(backingGeo, backingMat);
+        backingMesh.position.z = -SOLID_DEPTH * 0.5 - 0.004;
+        backingMesh.visible = false;
+        backingMesh.userData.panelIndex = idx;
+        group.add(backingMesh);
+
+        galleryGroup.add(group);
+
+        const panel = {
+          idx,
+          art,
+          panelW,
+          panelH,
+          group,
+          mesh,
+          backingMesh,
+          backingMat,
+          geo,
+          mat,
+          basePos,
+          targetPos: new THREE.Vector3(),
+          targetRot: new THREE.Euler(),
+          targetScale: 1,
+          currentScale: 1,
+          rippleX: 0,
+          rippleY: 0,
+          rippleAmp: 0,
+          ripplePhase: 0,
+          unfurlWave: 0
+        };
+
+        panels.push(panel);
+        return panel;
+      }
+
+      ARTWORKS.forEach((art, idx) => {
+        const texture = createArtworkTexture(art.draw);
+        createPanel(art, idx, texture, PLANE_W, PLANE_H);
+      });
+
+      /* =====================================================================
+       * 4. APPLICATION STATE & SPATIAL PHYSICS
+       * =================================================================== */
+      const state = {
+        mode: 'ORBIT', // 'ORBIT' | 'PINCH' | 'SOLID' | 'FAN' | 'WARP'
+        filter: 'ALL',
+        focusedIdx: -1,
+        hoveredIdx: -1,
+        activeTickIdx: 0,
+        time: 0,
+
+        // Orbit & Fan angles
+        orbitAngle: 0,
+        targetOrbitAngle: 0,
+        orbitVel: 0,
+        fanAngle: 0,
+        targetFanAngle: 0,
+        fanVel: 0,
+
+        // Corridor walk & pinch
+        walkZ: 0,
+        targetWalkZ: 0,
+        walkVel: 0,
+        pinchIntensity: 0,
+
+        // Solid camera yaw & Warp twist
+        solidYaw: 0,
+        targetSolidYaw: 0,
+        warpTwist: 0.28,
+        targetWarpTwist: 0.28,
+
+        // Pointer parallax
+        pointerNormX: 0,
+        pointerNormY: 0,
+        parallaxX: 0,
+        parallaxY: 0,
+
+        // Camera interpolation
+        camPos: new THREE.Vector3(0, 0, 0),
+        camLook: new THREE.Vector3(0, 0, -5),
+
+        // Dragging
+        dragging: false,
+        dragMoved: false,
+        lastX: 0,
+        lastY: 0
+      };
+
+      /* =====================================================================
+       * 5. UI ELEMENTS & RIGHT-EDGE MICRO-TICK INDEX
+       * =================================================================== */
+      const brandTitle = document.getElementById('brandTitle');
+      const roomSubtitle = document.getElementById('roomSubtitle');
+      const bottomLeft = document.getElementById('bottomLeft');
+      const bulletLabel = document.getElementById('bulletLabel');
+      const bulletId = document.getElementById('bulletId');
+      const bulletTitle = document.getElementById('bulletTitle');
+      const bulletYear = document.getElementById('bulletYear');
+      const bulletRoom = document.getElementById('bulletRoom');
+      const tickIndex = document.getElementById('tickIndex');
+      const filterButtons = document.querySelectorAll('#topRight .ui-btn[data-filter]');
+      const modeButtons = document.querySelectorAll('#bottomRight .ui-btn');
+
+      const tickItems = [];
+      function addTickForArtwork(art, idx) {
+        const item = document.createElement('div');
+        item.className = 'tick-item';
+        item.title = `${art.id} — ${art.title}`;
+        item.innerHTML = '<div class="tick-bar"></div>';
+        item.addEventListener('click', () => navigateToPanel(idx));
+        tickIndex.appendChild(item);
+        tickItems.push(item);
+      }
+
+      ARTWORKS.forEach((art, idx) => addTickForArtwork(art, idx));
+
+      function updateTickUI() {
+        tickItems.forEach((item, idx) => {
+          const matches = state.filter === 'ALL' || ARTWORKS[idx].room === state.filter;
+          item.classList.toggle('dimmed', !matches);
+          item.classList.toggle('active', idx === (state.focusedIdx !== -1 ? state.focusedIdx : state.activeTickIdx));
+        });
+      }
+
+      function setMode(newMode) {
+        if (state.mode === newMode) return;
+        state.mode = newMode;
+        state.focusedIdx = -1;
+        state.targetSolidYaw = 0;
+        modeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === newMode));
+        bottomLeft.textContent = MODE_HINTS[newMode];
+        bottomLeft.style.opacity = '0.85';
+        updateTickUI();
+      }
+
+      function setFilter(roomCode) {
+        state.filter = roomCode;
+        state.focusedIdx = -1;
+        filterButtons.forEach((b) => b.classList.toggle('active', b.dataset.filter === roomCode));
+        roomSubtitle.textContent = ROOM_NAMES[roomCode];
+        updateTickUI();
+      }
+
+      function navigateToPanel(idx) {
+        const count = panels.length;
+        if (idx < 0 || idx >= count) return;
+        const step = (Math.PI * 2) / count;
+
+        if (state.mode === 'ORBIT') {
+          state.targetOrbitAngle = -idx * step;
+        } else if (state.mode === 'FAN') {
+          state.targetFanAngle = -idx * step;
+        } else {
+          state.targetWalkZ = idx * 2.55;
+        }
+
+        state.focusedIdx = idx;
+        if (state.mode !== 'SOLID') {
+          panels[idx].unfurlWave = 0.85;
+        }
+        updateTickUI();
+      }
+
+      brandTitle.addEventListener('click', () => {
+        state.focusedIdx = -1;
+        setFilter('ALL');
+      });
+
+      filterButtons.forEach((btn) => {
+        btn.addEventListener('click', () => setFilter(btn.dataset.filter));
+      });
+
+      modeButtons.forEach((btn) => {
+        btn.addEventListener('click', () => setMode(btn.dataset.mode));
+      });
+
+      function fadeHint() {
+        bottomLeft.style.opacity = '0.32';
+      }
+
+      /* =====================================================================
+       * 6. DRAG-AND-DROP ARTWORK UPLOADER & LABELING SYSTEM
+       * =================================================================== */
+      const addArtBtn = document.getElementById('addArtBtn');
+      const dropOverlay = document.getElementById('dropOverlay');
+      const uploadModal = document.getElementById('uploadModal');
+      const closeUploadBtn = document.getElementById('closeUploadBtn');
+      const cancelUploadBtn = document.getElementById('cancelUploadBtn');
+      const confirmUploadBtn = document.getElementById('confirmUploadBtn');
+      const modalDropzone = document.getElementById('modalDropzone');
+      const fileInput = document.getElementById('fileInput');
+      const uploadPreviewImg = document.getElementById('uploadPreviewImg');
+      const uploadMeta = document.getElementById('uploadMeta');
+      const artLabelInput = document.getElementById('artLabelInput');
+      const artYearInput = document.getElementById('artYearInput');
+      const uploadRoomButtons = document.querySelectorAll('#uploadRoomSelect .ui-btn');
+
+      const uploadState = {
+        open: false,
+        dragDepth: 0,
+        img: null,
+        objectUrl: null,
+        selectedRoom: '01'
+      };
+
+      function openUploadModal() {
+        uploadState.open = true;
+        uploadModal.classList.add('open');
+        const defaultRoom = state.filter !== 'ALL' ? state.filter : uploadState.selectedRoom;
+        setUploadRoom(defaultRoom);
+        if (uploadState.img) {
+          setTimeout(() => artLabelInput.focus(), 60);
+        }
+      }
+
+      function closeUploadModal() {
+        uploadState.open = false;
+        uploadModal.classList.remove('open');
+        resetUploadForm();
+      }
+
+      function resetUploadForm() {
+        if (uploadState.objectUrl) {
+          URL.revokeObjectURL(uploadState.objectUrl);
+          uploadState.objectUrl = null;
+        }
+        uploadState.img = null;
+        uploadPreviewImg.removeAttribute('src');
+        modalDropzone.classList.remove('has-image', 'dragover');
+        uploadMeta.textContent = 'NO FILE SELECTED';
+        artLabelInput.value = '';
+        artYearInput.value = String(new Date().getFullYear());
+        confirmUploadBtn.disabled = true;
+        fileInput.value = '';
+      }
+
+      function setUploadRoom(roomCode) {
+        uploadState.selectedRoom = roomCode;
+        uploadRoomButtons.forEach((b) => b.classList.toggle('active', b.dataset.uploadRoom === roomCode));
+      }
+
+      function handleImageFile(file) {
+        if (!file || !file.type.startsWith('image/')) {
+          uploadMeta.textContent = 'PLEASE SELECT AN IMAGE FILE (PNG, JPG, WEBP)';
+          return;
+        }
+
+        if (uploadState.objectUrl) {
+          URL.revokeObjectURL(uploadState.objectUrl);
+        }
+        const url = URL.createObjectURL(file);
+        uploadState.objectUrl = url;
+
+        const img = new Image();
+        img.onload = () => {
+          uploadState.img = img;
+          uploadPreviewImg.src = url;
+          modalDropzone.classList.add('has-image');
+
+          const w = img.naturalWidth;
+          const h = img.naturalHeight;
+          const aspect = w / Math.max(1, h);
+          let formatTag = 'SQUARE';
+          if (w === 2560 && h === 1440) formatTag = '16:9 WIDE CANVAS';
+          else if (w === 1223 && h === 2700) formatTag = 'TALL VERTICAL CANVAS';
+          else if (aspect > 1.15) formatTag = 'LANDSCAPE';
+          else if (aspect < 0.85) formatTag = 'PORTRAIT';
+
+          uploadMeta.textContent = `${w} × ${h} PX · ${formatTag}`;
+
+          if (!artLabelInput.value.trim()) {
+            const cleaned = file.name
+              .replace(/\.[^/.]+$/, '')
+              .replace(/[_-]+/g, ' ')
+              .trim()
+              .slice(0, 48)
+              .toUpperCase();
+            artLabelInput.value = cleaned || 'UNTITLED STUDY';
+          }
+
+          confirmUploadBtn.disabled = false;
+          if (!uploadState.open) {
+            openUploadModal();
+          } else {
+            artLabelInput.focus();
+            artLabelInput.select();
+          }
+        };
+        img.onerror = () => {
+          uploadMeta.textContent = 'COULD NOT LOAD IMAGE';
+        };
+        img.src = url;
+      }
+
+      function createUploadedTexture(img) {
+        const maxTex = Math.min(2800, renderer.capabilities.maxTextureSize || 2800);
+        let tw = img.naturalWidth;
+        let th = img.naturalHeight;
+        if (tw > maxTex || th > maxTex) {
+          const scale = maxTex / Math.max(tw, th);
+          tw = Math.round(tw * scale);
+          th = Math.round(th * scale);
+        }
+
+        const c = document.createElement('canvas');
+        c.width = tw;
+        c.height = th;
+        const g = c.getContext('2d');
+        g.imageSmoothingEnabled = true;
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(img, 0, 0, tw, th);
+
+        const tex = new THREE.CanvasTexture(c);
+        tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.encoding = THREE.sRGBEncoding;
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      function hangUploadedArtwork() {
+        if (!uploadState.img) return;
+
+        const nextIdx = ARTWORKS.length;
+        const idStr = String(nextIdx + 1).padStart(2, '0');
+        const label = (artLabelInput.value.trim() || 'UNTITLED STUDY').toUpperCase();
+        const year = (artYearInput.value.trim() || String(new Date().getFullYear())).slice(0, 4);
+        const room = uploadState.selectedRoom;
+
+        const art = { id: idStr, room, title: label, year, draw: null };
+        ARTWORKS.push(art);
+
+        const dims = computePanelDimensions(uploadState.img.naturalWidth, uploadState.img.naturalHeight);
+        const texture = createUploadedTexture(uploadState.img);
+        const newPanel = createPanel(art, nextIdx, texture, dims.w, dims.h);
+        newPanel.unfurlWave = state.mode === 'SOLID' ? 0 : 0.9;
+
+        addTickForArtwork(art, nextIdx);
+
+        if (state.filter !== 'ALL' && state.filter !== room) {
+          state.filter = room;
+          filterButtons.forEach((b) => b.classList.toggle('active', b.dataset.filter === room));
+          roomSubtitle.textContent = ROOM_NAMES[room];
+        }
+
+        closeUploadModal();
+        state.focusedIdx = -1;
+        navigateToPanel(nextIdx);
+        state.activeTickIdx = nextIdx;
+        updateTickUI();
+      }
+
+      addArtBtn.addEventListener('click', openUploadModal);
+      closeUploadBtn.addEventListener('click', closeUploadModal);
+      cancelUploadBtn.addEventListener('click', closeUploadModal);
+      confirmUploadBtn.addEventListener('click', hangUploadedArtwork);
+
+      uploadRoomButtons.forEach((btn) => {
+        btn.addEventListener('click', () => setUploadRoom(btn.dataset.uploadRoom));
+      });
+
+      modalDropzone.addEventListener('click', () => fileInput.click());
+      modalDropzone.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+      fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          handleImageFile(e.target.files[0]);
+        }
+      });
+
+      artLabelInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !confirmUploadBtn.disabled) {
+          e.preventDefault();
+          hangUploadedArtwork();
+        }
+      });
+      artYearInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !confirmUploadBtn.disabled) {
+          e.preventDefault();
+          hangUploadedArtwork();
+        }
+      });
+
+      window.addEventListener('dragenter', (e) => {
+        if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+        e.preventDefault();
+        uploadState.dragDepth++;
+        if (uploadState.open) {
+          modalDropzone.classList.add('dragover');
+        } else {
+          dropOverlay.classList.add('active');
+        }
+      });
+
+      window.addEventListener('dragover', (e) => {
+        if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      });
+
+      window.addEventListener('dragleave', (e) => {
+        if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+        e.preventDefault();
+        uploadState.dragDepth = Math.max(0, uploadState.dragDepth - 1);
+        if (uploadState.dragDepth === 0) {
+          dropOverlay.classList.remove('active');
+          modalDropzone.classList.remove('dragover');
+        }
+      });
+
+      window.addEventListener('drop', (e) => {
+        if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        uploadState.dragDepth = 0;
+        dropOverlay.classList.remove('active');
+        modalDropzone.classList.remove('dragover');
+        handleImageFile(e.dataTransfer.files[0]);
+      });
+
+      /* =====================================================================
+       * 6B. SETTINGS DRAWER CONTROLS (RAY-TRACE, MARBLE FLOOR, OPTICS)
+       * =================================================================== */
+      const settingsBtn = document.getElementById('settingsBtn');
+      const settingsPanel = document.getElementById('settingsPanel');
+      const closeSettingsBtn = document.getElementById('closeSettingsBtn');
+      const toggleRaytrace = document.getElementById('toggleRaytrace');
+      const raytraceLabel = document.getElementById('raytraceLabel');
+      const reflectStrengthSlider = document.getElementById('reflectStrengthSlider');
+      const reflectStrengthVal = document.getElementById('reflectStrengthVal');
+      const marbleRoughnessSlider = document.getElementById('marbleRoughnessSlider');
+      const marbleRoughnessVal = document.getElementById('marbleRoughnessVal');
+      const toggleFloor = document.getElementById('toggleFloor');
+      const floorLabel = document.getElementById('floorLabel');
+      const marbleStyleButtons = document.querySelectorAll('#marbleStyleSelect .ui-btn');
+      const fabricStrengthSlider = document.getElementById('fabricStrengthSlider');
+      const fabricStrengthVal = document.getElementById('fabricStrengthVal');
+      const fovSlider = document.getElementById('fovSlider');
+      const fovVal = document.getElementById('fovVal');
+      const resetSettingsBtn = document.getElementById('resetSettingsBtn');
+
+      function setSettingsOpen(open) {
+        settings.open = open;
+        settingsPanel.classList.toggle('open', open);
+        settingsBtn.classList.toggle('active', open);
+      }
+
+      function applyMarbleStyle(style) {
+        settings.marbleStyle = style;
+        marbleStyleButtons.forEach((b) => b.classList.toggle('active', b.dataset.marble === style));
+        if (marbleTexture) marbleTexture.dispose();
+        marbleTexture = createMarbleTexture(style);
+        floorUniforms.uMarbleMap.value = marbleTexture;
+      }
+
+      function syncSettingsUI() {
+        toggleRaytrace.classList.toggle('on', settings.raytraceEnabled);
+        raytraceLabel.textContent = settings.raytraceEnabled ? 'ON' : 'OFF';
+        floorUniforms.uRaytraceEnabled.value = settings.raytraceEnabled ? 1.0 : 0.0;
+
+        reflectStrengthSlider.value = String(Math.round(settings.reflectStrength * 100));
+        reflectStrengthVal.textContent = `${Math.round(settings.reflectStrength * 100)}%`;
+        floorUniforms.uReflectStrength.value = settings.reflectStrength;
+
+        marbleRoughnessSlider.value = String(Math.round(settings.marbleRoughness * 100));
+        marbleRoughnessVal.textContent = `${Math.round(settings.marbleRoughness * 100)}%`;
+        floorUniforms.uRoughness.value = settings.marbleRoughness;
+
+        toggleFloor.classList.toggle('on', settings.floorVisible);
+        floorLabel.textContent = settings.floorVisible ? 'ON' : 'OFF';
+        floorMesh.visible = settings.floorVisible;
+
+        fabricStrengthSlider.value = String(Math.round(settings.fabricStrength * 100));
+        fabricStrengthVal.textContent = `${Math.round(settings.fabricStrength * 100)}%`;
+
+        fovSlider.value = String(settings.baseFov);
+        fovVal.textContent = `${settings.baseFov}°`;
+      }
+
+      settingsBtn.addEventListener('click', () => setSettingsOpen(!settings.open));
+      closeSettingsBtn.addEventListener('click', () => setSettingsOpen(false));
+
+      toggleRaytrace.addEventListener('click', () => {
+        settings.raytraceEnabled = !settings.raytraceEnabled;
+        syncSettingsUI();
+      });
+
+      reflectStrengthSlider.addEventListener('input', (e) => {
+        settings.reflectStrength = parseInt(e.target.value, 10) / 100;
+        syncSettingsUI();
+      });
+
+      marbleRoughnessSlider.addEventListener('input', (e) => {
+        settings.marbleRoughness = parseInt(e.target.value, 10) / 100;
+        syncSettingsUI();
+      });
+
+      toggleFloor.addEventListener('click', () => {
+        settings.floorVisible = !settings.floorVisible;
+        syncSettingsUI();
+      });
+
+      marbleStyleButtons.forEach((btn) => {
+        btn.addEventListener('click', () => applyMarbleStyle(btn.dataset.marble));
+      });
+
+      fabricStrengthSlider.addEventListener('input', (e) => {
+        settings.fabricStrength = parseInt(e.target.value, 10) / 100;
+        syncSettingsUI();
+      });
+
+      fovSlider.addEventListener('input', (e) => {
+        settings.baseFov = parseInt(e.target.value, 10);
+        syncSettingsUI();
+      });
+
+      resetSettingsBtn.addEventListener('click', () => {
+        settings.floorVisible = true;
+        settings.raytraceEnabled = true;
+        settings.reflectStrength = 0.68;
+        settings.marbleRoughness = 0.18;
+        settings.fabricStrength = 1.0;
+        settings.baseFov = 44;
+        applyMarbleStyle('CARRARA');
+        syncSettingsUI();
+      });
+
+      /* =====================================================================
+       * 7. RAYCASTER, POINTER, WHEEL & KEYBOARD CONTROLS
+       * =================================================================== */
+      const raycaster = new THREE.Raycaster();
+      const mouseNDC = new THREE.Vector2();
+
+      function triggerClothRipple(panel, uv, strength) {
+        if (!uv || state.mode === 'SOLID') return;
+        panel.rippleX = (uv.x - 0.5) * panel.panelW;
+        panel.rippleY = (uv.y - 0.5) * panel.panelH;
+        panel.rippleAmp = Math.min(0.32, Math.max(panel.rippleAmp, strength));
+        panel.ripplePhase = 0;
+      }
+
+      function raycastPanels(clientX, clientY) {
+        mouseNDC.x = (clientX / window.innerWidth) * 2 - 1;
+        mouseNDC.y = -(clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(mouseNDC, camera);
+        const meshes = panels.map((p) => p.mesh);
+        const hits = raycaster.intersectObjects(meshes, false);
+        for (let i = 0; i < hits.length; i++) {
+          const idx = hits[i].object.userData.panelIndex;
+          const matches = state.filter === 'ALL' || ARTWORKS[idx].room === state.filter;
+          if (matches) return hits[i];
+        }
+        return null;
+      }
+
+      container.addEventListener('pointerdown', (e) => {
+        if (uploadState.open) return;
+        state.dragging = true;
+        state.dragMoved = false;
+        state.lastX = e.clientX;
+        state.lastY = e.clientY;
+        container.setPointerCapture(e.pointerId);
+        fadeHint();
+      });
+
+      container.addEventListener('pointermove', (e) => {
+        if (uploadState.open) return;
+        state.pointerNormX = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+        state.pointerNormY = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+
+        const dx = e.clientX - state.lastX;
+        const dy = e.clientY - state.lastY;
+
+        if (state.dragging) {
+          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) state.dragMoved = true;
+
+          if (state.mode === 'ORBIT') {
+            state.targetOrbitAngle -= dx * 0.0052;
+          } else if (state.mode === 'FAN') {
+            state.targetFanAngle += dx * 0.006;
+          } else if (state.mode === 'PINCH') {
+            state.targetWalkZ -= dy * 0.022;
+            state.targetWalkZ -= dx * 0.01;
+          } else if (state.mode === 'SOLID') {
+            state.targetSolidYaw = Math.max(-Math.PI * 0.5, Math.min(Math.PI * 0.5, state.targetSolidYaw + dx * 0.005));
+            state.targetWalkZ -= dy * 0.02;
+          } else if (state.mode === 'WARP') {
+            state.targetWarpTwist = Math.max(-1.1, Math.min(1.1, state.targetWarpTwist + dx * 0.004));
+            state.targetWalkZ -= dy * 0.022;
+          }
+        } else {
+          const hit = raycastPanels(e.clientX, e.clientY);
+          if (hit) {
+            const idx = hit.object.userData.panelIndex;
+            state.hoveredIdx = idx;
+            triggerClothRipple(panels[idx], hit.uv, 0.14);
+            container.style.cursor = 'pointer';
+          } else {
+            state.hoveredIdx = -1;
+            container.style.cursor = 'grab';
+          }
+        }
+
+        state.lastX = e.clientX;
+        state.lastY = e.clientY;
+      });
+
+      container.addEventListener('pointerup', (e) => {
+        if (!state.dragMoved && !uploadState.open) {
+          const hit = raycastPanels(e.clientX, e.clientY);
+          if (hit) {
+            const idx = hit.object.userData.panelIndex;
+            if (state.focusedIdx === idx) {
+              state.focusedIdx = -1;
+            } else {
+              navigateToPanel(idx);
+              triggerClothRipple(panels[idx], hit.uv, 0.24);
+            }
+          } else if (state.focusedIdx !== -1) {
+            state.focusedIdx = -1;
+          }
+          updateTickUI();
+        }
+        state.dragging = false;
+      });
+
+      container.addEventListener('pointercancel', () => {
+        state.dragging = false;
+      });
+
+      container.addEventListener('wheel', (e) => {
+        if (uploadState.open) return;
+        e.preventDefault();
+        fadeHint();
+        const delta = e.deltaY + e.deltaX;
+        if (state.mode === 'ORBIT') {
+          state.targetOrbitAngle += delta * 0.0018;
+        } else if (state.mode === 'FAN') {
+          state.targetFanAngle += delta * 0.0022;
+        } else {
+          state.targetWalkZ += delta * 0.009;
+        }
+      }, { passive: false });
+
+      window.addEventListener('keydown', (e) => {
+        if (uploadState.open) {
+          if (e.key === 'Escape') {
+            closeUploadModal();
+          }
+          return;
+        }
+        if (settings.open) {
+          if (e.key === 'Escape') {
+            setSettingsOpen(false);
+          }
+          return;
+        }
+        if (e.key === 'Escape' && state.focusedIdx !== -1) {
+          state.focusedIdx = -1;
+          updateTickUI();
+        } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          const dir = e.key === 'ArrowRight' ? 1 : -1;
+          const base = state.focusedIdx !== -1 ? state.focusedIdx : state.activeTickIdx;
+          const count = panels.length;
+          for (let step = 1; step <= count; step++) {
+            const next = (base + dir * step + count) % count;
+            if (state.filter === 'ALL' || ARTWORKS[next].room === state.filter) {
+              navigateToPanel(next);
+              break;
+            }
+          }
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        const rtSize = getReflectRTSize();
+        reflectRT.setSize(rtSize.w, rtSize.h);
+      });
+
+      /* =====================================================================
+       * 8. REAL-TIME VERTEX DEFORMATION (FABRIC / PINCH / RIGID SOLID)
+       * =================================================================== */
+      function updatePanelGeometry(panel, dt, aeroDrag, pinchFactor) {
+        const pos = panel.geo.attributes.position;
+        const base = panel.basePos;
+
+        if (state.mode === 'SOLID') {
+          let dirty = false;
+          for (let i = 0; i < pos.count; i++) {
+            const i3 = i * 3;
+            if (Math.abs(pos.array[i3] - base[i3]) > 0.0005 || Math.abs(pos.array[i3 + 2]) > 0.0005) {
+              pos.array[i3] += (base[i3] - pos.array[i3]) * 0.18;
+              pos.array[i3 + 1] += (base[i3 + 1] - pos.array[i3 + 1]) * 0.18;
+              pos.array[i3 + 2] *= 0.82;
+              dirty = true;
+            }
+          }
+          if (dirty) {
+            pos.needsUpdate = true;
+            panel.geo.computeVertexNormals();
+          }
+          return;
+        }
+
+        panel.rippleAmp *= Math.pow(0.06, dt);
+        panel.ripplePhase += dt * 11;
+        panel.unfurlWave *= Math.pow(0.08, dt);
+
+        const t = state.time;
+        const idxPhase = panel.idx * 0.73;
+        const rAmp = panel.rippleAmp;
+        const rx = panel.rippleX;
+        const ry = panel.rippleY;
+        const rPhase = panel.ripplePhase;
+        const uWave = panel.unfurlWave;
+        const isPinch = state.mode === 'PINCH';
+        const halfW = panel.panelW * 0.5;
+        const halfH = panel.panelH * 0.5;
+        const fabScale = settings.fabricStrength;
+
+        for (let i = 0; i < pos.count; i++) {
+          const i3 = i * 3;
+          const bx = base[i3];
+          const by = base[i3 + 1];
+
+          const u = bx / halfW;
+          const vNorm = by / halfH;
+          const v = 0.5 - by / panel.panelH;
+
+          // 1. Ambient cloth breathing
+          let z = Math.sin(t * 1.35 + idxPhase + u * 1.4 + v * 2.1) * 0.032 * (0.35 + v * 0.65) * fabScale;
+
+          // 2. Aerodynamic trailing drag from spin / scroll velocity
+          z += aeroDrag * (u * u * 0.25 + v * 0.35) * Math.sin(u * 1.8 + t * 4) * fabScale;
+
+          // 3. Localized pointer hover cloth ripple
+          if (rAmp > 0.001) {
+            const dx = bx - rx;
+            const dy = by - ry;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            z += Math.sin(dist * 9.5 - rPhase) * Math.exp(-dist * 2.1) * rAmp * fabScale;
+          }
+
+          // 4. Soft unfurl settle wave
+          if (uWave > 0.002) {
+            z += Math.sin(v * Math.PI * 1.5 - t * 9) * uWave * 0.14 * fabScale;
+          }
+
+          // 5. Elastic waist pinch deformation in PINCH mode
+          let xOut = bx;
+          if (isPinch && pinchFactor > 0.002) {
+            const waist = Math.cos(vNorm * Math.PI * 0.5);
+            xOut = bx * (1 - pinchFactor * 0.24 * waist);
+            z += pinchFactor * 0.18 * waist * (1 - u * u);
+          }
+
+          pos.array[i3] = xOut;
+          pos.array[i3 + 1] = by;
+          pos.array[i3 + 2] = z;
+        }
+
+        pos.needsUpdate = true;
+        panel.geo.computeVertexNormals();
+      }
+
+      /* =====================================================================
+       * 9. 3D-TRACKED FLOATING SWISS BULLET LABEL
+       * =================================================================== */
+      const projVec = new THREE.Vector3();
+
+      function updateFloatingLabel(activeIdx) {
+        if (activeIdx < 0 || activeIdx >= panels.length || uploadState.open) {
+          bulletLabel.classList.remove('visible');
+          return;
+        }
+
+        const panel = panels[activeIdx];
+        const art = panel.art;
+
+        projVec.set(0, -panel.panelH * 0.5, 0);
+        panel.group.localToWorld(projVec);
+        projVec.project(camera);
+
+        if (projVec.z > 1 || projVec.z < -1) {
+          bulletLabel.classList.remove('visible');
+          return;
+        }
+
+        const sx = (projVec.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-projVec.y * 0.5 + 0.5) * window.innerHeight + 18;
+        const clampedX = Math.max(120, Math.min(window.innerWidth - 120, sx));
+        const clampedY = Math.max(76, Math.min(window.innerHeight - 78, sy));
+
+        bulletId.textContent = art.id;
+        bulletTitle.textContent = art.title;
+        bulletYear.textContent = art.year;
+        bulletRoom.textContent = ROOM_NAMES[art.room] || '';
+
+        bulletLabel.style.transform = `translate(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px) translate(-50%, 0)`;
+        bulletLabel.classList.add('visible');
+      }
+
+      /* =====================================================================
+       * 10. MAIN 60FPS ANIMATION LOOP & ALL 5 SPATIAL LAYOUTS
+       * =================================================================== */
+      let lastTime = performance.now();
+
+      function getInspectDistance(panel, scale) {
+        const vFovRad = THREE.MathUtils.degToRad(camera.fov);
+        const tanHalfV = Math.tan(vFovRad * 0.5);
+        const tanHalfH = tanHalfV * Math.max(0.5, camera.aspect);
+        const h = panel.panelH * scale;
+        const w = panel.panelW * scale;
+        // Fit comfortably within 58% of viewport height and 68% of viewport width
+        const distV = (h * 0.5) / (tanHalfV * 0.58);
+        const distH = (w * 0.5) / (tanHalfH * 0.68);
+        return Math.max(4.8, distV, distH);
+      }
+
+      const desiredCamPos = new THREE.Vector3();
+      const desiredCamLook = new THREE.Vector3();
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+        lastTime = now;
+        state.time += dt;
+
+        // Smooth motion interpolation & velocities
+        const prevOrbit = state.orbitAngle;
+        state.orbitAngle += (state.targetOrbitAngle - state.orbitAngle) * 0.1;
+        state.orbitVel = (state.orbitAngle - prevOrbit) / dt;
+
+        const prevFan = state.fanAngle;
+        state.fanAngle += (state.targetFanAngle - state.fanAngle) * 0.1;
+        state.fanVel = (state.fanAngle - prevFan) / dt;
+
+        const prevWalk = state.walkZ;
+        state.walkZ += (state.targetWalkZ - state.walkZ) * 0.1;
+        state.walkVel = (state.walkZ - prevWalk) / dt;
+
+        state.solidYaw += (state.targetSolidYaw - state.solidYaw) * 0.1;
+        state.warpTwist += (state.targetWarpTwist - state.warpTwist) * 0.09;
+
+        // Spring-damped pinch intensity driven by forward/backward motion in PINCH mode
+        const targetPinch = state.mode === 'PINCH'
+          ? Math.min(1, Math.abs(state.walkVel) * 0.085)
+          : 0;
+        state.pinchIntensity += (targetPinch - state.pinchIntensity) * 0.12;
+
+        // Smooth optical FOV adjustment (widens subtly during pinch surge)
+        const targetFov = settings.baseFov + (state.mode === 'PINCH' ? state.pinchIntensity * 5.5 : 0);
+        if (Math.abs(camera.fov - targetFov) > 0.02) {
+          camera.fov += (targetFov - camera.fov) * 0.1;
+          camera.updateProjectionMatrix();
+        }
+
+        // Smooth pointer parallax
+        state.parallaxX += (state.pointerNormX - state.parallaxX) * 0.06;
+        state.parallaxY += (state.pointerNormY - state.parallaxY) * 0.06;
+
+        // Camera framing per spatial mode
+        if (state.mode === 'ORBIT') {
+          desiredCamPos.set(0, 0, 0);
+          desiredCamLook.set(state.parallaxX * 0.55, -state.parallaxY * 0.28, -5);
+        } else if (state.mode === 'FAN') {
+          desiredCamPos.set(state.parallaxX * 0.45, 0.35 - state.parallaxY * 0.25, 11.4);
+          desiredCamLook.set(0, 0, 0);
+        } else if (state.mode === 'PINCH') {
+          desiredCamPos.set(state.parallaxX * 0.22, -state.parallaxY * 0.14, 2.4);
+          desiredCamLook.set(0, 0, -14);
+        } else if (state.mode === 'SOLID') {
+          if (state.focusedIdx !== -1) {
+            const p = panels[state.focusedIdx];
+            const side = p.idx % 2 === 0 ? -1 : 1;
+            const inspectDist = getInspectDistance(p, 0.96);
+            desiredCamPos.set(p.targetPos.x - side * inspectDist, 0.04, p.targetPos.z);
+            desiredCamLook.set(p.targetPos.x, 0.04, p.targetPos.z);
+          } else {
+            desiredCamPos.set(0, 0, 2.0);
+            desiredCamLook.set(
+              Math.sin(state.solidYaw) * 8,
+              -state.parallaxY * 0.2,
+              2.0 - Math.cos(state.solidYaw) * 8
+            );
+          }
+        } else {
+          // WARP corridor
+          desiredCamPos.set(state.parallaxX * 0.35, -state.parallaxY * 0.2, 2.4);
+          desiredCamLook.set(Math.sin(state.warpTwist) * 2.2, 0, -12);
+        }
+
+        state.camPos.lerp(desiredCamPos, 0.09);
+        state.camLook.lerp(desiredCamLook, 0.1);
+        camera.position.copy(state.camPos);
+        camera.lookAt(state.camLook);
+
+        floorUniforms.uCamPos.value.copy(camera.position);
+
+        // Update all artwork panels
+        const count = panels.length;
+        const stepAngle = (Math.PI * 2) / Math.max(1, count);
+        const loopSpacing = 2.55;
+        const totalLoopLen = count * loopSpacing;
+        const isSolid = state.mode === 'SOLID';
+
+        let aeroDrag = 0;
+        if (state.mode === 'ORBIT') aeroDrag = Math.max(-0.45, Math.min(0.45, state.orbitVel * 0.14));
+        else if (state.mode === 'FAN') aeroDrag = Math.max(-0.45, Math.min(0.45, state.fanVel * 0.14));
+        else if (state.mode !== 'SOLID') aeroDrag = Math.max(-0.45, Math.min(0.45, state.walkVel * 0.045));
+
+        let closestFrontIdx = -1;
+        let closestFrontScore = Infinity;
+
+        for (let i = 0; i < count; i++) {
+          const panel = panels[i];
+          const matchesFilter = state.filter === 'ALL' || panel.art.room === state.filter;
+          const isFocused = state.focusedIdx === i;
+
+          panel.backingMesh.visible = isSolid;
+
+          if (state.mode === 'ORBIT') {
+            const r = Math.max(7.0, count * 0.36);
+            const theta = i * stepAngle + state.orbitAngle;
+            const x = Math.sin(theta) * r;
+            const z = -Math.cos(theta) * r;
+
+            if (isFocused) {
+              const inspectDist = getInspectDistance(panel, 1.0);
+              panel.targetPos.set(0, 0.06, -inspectDist);
+              panel.targetRot.set(0, 0, 0);
+              panel.targetScale = 1.0;
+            } else {
+              const push = state.focusedIdx !== -1 ? 1.18 : 1.0;
+              panel.targetPos.set(x * push, 0, z * push);
+              panel.targetRot.set(0, -theta, 0);
+              panel.targetScale = matchesFilter ? 0.94 : 0.72;
+            }
+
+            const frontDist = Math.abs(Math.atan2(Math.sin(theta), Math.cos(theta)));
+            if (matchesFilter && frontDist < closestFrontScore) {
+              closestFrontScore = frontDist;
+              closestFrontIdx = i;
+            }
+          } else if (state.mode === 'FAN') {
+            const r = Math.max(4.0, count * 0.22);
+            const theta = i * stepAngle + state.fanAngle;
+            const x = Math.sin(theta) * r;
+            const z = Math.cos(theta) * r;
+
+            if (isFocused) {
+              const inspectDist = getInspectDistance(panel, 1.0);
+              panel.targetPos.set(0, 0.08, 11.4 - inspectDist);
+              panel.targetRot.set(0, 0, 0);
+              panel.targetScale = 1.0;
+            } else {
+              panel.targetPos.set(x, 0, z);
+              panel.targetRot.set(0, theta + Math.PI * 0.38, 0);
+              panel.targetScale = matchesFilter ? 0.92 : 0.68;
+            }
+
+            const frontDist = Math.abs(Math.atan2(Math.sin(theta), Math.cos(theta)));
+            if (matchesFilter && frontDist < closestFrontScore) {
+              closestFrontScore = frontDist;
+              closestFrontIdx = i;
+            }
+          } else if (state.mode === 'PINCH') {
+            let relZ = ((i * loopSpacing - state.walkZ) % totalLoopLen + totalLoopLen) % totalLoopLen;
+            if (relZ > totalLoopLen - loopSpacing * 1.5) relZ -= totalLoopLen;
+            const z = -relZ;
+            const depthNorm = Math.max(0, Math.min(1, -z / 26));
+            const side = i % 2 === 0 ? -1 : 1;
+
+            // Closing corridor tapering toward vanishing point + dynamic pinch squeeze
+            const taper = Math.max(0.55, 2.85 * (1 - depthNorm * 0.78) - state.pinchIntensity * 0.45);
+
+            if (isFocused) {
+              const inspectDist = getInspectDistance(panel, 1.0);
+              panel.targetPos.set(0, 0.06, 2.4 - inspectDist);
+              panel.targetRot.set(0, 0, 0);
+              panel.targetScale = 1.0;
+            } else {
+              panel.targetPos.set(side * taper, 0, z);
+              panel.targetRot.set(0, -side * (Math.PI * 0.44 - depthNorm * 0.12), 0);
+              panel.targetScale = (matchesFilter ? 1 : 0.72) * (1 - depthNorm * 0.28);
+            }
+
+            const score = Math.abs(z + 3.8);
+            if (matchesFilter && z < 0.2 && score < closestFrontScore) {
+              closestFrontScore = score;
+              closestFrontIdx = i;
+            }
+          } else if (state.mode === 'SOLID') {
+            let relZ = ((i * loopSpacing - state.walkZ) % totalLoopLen + totalLoopLen) % totalLoopLen;
+            if (relZ > totalLoopLen - loopSpacing * 1.5) relZ -= totalLoopLen;
+            const z = -relZ;
+            const side = i % 2 === 0 ? -1 : 1;
+
+            panel.targetPos.set(side * 2.85, 0, z);
+            panel.targetRot.set(0, -side * Math.PI * 0.5, 0);
+            panel.targetScale = matchesFilter ? 0.96 : 0.72;
+
+            const score = Math.abs(z + 2.4);
+            if (matchesFilter && z < 0.8 && score < closestFrontScore) {
+              closestFrontScore = score;
+              closestFrontIdx = i;
+            }
+          } else {
+            // WARP fabric corridor
+            let relZ = ((i * loopSpacing - state.walkZ) % totalLoopLen + totalLoopLen) % totalLoopLen;
+            if (relZ > totalLoopLen - loopSpacing * 1.5) relZ -= totalLoopLen;
+            const z = -relZ;
+            const side = i % 2 === 0 ? -1 : 1;
+            const bendX = Math.sin((-z) * 0.14) * state.warpTwist * 2.4;
+            const twistRoll = (-z) * 0.055 * state.warpTwist;
+
+            if (isFocused) {
+              const inspectDist = getInspectDistance(panel, 1.0);
+              panel.targetPos.set(0, 0.06, 2.4 - inspectDist);
+              panel.targetRot.set(0, 0, 0);
+              panel.targetScale = 1.0;
+            } else {
+              panel.targetPos.set(bendX + side * 2.55, Math.sin((-z) * 0.18) * 0.22, z);
+              panel.targetRot.set(0, -side * Math.PI * 0.42, twistRoll);
+              panel.targetScale = matchesFilter ? 0.95 : 0.7;
+            }
+
+            const score = Math.abs(z + 3.6);
+            if (matchesFilter && z < 0.4 && score < closestFrontScore) {
+              closestFrontScore = score;
+              closestFrontIdx = i;
+            }
+          }
+
+          // Smooth transform interpolation
+          panel.group.position.lerp(panel.targetPos, 0.11);
+          panel.group.rotation.x += (panel.targetRot.x - panel.group.rotation.x) * 0.11;
+          panel.group.rotation.y += (panel.targetRot.y - panel.group.rotation.y) * 0.11;
+          panel.group.rotation.z += (panel.targetRot.z - panel.group.rotation.z) * 0.11;
+
+          panel.currentScale += (panel.targetScale - panel.currentScale) * 0.11;
+          panel.group.scale.setScalar(panel.currentScale);
+
+          const targetOpacity = matchesFilter
+            ? (state.focusedIdx !== -1 && !isFocused ? (state.mode === 'SOLID' ? 0.14 : 0.34) : 1)
+            : 0.12;
+          panel.mat.opacity += (targetOpacity - panel.mat.opacity) * 0.12;
+          panel.backingMat.opacity = panel.mat.opacity;
+
+          // Real-time cloth / pinch / solid vertex deformation
+          updatePanelGeometry(panel, dt, aeroDrag, state.pinchIntensity);
+        }
+
+        // Sync active micro-tick & floating Swiss bullet label
+        if (closestFrontIdx !== -1 && state.focusedIdx === -1 && closestFrontIdx !== state.activeTickIdx) {
+          state.activeTickIdx = closestFrontIdx;
+          updateTickUI();
+        }
+
+        const labelIdx = state.focusedIdx !== -1
+          ? state.focusedIdx
+          : (state.hoveredIdx !== -1 ? state.hoveredIdx : state.activeTickIdx);
+        updateFloatingLabel(labelIdx);
+
+        // Render planar ray-traced reflection pass & main gallery scene
+        renderReflectionPass();
+        renderer.render(scene, camera);
+      }
+
+      // Initialize UI state and start animation loop on load
+      syncSettingsUI();
+      updateTickUI();
+
+      window.onload = function () {
+        lastTime = performance.now();
+        requestAnimationFrame(animate);
+      };
+    })();
+  </script>
+</body>
+</html>
