@@ -46,11 +46,27 @@
   let activeTab = $state<'translate' | 'grammar' | 'dictionary'>('translate');
 
   // 6-Language Translator state
+  type TranslateEngineMode = 'matrix' | 'deep';
+  interface DeepOfflineStatus {
+    available: boolean;
+    runtime_installed: boolean;
+    model_dir: string;
+    resolved_model_path: string | null;
+    device: string;
+    compute_type: string;
+    vram_gb: number;
+    setup_hint: string;
+  }
+
   let sourceLang = $state<LangCode>('hil');
   let targetLang = $state<LangCode>('en');
+  let translateMode = $state<TranslateEngineMode>('matrix');
+  let deepStatus = $state<DeepOfflineStatus | null>(null);
+  let deepFallbackHint = $state('');
   let inputText = $state('Nagakaon ako sang kan-on');
   let result = $state<TranslationResult | null>(null);
   let elapsedMs = $state('0.0');
+  let deepDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Inline `+ Add word` 6-language lexicon editor state
   let addingWord = $state<string | null>(null);
@@ -134,19 +150,77 @@
     return grammarResult.findings.filter((f) => !set.has(`${f.rule_id}::${f.original.toLowerCase()}`));
   });
 
+  async function fetchDeepStatus() {
+    try {
+      const res = await fetch('/api/translate/deep-status');
+      if (res.ok) {
+        deepStatus = (await res.json()) as DeepOfflineStatus;
+      }
+    } catch {
+      // ignore transient status errors
+    }
+  }
+
   async function runTranslate() {
     const text = inputText.trim();
     if (!text) {
       result = null;
+      deepFallbackHint = '';
       return;
     }
     const t0 = performance.now();
     try {
-      result = await translateOffline(text, sourceLang, targetLang);
+      if (translateMode === 'matrix') {
+        deepFallbackHint = '';
+        result = await translateOffline(text, sourceLang, targetLang);
+      } else {
+        const res = await fetch('/api/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text,
+            source_lang: sourceLang,
+            target_lang: targetLang,
+            mode: 'deep'
+          })
+        });
+        if (!res.ok) {
+          throw new Error((await res.text().catch(() => res.statusText)) || `HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as TranslationResult;
+        result = data;
+        deepFallbackHint =
+          typeof data.stages?.['deep_fallback_hint'] === 'string'
+            ? String(data.stages['deep_fallback_hint'])
+            : '';
+      }
       elapsedMs = Math.max(0.1, performance.now() - t0).toFixed(1);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Translator request failed.');
     }
+  }
+
+  function handleTranslateInput() {
+    if (deepDebounceTimer) {
+      clearTimeout(deepDebounceTimer);
+      deepDebounceTimer = null;
+    }
+    if (translateMode === 'deep') {
+      deepDebounceTimer = setTimeout(() => {
+        void runTranslate();
+      }, 220);
+    } else {
+      void runTranslate();
+    }
+  }
+
+  function setTranslateMode(next: TranslateEngineMode) {
+    if (translateMode === next) return;
+    translateMode = next;
+    if (next === 'deep' && !deepStatus) {
+      void fetchDeepStatus();
+    }
+    void runTranslate();
   }
 
   function swapLangs() {
@@ -511,12 +585,14 @@
   onMount(() => {
     void runTranslate();
     void loadDictionary();
+    void fetchDeepStatus();
   });
 
   onDestroy(() => {
     clearGrammarHighlights();
     if (hoverOpenTimer) clearTimeout(hoverOpenTimer);
     if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
+    if (deepDebounceTimer) clearTimeout(deepDebounceTimer);
   });
 </script>
 
@@ -558,7 +634,11 @@
         {#if activeTab === 'translate'}
           <h2 class="tr-title font-juno-serif">Offline Translator</h2>
           <p class="tr-sub">
-            100% algorithmic · EN · HIL · TL · FR · ES · JA
+            {#if translateMode === 'deep'}
+              Deep Offline (CTranslate2 int8 CPU · 0 GB VRAM · MADLAD-400) · EN · HIL · TL · FR · ES · JA
+            {:else}
+              100% algorithmic · EN · HIL · TL · FR · ES · JA
+            {/if}
           </p>
         {:else if activeTab === 'grammar'}
           <h2 class="tr-title font-juno-serif">US / UK Proofread Lab</h2>
@@ -575,6 +655,28 @@
 
       {#if activeTab === 'translate'}
         <div class="lang-bar">
+          <div class="mode-toggle inner-fill" role="group" aria-label="Translator engine mode">
+            <button
+              type="button"
+              class="mode-btn"
+              class:active={translateMode === 'matrix'}
+              title="Instant 0-AI Matrix & RBMT engine (default)"
+              onclick={() => setTranslateMode('matrix')}
+            >
+              Matrix
+            </button>
+            <button
+              type="button"
+              class="mode-btn"
+              class:active={translateMode === 'deep'}
+              title={deepStatus?.available
+                ? 'Deep Offline MADLAD-400 (CTranslate2 int8 CPU · 0 GB VRAM)'
+                : 'Deep Offline (opt-in local MADLAD-400 in models/translator/ · falls back to Matrix)'}
+              onclick={() => setTranslateMode('deep')}
+            >
+              Deep
+            </button>
+          </div>
           <select bind:value={sourceLang} onchange={runTranslate} class="lang-sel inner-fill" aria-label="Source language">
             {#each LANG_ORDER as code}
               <option value={code}>{LANG_NAMES[code]}</option>
@@ -664,10 +766,16 @@
         {/each}
       </div>
 
+      {#if translateMode === 'deep' && deepFallbackHint}
+        <div class="deep-hint-bar inner-fill" role="status">
+          <span class="deep-hint-text">{deepFallbackHint}</span>
+        </div>
+      {/if}
+
       <div class="tr-grid">
         <textarea
           bind:value={inputText}
-          oninput={runTranslate}
+          oninput={handleTranslateInput}
           rows="4"
           placeholder="Type in English, Hiligaynon, Tagalog, French, Spanish, or Japanese..."
           class="tr-input inner-fill"
@@ -1132,8 +1240,39 @@
   }
   .lang-bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+  }
+  .mode-toggle {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 999px;
+    gap: 2px;
+  }
+  .mode-btn {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .mode-btn.active {
+    background: var(--brand);
+    color: var(--brand-ink);
+    font-weight: 600;
+  }
+  .deep-hint-bar {
+    padding: 8px 13px;
+    border-radius: 12px;
+    border: 1px dashed rgba(var(--accent-rgb), 0.34);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .deep-hint-text {
+    color: var(--ink);
   }
   .lang-sel {
     padding: 6px 12px;

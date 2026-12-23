@@ -14,7 +14,7 @@ import re
 from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Literal
 from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
@@ -85,6 +85,10 @@ class AppServices:
     dictionary: OfflineDictionary | None = None
     on_shutdown_request: Callable[[], None] | None = None
     shutdown_token: str = ""
+
+
+class TranslateModeRequest(TranslateRequest):
+    mode: Literal["matrix", "deep"] = "matrix"
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
@@ -620,14 +624,19 @@ def build_api_router(services: AppServices) -> APIRouter:
         }
 
     # ------------------------------------------------------------------
-    # Dedicated 6-Language Offline RBMT Translator (ZERO AI)
+    # Dedicated 6-Language Offline RBMT Translator (default 0-AI Matrix + opt-in Deep Offline)
     # ------------------------------------------------------------------
+    @router.get("/translate/deep-status")
+    def translate_deep_status() -> dict[str, Any]:
+        return services.translator.get_deep_status()
+
     @router.post("/translate")
-    def translate_offline(req: TranslateRequest) -> dict[str, Any]:
+    def translate_offline(req: TranslateModeRequest) -> dict[str, Any]:
         result = services.translator.translate(
             req.text,
             source_lang=req.source_lang,
             target_lang=req.target_lang,
+            mode=req.mode,
         )
         return result.to_dict()
 

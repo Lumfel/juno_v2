@@ -6,14 +6,39 @@
   import WordDictionarySidebar from './WordDictionarySidebar.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
+  import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
   import FontFamilyPicker from './shared/FontFamilyPicker.svelte';
   import type { SlidesGalleryTemplate } from './shared/TemplateGalleryStrip.svelte';
   import SlidesRibbon, {
+    LAYOUT_SWITCHER_OPTIONS,
     type ArrangeAction,
+    type ExtendedSlideTransition,
     type SlideLayoutPresetId,
-    type SlidesRibbonTab
+    type SlidesRibbonTab,
+    type TransitionEasing
   } from './slides/SlidesRibbon.svelte';
   import SpeakerNotesDrawer from './slides/SpeakerNotesDrawer.svelte';
+  import EquationInsertModal from './slides/EquationInsertModal.svelte';
+  import ImageCropModal from './slides/ImageCropModal.svelte';
+  import MediaEmbedModal from './slides/MediaEmbedModal.svelte';
+  import PresenterViewOverlay from './slides/PresenterViewOverlay.svelte';
+  import SlideRulers from './slides/SlideRulers.svelte';
+  import SlideStageEnhancer from './slides/SlideStageEnhancer.svelte';
+  import {
+    ANIM_PRESETS,
+    ANIM_PRESET_MAP,
+    deleteOfflineMediaBlob,
+    emptyDeckMeta,
+    hasNonEmptyCrop,
+    loadDeckMeta,
+    resolveElementAnim,
+    saveDeckMeta,
+    type DeckExtendedMeta,
+    type ElementAnimConfig,
+    type ExtendedAnimPreset,
+    type ImageCropRect,
+    type SlideMediaItem
+  } from './slides/slideMeta';
   import { computeCardAnchor } from '../lib/grammarHighlight';
   import { THEMES as JUNO_THEMES, type ThemeKey } from '../lib/themes';
   import {
@@ -33,7 +58,6 @@
     type DeckThemePreset,
     type DeckThemeSpec,
     type DialectCode,
-    type ElementAnim,
     type GalleryItem,
     type GrammarCheckResult,
     type GrammarFinding,
@@ -179,9 +203,82 @@
   let showAddSlideMenu = $state(false);
   let addSlideMenuPos = $state({ x: 260, y: 150 });
   let showGalleryModal = $state(false);
+  let showCropModal = $state(false);
+  let showEquationModal = $state(false);
+  let showMediaModal = $state(false);
+  let showWebEmbedModal = $state(false);
+  let webDraftUrl = $state('http://localhost:3000');
+  let webDraftTitle = $state('');
+  let webDraftZoom = $state(100);
+  let webDraftErr = $state('');
+  let webReloadNonce = $state<Record<string, number>>({});
+  let fullSizeWebElId = $state<string | null>(null);
+  let presentStageRect = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+  let webDrag: {
+    id: string;
+    mode: 'move' | 'se';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+  } | null = null;
+  let editorStageFrameEl = $state<HTMLDivElement | null>(null);
+
+  type ExtSlideElement = Omit<SlideElement, 'kind'> & {
+    kind: SlideElement['kind'] | 'web_embed';
+    morph_id?: string;
+    label?: string;
+    url?: string;
+    zoom?: number;
+    interactive?: boolean;
+  };
+  type ExtSlideData = Omit<SlideData, 'transition' | 'elements'> & {
+    transition?: ExtendedSlideTransition;
+    transition_easing?: TransitionEasing;
+    elements?: ExtSlideElement[];
+  };
+
+  interface MorphTrackItem {
+    key: string;
+    role: 'matched' | 'enter' | 'exit';
+    fromEl: ExtSlideElement | null;
+    toEl: ExtSlideElement | null;
+  }
+
+  let morphOverlay = $state<{
+    target: 'editor' | 'present';
+    durationMs: number;
+    easing: string;
+    bgStyle: string;
+    stageWidth: number;
+    items: MorphTrackItem[];
+  } | null>(null);
+  let morphClearTimer: ReturnType<typeof setTimeout> | null = null;
   let snapToGrid = $state(false);
   let showGuides = $state(false);
+  let showRulers = $state(false);
   let notesExpanded = $state(false);
+  let aspectRatio = $state<'16:9' | '4:3'>('16:9');
+  const hasEyeDropper = typeof window !== 'undefined' && 'EyeDropper' in window;
+  let highlighterMode = $state(false);
+  let highlighterColor = $state('#fde047');
+  let hlCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let hlDrawing = false;
+  let deckMeta = $state<DeckExtendedMeta>(emptyDeckMeta());
+  let selectedMediaId = $state<string | null>(null);
+  let elementGroups = $state<Record<string, string[]>>({});
+  let ctxMenu = $state<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
+    open: false,
+    x: 0,
+    y: 0,
+    items: []
+  });
+  let propTextAreaEl = $state<HTMLTextAreaElement | null>(null);
+  let previewRevealStep = $state<number | null>(null);
+  let animReplayNonce = $state(0);
+  let previewTimers: Array<ReturnType<typeof setTimeout>> = [];
 
   function toggleAddSlideMenu(e: MouseEvent) {
     if (showAddSlideMenu) {
@@ -211,17 +308,15 @@
   let trResult = $state<TranslationResult | null>(null);
   let trMs = $state('0.0');
 
-  // Pro Presenter Mode state (Click-to-Reveal, Jump Grid, Blackout/Whiteout)
+  // Pro Presenter Mode & Presenter View state
   let presenting = $state(false);
-  let showPresenterNotes = $state(true);
+  let presenterCockpit = $state(false);
   let showPresenterGrid = $state(false);
   let screenBlank = $state<'none' | 'black' | 'white'>('none');
   let revealStep = $state(0);
   let laserMode = $state(false);
   let inkMode = $state(false);
-  let laserPos = $state<{ x: number; y: number } | null>(null);
-  let inkCanvasEl = $state<HTMLCanvasElement | null>(null);
-  let inkDrawing = false;
+  let presenterOverlayRef = $state<{ clearInk: () => void } | null>(null);
   let presentSeconds = $state(0);
   let timerPaused = $state(false);
   let presentTimerHandle: ReturnType<typeof setInterval> | null = null;
@@ -251,8 +346,50 @@
   const selectedEl = $derived<SlideElement | null>(
     activeSlide?.elements?.find((e) => e.id === selectedElId) ?? null
   );
+  const selectedExtEl = $derived<ExtSlideElement | null>(
+    selectedEl ? (selectedEl as unknown as ExtSlideElement) : null
+  );
+  const activeWebEmbeds = $derived<ExtSlideElement[]>(
+    ((activeSlide?.elements ?? []) as unknown as ExtSlideElement[]).filter((e) => e.kind === 'web_embed')
+  );
+  const fullSizeWebEl = $derived<ExtSlideElement | null>(
+    fullSizeWebElId ? activeWebEmbeds.find((e) => e.id === fullSizeWebElId) ?? null : null
+  );
+  const morphMatchHint = $derived.by<string>(() => {
+    if (!selectedExtEl || !activeSlide) return '';
+    const myKey = getMorphMatchKey(selectedExtEl);
+    const prevS = slides[activeSlideIdx - 1];
+    const nextS = slides[activeSlideIdx + 1];
+    const inPrev = ((prevS?.elements ?? []) as unknown as ExtSlideElement[]).some((e) => getMorphMatchKey(e) === myKey);
+    const inNext = ((nextS?.elements ?? []) as unknown as ExtSlideElement[]).some((e) => getMorphMatchKey(e) === myKey);
+    if (inPrev && inNext) return `Morph-linked with Slide ${activeSlideIdx} & ${activeSlideIdx + 2}`;
+    if (inPrev) return `Morph-linked with Slide ${activeSlideIdx}`;
+    if (inNext) return `Morph-linked with Slide ${activeSlideIdx + 2}`;
+    return '';
+  });
+  const selectedAnim = $derived<ElementAnimConfig | null>(
+    selectedEl ? resolveElementAnim(selectedEl, deckMeta) : null
+  );
+  const selectedMedia = $derived<SlideMediaItem | null>(
+    activeSlide && selectedMediaId
+      ? (deckMeta.mediaBySlide[activeSlide.id] ?? []).find((m) => m.id === selectedMediaId) ?? null
+      : null
+  );
+  const selectedElBounds = $derived<{ x: number; y: number; w: number; h: number } | null>(
+    selectedEl
+      ? { x: selectedEl.x, y: selectedEl.y, w: selectedEl.w, h: selectedEl.h }
+      : selectedMedia
+        ? { x: selectedMedia.x, y: selectedMedia.y, w: selectedMedia.w, h: selectedMedia.h }
+        : null
+  );
   const maxBuildStepOnSlide = $derived.by(() =>
-    Math.max(0, ...(activeSlide?.elements ?? []).map((e) => e.anim_order ?? 0))
+    Math.max(
+      0,
+      ...(activeSlide?.elements ?? []).map((e) => {
+        const cfg = resolveElementAnim(e, deckMeta);
+        return cfg.preset !== 'none' ? cfg.order : 0;
+      })
+    )
   );
 
   const visibleFindings = $derived.by(() => {
@@ -265,11 +402,527 @@
     return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  function formatTimer(sec: number): string {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  function persistDeckMeta(next: DeckExtendedMeta) {
+    deckMeta = next;
+    saveDeckMeta(activeDeckId, next);
   }
+
+  function clearPreviewTimers() {
+    for (const t of previewTimers) clearTimeout(t);
+    previewTimers = [];
+  }
+
+  function updateElementAnim(elId: string, patch: Partial<ElementAnimConfig>) {
+    const target = activeSlide?.elements?.find((e) => e.id === elId);
+    if (!target) return;
+    const prev = resolveElementAnim(target, deckMeta);
+    const nextPreset: ExtendedAnimPreset = patch.preset ?? prev.preset;
+    let nextOrder = patch.order !== undefined ? patch.order : prev.order;
+    if (nextPreset === 'none') {
+      nextOrder = 0;
+    } else if (prev.preset === 'none' && nextOrder <= 0) {
+      nextOrder = Math.min(20, maxBuildStepOnSlide + 1);
+    }
+    const nextCfg: ElementAnimConfig = {
+      preset: nextPreset,
+      order: Math.max(0, Math.min(20, Math.round(nextOrder))),
+      delayMs: Math.max(0, Math.min(5000, Math.round(patch.delayMs ?? prev.delayMs))),
+      durationMs: Math.max(150, Math.min(2500, Math.round(patch.durationMs ?? prev.durationMs)))
+    };
+    const nextAnims = { ...deckMeta.anims };
+    if (nextCfg.preset === 'none') delete nextAnims[elId];
+    else nextAnims[elId] = nextCfg;
+    persistDeckMeta({ ...deckMeta, anims: nextAnims });
+    handleUpdateElement(
+      elId,
+      {
+        anim: ANIM_PRESET_MAP[nextCfg.preset].baseAnim,
+        anim_order: nextCfg.order
+      },
+      true
+    );
+  }
+
+  function previewSlideAnimations() {
+    if (!activeSlide) return;
+    clearPreviewTimers();
+    const orders = Array.from(
+      new Set(
+        (activeSlide.elements ?? [])
+          .map((e) => resolveElementAnim(e, deckMeta))
+          .filter((c) => c.preset !== 'none' && c.order > 0)
+          .map((c) => c.order)
+      )
+    ).sort((a, b) => a - b);
+
+    if (orders.length === 0) {
+      onNotify('Assign an animation preset to at least one element on this slide first.');
+      return;
+    }
+
+    previewRevealStep = 0;
+    animReplayNonce += 1;
+    let cursorMs = 160;
+    for (const step of orders) {
+      const maxDelay = Math.max(
+        0,
+        ...(activeSlide.elements ?? [])
+          .map((e) => resolveElementAnim(e, deckMeta))
+          .filter((c) => c.preset !== 'none' && c.order === step)
+          .map((c) => c.delayMs + c.durationMs)
+      );
+      const t = setTimeout(() => {
+        previewRevealStep = step;
+        animReplayNonce += 1;
+      }, cursorMs);
+      previewTimers.push(t);
+      cursorMs += Math.max(700, maxDelay + 280);
+    }
+    const endTimer = setTimeout(() => {
+      previewRevealStep = null;
+    }, cursorMs + 400);
+    previewTimers.push(endTimer);
+  }
+
+  function applyImageCrop(crop: ImageCropRect) {
+    if (!selectedEl || selectedEl.kind !== 'image') return;
+    const nextCrops = { ...deckMeta.crops };
+    if (hasNonEmptyCrop(crop)) nextCrops[selectedEl.id] = crop;
+    else delete nextCrops[selectedEl.id];
+    persistDeckMeta({ ...deckMeta, crops: nextCrops });
+    onNotify(hasNonEmptyCrop(crop) ? 'Applied non-destructive crop.' : 'Reset image crop.');
+  }
+
+  function insertEquationBlock(payload: { formula: string; fontSize: number; framed: boolean }) {
+    addElementToSlide({
+      kind: 'text',
+      role: 'equation',
+      x: 16,
+      y: 34,
+      w: 68,
+      h: 22,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      text: payload.formula,
+      font_family: 'Cambria Math, Georgia, serif',
+      font_size: payload.fontSize,
+      bold: false,
+      italic: false,
+      underline: false,
+      align: 'center',
+      bullets: false,
+      bg_color: payload.framed ? activeTheme.surface : ''
+    });
+    onNotify('Inserted equation block.');
+  }
+
+  function insertMediaItem(item: SlideMediaItem) {
+    if (!activeSlide) return;
+    const existing = deckMeta.mediaBySlide[activeSlide.id] ?? [];
+    persistDeckMeta({
+      ...deckMeta,
+      mediaBySlide: {
+        ...deckMeta.mediaBySlide,
+        [activeSlide.id]: [...existing, item]
+      }
+    });
+    selectedElId = null;
+    selectedElIds = [];
+    selectedMediaId = item.id;
+    sidebarTab = 'format';
+    onNotify(`Embedded ${item.kind}: "${item.title}".`);
+  }
+
+  function updateMediaItem(mediaId: string, patch: Partial<SlideMediaItem>) {
+    if (!activeSlide) return;
+    const existing = deckMeta.mediaBySlide[activeSlide.id] ?? [];
+    persistDeckMeta({
+      ...deckMeta,
+      mediaBySlide: {
+        ...deckMeta.mediaBySlide,
+        [activeSlide.id]: existing.map((m) => (m.id === mediaId ? { ...m, ...patch } : m))
+      }
+    });
+  }
+
+  function deleteMediaItem(mediaId: string) {
+    if (!activeSlide) return;
+    const existing = deckMeta.mediaBySlide[activeSlide.id] ?? [];
+    const target = existing.find((m) => m.id === mediaId);
+    if (target?.srcType === 'idb') {
+      void deleteOfflineMediaBlob(target.ref);
+    }
+    persistDeckMeta({
+      ...deckMeta,
+      mediaBySlide: {
+        ...deckMeta.mediaBySlide,
+        [activeSlide.id]: existing.filter((m) => m.id !== mediaId)
+      }
+    });
+    if (selectedMediaId === mediaId) selectedMediaId = null;
+    onNotify('Removed embedded media.');
+  }
+
+  function resolveImageAssetUrl(el: SlideElement): string {
+    if (!el.filename) return '';
+    return el.src_kind === 'media'
+      ? `/media/${encodeURIComponent(el.filename)}`
+      : `/gallery/${encodeURIComponent(el.filename)}`;
+  }
+
+  // ------------------------------------------------------------------
+  // PowerPoint-Style Morph Transition Engine (WAAPI GPU Interpolation)
+  // ------------------------------------------------------------------
+  function getMorphMatchKey(el: ExtSlideElement): string {
+    const lbl = (el.label || '').trim();
+    if (lbl.startsWith('!!') && lbl.length > 2) {
+      return `label:${lbl.toLowerCase()}`;
+    }
+    return `id:${(el.morph_id || el.id).trim()}`;
+  }
+
+  function resolveSlideBgCss(s: SlideData): string {
+    const bg = s.background;
+    if (bg?.gradient) return `background: ${bg.gradient};`;
+    if (bg?.color) return `background-color: ${bg.color};`;
+    return `background-color: ${activeTheme.bg};`;
+  }
+
+  function triggerMorphTransition(fromSlide: SlideData, toSlide: SlideData, target: 'editor' | 'present') {
+    if (morphClearTimer) {
+      clearTimeout(morphClearTimer);
+      morphClearTimer = null;
+    }
+    const toExt = toSlide as unknown as ExtSlideData;
+    const durationMs = Math.max(400, Math.min(2000, Number(toExt.transition_ms ?? 800)));
+    const easing = toExt.transition_easing || 'cubic-bezier(0.22, 1, 0.36, 1)';
+    const fromEls = [...((fromSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+    const toEls = [...((toSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+
+    const fromMap = new Map<string, ExtSlideElement>();
+    for (const fe of fromEls) {
+      const k = getMorphMatchKey(fe);
+      if (!fromMap.has(k)) fromMap.set(k, fe);
+    }
+    const matchedKeys = new Set<string>();
+    const items: MorphTrackItem[] = [];
+
+    for (const te of toEls) {
+      const k = getMorphMatchKey(te);
+      const fe = fromMap.get(k);
+      if (fe && !matchedKeys.has(k)) {
+        matchedKeys.add(k);
+        items.push({ key: `m_${k}_${te.id}`, role: 'matched', fromEl: fe, toEl: te });
+      } else {
+        items.push({ key: `in_${te.id}`, role: 'enter', fromEl: null, toEl: te });
+      }
+    }
+    for (const fe of fromEls) {
+      const k = getMorphMatchKey(fe);
+      if (!matchedKeys.has(k)) {
+        items.push({ key: `out_${fe.id}`, role: 'exit', fromEl: fe, toEl: null });
+      }
+    }
+
+    const stageW =
+      target === 'present'
+        ? (presentStageRect?.width || Math.min(window.innerWidth * 0.78, 1160))
+        : (editorStageFrameEl?.clientWidth || 920);
+
+    morphOverlay = {
+      target,
+      durationMs,
+      easing,
+      bgStyle: resolveSlideBgCss(toSlide),
+      stageWidth: stageW,
+      items
+    };
+    morphClearTimer = setTimeout(() => {
+      morphOverlay = null;
+      morphClearTimer = null;
+    }, durationMs + 50);
+  }
+
+  function animateMorphElement(
+    node: HTMLElement,
+    params: { item: MorphTrackItem; durationMs: number; easing: string; stageWidth: number }
+  ) {
+    const { item, durationMs, easing, stageWidth } = params;
+    const scale = Math.max(0.2, stageWidth / 960);
+
+    const resolveBg = (el: ExtSlideElement): string => {
+      if (el.kind === 'shape') return el.fill || activeTheme.surface;
+      if (el.kind === 'text') return el.bg_color || 'transparent';
+      if (el.kind === 'web_embed') return activeTheme.surface;
+      return 'transparent';
+    };
+    const resolveInk = (el: ExtSlideElement): string => {
+      if (el.kind === 'shape') return el.text_color || activeTheme.ink;
+      if (el.color && el.color.trim()) return el.color;
+      return activeTheme.ink;
+    };
+
+    let kf: Keyframe[] = [];
+    if (item.role === 'matched' && item.fromEl && item.toEl) {
+      const f = item.fromEl;
+      const t = item.toEl;
+      kf = [
+        {
+          left: `${f.x}%`,
+          top: `${f.y}%`,
+          width: `${f.w}%`,
+          height: `${f.h}%`,
+          transform: `rotate(${f.rotation ?? 0}deg)`,
+          opacity: String(f.opacity ?? 1),
+          fontSize: `${Math.max(8, Math.round((f.font_size || 20) * scale))}px`,
+          color: resolveInk(f),
+          backgroundColor: resolveBg(f)
+        },
+        {
+          left: `${t.x}%`,
+          top: `${t.y}%`,
+          width: `${t.w}%`,
+          height: `${t.h}%`,
+          transform: `rotate(${t.rotation ?? 0}deg)`,
+          opacity: String(t.opacity ?? 1),
+          fontSize: `${Math.max(8, Math.round((t.font_size || 20) * scale))}px`,
+          color: resolveInk(t),
+          backgroundColor: resolveBg(t)
+        }
+      ];
+    } else if (item.role === 'enter' && item.toEl) {
+      const t = item.toEl;
+      kf = [
+        { opacity: '0', transform: `rotate(${t.rotation ?? 0}deg) scale(0.98)` },
+        { opacity: String(t.opacity ?? 1), transform: `rotate(${t.rotation ?? 0}deg) scale(1)` }
+      ];
+    } else if (item.role === 'exit' && item.fromEl) {
+      const f = item.fromEl;
+      kf = [
+        { opacity: String(f.opacity ?? 1), transform: `rotate(${f.rotation ?? 0}deg) scale(1)` },
+        { opacity: '0', transform: `rotate(${f.rotation ?? 0}deg) scale(0.98)` }
+      ];
+    }
+
+    const anim = kf.length >= 2 && typeof node.animate === 'function'
+      ? node.animate(kf, { duration: durationMs, easing, fill: 'forwards' })
+      : null;
+
+    return {
+      destroy() {
+        try {
+          anim?.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }
+
+  function previewActiveTransition() {
+    if (!activeSlide) return;
+    const ext = activeSlide as unknown as ExtSlideData;
+    if (ext.transition === 'morph') {
+      if (activeSlideIdx <= 0) {
+        onNotify('Morph interpolates from the previous slide — duplicate Slide 1, move elements on Slide 2, then click Preview.');
+        return;
+      }
+      triggerMorphTransition(slides[activeSlideIdx - 1], activeSlide, 'editor');
+    } else {
+      onNotify(`Transition "${(ext.transition || 'fade').toUpperCase()}" (${((ext.transition_ms ?? 420) / 1000).toFixed(2)}s) will play in Present Mode.`);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Live Website Embed (`web_embed`) & Native Overlay Fallback
+  // ------------------------------------------------------------------
+  function sanitizeSlideFontFamily(raw: string | undefined): string {
+    const str = String(raw || '').trim();
+    if (!str) return 'Segoe UI, sans-serif';
+    const cut = str.search(/[;{}<>\\]|url\s*\(|expression\s*\(|javascript:/i);
+    const base = cut >= 0 ? str.slice(0, cut) : str;
+    const cleaned = base.replace(/[^A-Za-z0-9 _,-]+/g, '');
+    const parts = cleaned
+      .split(',')
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join(', ').slice(0, 100) : 'Segoe UI, sans-serif';
+  }
+
+  function sanitizeWebUrl(raw: string): string {
+    const trimmed = (raw || '').trim();
+    if (!trimmed || trimmed.length > 2048) return '';
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      if (!u.hostname) return '';
+      return u.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  function insertWebEmbedFromModal() {
+    webDraftErr = '';
+    const clean = sanitizeWebUrl(webDraftUrl);
+    if (!clean) {
+      webDraftErr = 'Enter a valid http:// or https:// URL (javascript:, file:, and data: URLs are blocked).';
+      return;
+    }
+    let hostLabel = 'Live Web';
+    try {
+      hostLabel = new URL(clean).host;
+    } catch {
+      // ignore
+    }
+    const extEl: ExtSlideElement = {
+      id: uid('el'),
+      kind: 'web_embed',
+      x: 10,
+      y: 16,
+      w: 80,
+      h: 72,
+      z: Math.max(0, ...(activeSlide?.elements ?? []).map((e) => e.z ?? 0)) + 1,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      url: clean,
+      title: webDraftTitle.trim() || hostLabel,
+      zoom: Number((Math.max(50, Math.min(125, webDraftZoom)) / 100).toFixed(2)),
+      interactive: false
+    };
+    extEl.morph_id = extEl.id;
+    pushUndoSnapshot();
+    slides = slides.map((s, i) =>
+      i === activeSlideIdx ? { ...s, elements: [...(s.elements ?? []), extEl as unknown as SlideElement] } : s
+    );
+    selectedElId = extEl.id;
+    selectedElIds = [extEl.id];
+    sidebarTab = 'format';
+    showWebEmbedModal = false;
+    webDraftTitle = '';
+    scheduleSave();
+    onNotify(`Embedded live website: ${hostLabel}`);
+  }
+
+  function reloadWebEmbed(elId: string) {
+    webReloadNonce = { ...webReloadNonce, [elId]: (webReloadNonce[elId] ?? 0) + 1 };
+  }
+
+  async function openNativeWebOverlay(url: string, title = 'Live Web Demo') {
+    const clean = sanitizeWebUrl(url);
+    if (!clean) {
+      onNotify('Invalid URL — only http:// and https:// URLs are allowed.');
+      return;
+    }
+    const api = (
+      window as unknown as {
+        pywebview?: {
+          api?: {
+            open_web_overlay?: (u: string, t: string) => Promise<{ ok: boolean; error?: string }>;
+          };
+        };
+      }
+    ).pywebview?.api;
+
+    if (api?.open_web_overlay) {
+      try {
+        const res = await api.open_web_overlay(clean, title);
+        if (res?.ok) {
+          onNotify(`Opened native overlay window for ${title}.`);
+          return;
+        }
+        onNotify(res?.error || 'Could not open native overlay window.');
+        return;
+      } catch {
+        // Fall through to clean browser tab
+      }
+    }
+    window.open(clean, '_blank', 'noopener,noreferrer');
+  }
+
+  function startWebEmbedDrag(e: PointerEvent, el: ExtSlideElement, mode: 'move' | 'se') {
+    if (el.locked) return;
+    e.stopPropagation();
+    handleSelectElement(el.id, false);
+    webDrag = {
+      id: el.id,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: el.x,
+      origY: el.y,
+      origW: el.w,
+      origH: el.h
+    };
+    window.addEventListener('pointermove', onWebDragMove);
+    window.addEventListener('pointerup', onWebDragUp);
+  }
+
+  function onWebDragMove(e: PointerEvent) {
+    if (!webDrag || !editorStageFrameEl) return;
+    const r = editorStageFrameEl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    const dx = ((e.clientX - webDrag.startX) / r.width) * 100;
+    const dy = ((e.clientY - webDrag.startY) / r.height) * 100;
+    if (webDrag.mode === 'move') {
+      const nx = Number(Math.max(-5, Math.min(92, webDrag.origX + dx)).toFixed(2));
+      const ny = Number(Math.max(-5, Math.min(92, webDrag.origY + dy)).toFixed(2));
+      handleUpdateElement(webDrag.id, { x: nx, y: ny }, false);
+    } else {
+      const nw = Number(Math.max(20, Math.min(100 - webDrag.origX, webDrag.origW + dx)).toFixed(2));
+      const nh = Number(Math.max(16, Math.min(100 - webDrag.origY, webDrag.origH + dy)).toFixed(2));
+      handleUpdateElement(webDrag.id, { w: nw, h: nh }, false);
+    }
+  }
+
+  function onWebDragUp() {
+    if (webDrag) {
+      handleUpdateElement(webDrag.id, {}, true);
+      webDrag = null;
+    }
+    window.removeEventListener('pointermove', onWebDragMove);
+    window.removeEventListener('pointerup', onWebDragUp);
+  }
+
+  function syncPresentStageRect() {
+    if (!presenting) {
+      presentStageRect = null;
+      return;
+    }
+    const node = document.querySelector<HTMLElement>('.presenter-overlay .pres-stage-wrap');
+    if (!node) {
+      presentStageRect = null;
+      return;
+    }
+    const r = node.getBoundingClientRect();
+    if (r.width > 10 && r.height > 10) {
+      presentStageRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+  }
+
+  $effect(() => {
+    const _p = presenting;
+    const _c = presenterCockpit;
+    const _g = showPresenterGrid;
+    const _idx = activeSlideIdx;
+    void _c;
+    void _g;
+    void _idx;
+    if (!_p) {
+      presentStageRect = null;
+      return;
+    }
+    const rafId = requestAnimationFrame(syncPresentStageRect);
+    const tId = setTimeout(syncPresentStageRect, 120);
+    window.addEventListener('resize', syncPresentStageRect);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(tId);
+      window.removeEventListener('resize', syncPresentStageRect);
+    };
+  });
 
   // ------------------------------------------------------------------
   // Undo / Redo & Persistence
@@ -344,6 +997,18 @@
     }));
     activeSlideIdx = 0;
     selectedElId = null;
+    selectedElIds = [];
+    selectedMediaId = null;
+    elementGroups = {};
+    previewRevealStep = null;
+    clearPreviewTimers();
+    deckMeta = loadDeckMeta(deck.id);
+    try {
+      const savedAr = localStorage.getItem(`juno_slides_aspect_v1_${deck.id}`);
+      aspectRatio = savedAr === '4:3' ? '4:3' : '16:9';
+    } catch {
+      aspectRatio = '16:9';
+    }
     undoStack = [];
     redoStack = [];
     saveState = 'saved';
@@ -410,6 +1075,87 @@
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to import .pptx file.');
     }
+  }
+
+  function handleSetAspectRatio(next: '16:9' | '4:3') {
+    aspectRatio = next;
+    if (activeDeckId !== null) {
+      try {
+        localStorage.setItem(`juno_slides_aspect_v1_${activeDeckId}`, next);
+      } catch {
+        // ignore
+      }
+    }
+    onNotify(`Slide aspect ratio set to ${next === '4:3' ? '4:3 Standard' : '16:9 Widescreen'}.`);
+  }
+
+  function handleExportPdf() {
+    onNotify('Opening landscape 1-slide-per-page PDF export…');
+    window.print();
+  }
+
+  async function sampleEyedropper(target: 'text' | 'fill' | 'accent' | 'slide_bg') {
+    if (!hasEyeDropper) return;
+    type EyeDropperCtor = new () => { open: () => Promise<{ sRGBHex: string }> };
+    const Ctor = (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper;
+    if (!Ctor) return;
+    try {
+      const result = await new Ctor().open();
+      const hex = result?.sRGBHex;
+      if (!hex) return;
+      if (target === 'slide_bg') {
+        updateActiveSlide({ background: { color: hex, gradient: '', image_filename: '' } });
+      } else if (selectedEl) {
+        if (target === 'text') handleUpdateElement(selectedEl.id, { color: hex }, true);
+        else if (target === 'fill') handleUpdateElement(selectedEl.id, { fill: hex }, true);
+        else if (target === 'accent') handleUpdateElement(selectedEl.id, { accent_color: hex }, true);
+      }
+      onNotify(`Sampled ${hex.toUpperCase()} with Eyedropper.`);
+    } catch {
+      // User cancelled eyedropper
+    }
+  }
+
+  function clearHighlighterCanvas() {
+    if (!hlCanvasEl) return;
+    const ctx = hlCanvasEl.getContext('2d');
+    ctx?.clearRect(0, 0, hlCanvasEl.width, hlCanvasEl.height);
+  }
+
+  function handleHlPointerDown(e: PointerEvent) {
+    if (!highlighterMode || !hlCanvasEl) return;
+    const box = hlCanvasEl.getBoundingClientRect();
+    const x = ((e.clientX - box.left) / box.width) * hlCanvasEl.width;
+    const y = ((e.clientY - box.top) / box.height) * hlCanvasEl.height;
+    const ctx = hlCanvasEl.getContext('2d');
+    if (!ctx) return;
+    hlDrawing = true;
+    ctx.save();
+    ctx.strokeStyle = highlighterColor;
+    ctx.globalAlpha = 0.34;
+    ctx.lineWidth = 26;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+  }
+
+  function handleHlPointerMove(e: PointerEvent) {
+    if (!highlighterMode || !hlDrawing || !hlCanvasEl) return;
+    const box = hlCanvasEl.getBoundingClientRect();
+    const x = ((e.clientX - box.left) / box.width) * hlCanvasEl.width;
+    const y = ((e.clientY - box.top) / box.height) * hlCanvasEl.height;
+    const ctx = hlCanvasEl.getContext('2d');
+    if (!ctx) return;
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  }
+
+  function handleHlPointerUp() {
+    if (!hlDrawing || !hlCanvasEl) return;
+    hlDrawing = false;
+    const ctx = hlCanvasEl.getContext('2d');
+    ctx?.restore();
   }
 
   async function handleExportPptx() {
@@ -787,7 +1533,14 @@
     pushUndoSnapshot();
     const clone: SlideData = JSON.parse(JSON.stringify(activeSlide));
     clone.id = uid('s');
-    clone.elements = (clone.elements ?? []).map((e) => ({ ...e, id: uid('el') }));
+    clone.elements = (clone.elements ?? []).map((e) => {
+      const ext = e as unknown as ExtSlideElement;
+      return {
+        ...ext,
+        id: uid('el'),
+        morph_id: ext.morph_id || ext.id
+      } as unknown as SlideElement;
+    });
     const next = [...slides];
     next.splice(activeSlideIdx + 1, 0, clone);
     slides = next;
@@ -824,10 +1577,13 @@
   // ------------------------------------------------------------------
   // Freeform Object Insertion, Editing & Arrangement
   // ------------------------------------------------------------------
-  function updateActiveSlide(patch: Partial<SlideData>, commit = true) {
+  function updateActiveSlide(
+    patch: Omit<Partial<SlideData>, 'transition'> & { transition?: ExtendedSlideTransition; transition_easing?: TransitionEasing },
+    commit = true
+  ) {
     if (!activeSlide) return;
     if (commit) pushUndoSnapshot();
-    slides = slides.map((s, i) => (i === activeSlideIdx ? { ...s, ...patch } : s));
+    slides = slides.map((s, i) => (i === activeSlideIdx ? ({ ...s, ...patch } as SlideData) : s));
     scheduleSave();
   }
 
@@ -1137,21 +1893,21 @@
     onNotify(`Applied ${preset.replace('_', ' ')} layout.`);
   }
 
-  function handleUpdateElement(elId: string, patch: Partial<SlideElement>, commit = false) {
+  function handleUpdateElement(elId: string, patch: Partial<ExtSlideElement>, commit = false) {
     if (!activeSlide) return;
     if (commit) pushUndoSnapshot();
     slides = slides.map((s, i) => {
       if (i !== activeSlideIdx) return s;
       const nextEls = (s.elements ?? []).map((el) => {
         if (el.id !== elId) return el;
-        const resolved: Partial<SlideElement> = { ...patch };
+        const resolved: Partial<ExtSlideElement> = { ...patch };
         if (snapToGrid && resolved.x !== undefined) {
           resolved.x = snapCoord(resolved.x, resolved.w ?? el.w);
         }
         if (snapToGrid && resolved.y !== undefined) {
           resolved.y = snapCoord(resolved.y, resolved.h ?? el.h);
         }
-        return { ...el, ...resolved };
+        return { ...el, ...resolved } as SlideElement;
       });
       const firstTxt = nextEls.find((e) => e.kind === 'text' && e.text?.trim())?.text?.split('\n')[0];
       return { ...s, heading: firstTxt || s.heading, elements: nextEls };
@@ -1166,11 +1922,13 @@
     if (!activeSlide) return;
     pushUndoSnapshot();
     const maxZ = Math.max(0, ...(activeSlide.elements ?? []).map((e) => e.z ?? 0));
-    const created: SlideElement = {
+    const newId = uid('el');
+    const created = {
       ...el,
-      id: uid('el'),
+      id: newId,
+      morph_id: newId,
       z: maxZ + 1
-    };
+    } as SlideElement;
     slides = slides.map((s, i) =>
       i === activeSlideIdx ? { ...s, elements: [...(s.elements ?? []), created] } : s
     );
@@ -1333,6 +2091,49 @@
     scheduleGrammarCheck();
   }
 
+  function findGroupKeyForElement(elId: string): string | null {
+    for (const [gk, members] of Object.entries(elementGroups)) {
+      if (members.includes(elId)) return gk;
+    }
+    return null;
+  }
+
+  function groupSelectedElements() {
+    const ids = Array.from(new Set(selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : []));
+    if (ids.length < 2) {
+      onNotify('Shift-click at least 2 objects to group them.');
+      return;
+    }
+    const cleaned: Record<string, string[]> = {};
+    for (const [gk, members] of Object.entries(elementGroups)) {
+      const rem = members.filter((m) => !ids.includes(m));
+      if (rem.length >= 2) cleaned[gk] = rem;
+    }
+    cleaned[uid('grp')] = ids;
+    elementGroups = cleaned;
+    onNotify(`Grouped ${ids.length} objects.`);
+  }
+
+  function ungroupSelectedElements() {
+    const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
+    const next: Record<string, string[]> = {};
+    let removed = false;
+    for (const [gk, members] of Object.entries(elementGroups)) {
+      if (members.some((m) => ids.includes(m))) {
+        removed = true;
+      } else {
+        next[gk] = members;
+      }
+    }
+    elementGroups = next;
+    if (removed) onNotify('Ungrouped objects.');
+  }
+
+  function cutSelectedElements() {
+    copySelectedElements();
+    deleteSelectedElement();
+  }
+
   function handleSelectElement(id: string | null, additive = false) {
     if (!id) {
       selectedElId = null;
@@ -1346,10 +2147,221 @@
       selectedElIds = next;
       selectedElId = next[next.length - 1] ?? null;
     } else {
-      selectedElId = id;
-      selectedElIds = [id];
+      const gk = findGroupKeyForElement(id);
+      if (gk && elementGroups[gk]?.length >= 2) {
+        selectedElIds = [...elementGroups[gk]];
+        selectedElId = id;
+      } else {
+        selectedElId = id;
+        selectedElIds = [id];
+      }
     }
     if (selectedElId && sidebarTab !== 'format') sidebarTab = 'format';
+  }
+
+  function handleSlideStageContextMenu(e: MouseEvent) {
+    if (!activeSlide || sorterMode) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const target = e.target as HTMLElement | null;
+    const elNode = target?.closest('.slide-el') as HTMLElement | null;
+    const stageNode = elNode?.closest('.slide-stage') as HTMLElement | null;
+
+    // 1. Right-click on a Slide Element
+    if (elNode && stageNode) {
+      const domNodes = Array.from(stageNode.querySelectorAll<HTMLElement>(':scope > .slide-el'));
+      const domIdx = domNodes.indexOf(elNode);
+      const ordered = [...(activeSlide.elements ?? [])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+      const hitEl = domIdx >= 0 ? ordered[domIdx] : null;
+
+      if (hitEl) {
+        if (!selectedElIds.includes(hitEl.id) && selectedElId !== hitEl.id) {
+          handleSelectElement(hitEl.id, false);
+        }
+        const selCount = selectedElIds.length > 0 ? selectedElIds.length : 1;
+        const inGroup = Boolean(findGroupKeyForElement(hitEl.id));
+        const activeAnim = resolveElementAnim(hitEl, deckMeta);
+
+        const items: ContextMenuItem[] = [
+          { icon: '✂', label: 'Cut', shortcut: 'Ctrl+X', action: cutSelectedElements },
+          { icon: '⧉', label: 'Copy', shortcut: 'Ctrl+C', action: copySelectedElements },
+          { icon: '📋', label: 'Paste', shortcut: 'Ctrl+V', disabled: clipboardEls.length === 0, action: pasteClipboardElements },
+          {
+            icon: '⊕',
+            label: 'Duplicate',
+            shortcut: 'Ctrl+D',
+            action: () => duplicateElementIds(selectedElIds.length > 0 ? selectedElIds : [hitEl.id])
+          },
+          { type: 'divider' },
+          {
+            icon: '◰',
+            label: 'Order',
+            children: [
+              { icon: '⇈', label: 'Bring to Front', action: () => arrangeSelected('front') },
+              { icon: '↑', label: 'Bring Forward', action: () => arrangeSelected('forward') },
+              { icon: '↓', label: 'Send Backward', action: () => arrangeSelected('backward') },
+              { icon: '⇊', label: 'Send to Back', action: () => arrangeSelected('back') }
+            ]
+          },
+          {
+            icon: '⊞',
+            label: 'Align',
+            children: [
+              { icon: '⇤', label: 'Align Left', action: () => arrangeSelected('left') },
+              { icon: '↔', label: 'Align Center', action: () => arrangeSelected('center') },
+              { icon: '⇥', label: 'Align Right', action: () => arrangeSelected('right') },
+              { type: 'divider' },
+              { icon: '⇡', label: 'Align Top', action: () => arrangeSelected('top') },
+              { icon: '↕', label: 'Align Middle', action: () => arrangeSelected('middle') },
+              { icon: '⇣', label: 'Align Bottom', action: () => arrangeSelected('bottom') },
+              { type: 'divider' },
+              { icon: '⇿', label: 'Distribute Horizontally', disabled: selCount < 3, action: () => arrangeSelected('dist_h') },
+              { icon: '⇳', label: 'Distribute Vertically', disabled: selCount < 3, action: () => arrangeSelected('dist_v') }
+            ]
+          },
+          {
+            icon: '⬚',
+            label: inGroup ? 'Ungroup' : 'Group',
+            disabled: !inGroup && selCount < 2,
+            action: () => (inGroup ? ungroupSelectedElements() : groupSelectedElements())
+          },
+          {
+            icon: hitEl.locked ? '🔓' : '🔒',
+            label: hitEl.locked ? 'Unlock' : 'Lock',
+            action: () => handleUpdateElement(hitEl.id, { locked: !hitEl.locked }, true)
+          }
+        ];
+
+        if (hitEl.kind === 'image') {
+          items.push({
+            icon: '✂',
+            label: 'Crop Image…',
+            disabled: !hitEl.filename,
+            action: () => (showCropModal = true)
+          });
+        }
+        if (hitEl.kind === 'text' || hitEl.kind === 'shape') {
+          items.push({
+            icon: '✎',
+            label: 'Edit Text',
+            action: () => {
+              sidebarTab = 'format';
+              setTimeout(() => propTextAreaEl?.focus(), 30);
+            }
+          });
+        }
+
+        items.push(
+          {
+            icon: '✦',
+            label: 'Add Animation',
+            children: [
+              ...ANIM_PRESETS.map((p) => ({
+                icon: p.icon,
+                label: p.label,
+                checked: activeAnim.preset === p.id,
+                action: () => updateElementAnim(hitEl.id, { preset: p.id as ExtendedAnimPreset })
+              })),
+              { type: 'divider' as const },
+              {
+                icon: '▶',
+                label: 'Open Animations Ribbon…',
+                action: () => (ribbonTab = 'animations')
+              }
+            ]
+          },
+          { type: 'divider' },
+          { icon: '🗑', label: 'Delete', shortcut: 'Del', danger: true, action: deleteSelectedElement }
+        );
+
+        ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
+        return;
+      }
+    }
+
+    // 2. Right-click on Blank Slide Canvas
+    const blankItems: ContextMenuItem[] = [
+      { icon: '📋', label: 'Paste', shortcut: 'Ctrl+V', disabled: clipboardEls.length === 0, action: pasteClipboardElements },
+      { type: 'divider' },
+      { icon: '＋', label: 'New Slide', action: () => addSlide('title_body') },
+      { icon: '❐', label: 'Duplicate Slide', action: duplicateActiveSlide },
+      {
+        icon: '▤',
+        label: 'Change Layout',
+        children: LAYOUT_SWITCHER_OPTIONS.map((opt) => ({
+          icon: opt.icon,
+          label: opt.label,
+          action: () => applyLayoutToActiveSlide(opt.id)
+        }))
+      },
+      { type: 'divider' },
+      { icon: '🎨', label: 'Background / Palette', action: () => (ribbonTab = 'design') },
+      {
+        icon: '⌖',
+        label: 'Reset Guides',
+        action: () => {
+          snapToGrid = false;
+          showGuides = false;
+          showRulers = false;
+          onNotify('Reset grid, guides & rulers.');
+        }
+      },
+      {
+        icon: '📝',
+        label: 'Speaker Notes',
+        checked: notesExpanded,
+        action: () => (notesExpanded = !notesExpanded)
+      }
+    ];
+    ctxMenu = { open: true, x: e.clientX, y: e.clientY, items: blankItems };
+  }
+
+  function handleSlideThumbContextMenu(e: MouseEvent, idx: number) {
+    const slideItem = slides[idx];
+    if (!slideItem) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const items: ContextMenuItem[] = [
+      {
+        icon: '＋',
+        label: 'New Slide After',
+        action: () => {
+          activeSlideIdx = idx;
+          addSlide('title_body');
+        }
+      },
+      {
+        icon: '❐',
+        label: 'Duplicate Slide',
+        action: () => {
+          activeSlideIdx = idx;
+          duplicateActiveSlide();
+        }
+      },
+      { type: 'divider' },
+      { icon: '↑', label: 'Move Up', disabled: idx === 0, action: () => moveSlide(idx, -1) },
+      { icon: '↓', label: 'Move Down', disabled: idx >= slides.length - 1, action: () => moveSlide(idx, 1) },
+      {
+        icon: slideItem.hidden ? '👁' : '⊘',
+        label: slideItem.hidden ? 'Show Slide' : 'Hide Slide',
+        action: () => {
+          pushUndoSnapshot();
+          slides = slides.map((sl, i) => (i === idx ? { ...sl, hidden: !sl.hidden } : sl));
+          scheduleSave();
+        }
+      },
+      { type: 'divider' },
+      {
+        icon: '🗑',
+        label: 'Delete Slide',
+        disabled: slides.length <= 1,
+        danger: true,
+        action: () => deleteSlideAt(idx)
+      }
+    ];
+    ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
   }
 
   function handleMoveGroup(deltas: Record<string, { x: number; y: number }>, commit = false) {
@@ -2003,12 +3015,15 @@
     return null;
   }
 
-  function startPresenter(fromStart: boolean) {
+  function startPresenter(fromStart: boolean, cockpit = false) {
+    clearPreviewTimers();
+    previewRevealStep = null;
     if (fromStart) {
       const firstVis = slides.findIndex((s) => !s.hidden);
       activeSlideIdx = firstVis >= 0 ? firstVis : 0;
     }
     presenting = true;
+    presenterCockpit = cockpit;
     showPresenterGrid = false;
     screenBlank = 'none';
     revealStep = 0;
@@ -2023,6 +3038,7 @@
   }
 
   function presenterAdvance() {
+    if (fullSizeWebElId) return;
     if (screenBlank !== 'none') {
       screenBlank = 'none';
       return;
@@ -2033,82 +3049,71 @@
     }
     const nxt = findNextVisibleSlideIdx(activeSlideIdx, 1);
     if (nxt !== null) {
+      const fromSlide = slides[activeSlideIdx];
+      const toSlide = slides[nxt];
+      syncPresentStageRect();
       activeSlideIdx = nxt;
       revealStep = 0;
-      clearInkCanvas();
+      presenterOverlayRef?.clearInk();
+      clearHighlighterCanvas();
+      if (fromSlide && toSlide && (toSlide as unknown as ExtSlideData).transition === 'morph') {
+        triggerMorphTransition(fromSlide, toSlide, 'present');
+      }
     }
   }
 
   function presenterRetreat() {
+    if (fullSizeWebElId) return;
     if (revealStep > 0) {
       revealStep -= 1;
       return;
     }
     const prev = findNextVisibleSlideIdx(activeSlideIdx, -1);
     if (prev !== null) {
+      const fromSlide = slides[activeSlideIdx];
+      const toSlide = slides[prev];
+      syncPresentStageRect();
       activeSlideIdx = prev;
       revealStep = 99;
-      clearInkCanvas();
+      presenterOverlayRef?.clearInk();
+      clearHighlighterCanvas();
+      if (fromSlide && toSlide && (fromSlide as unknown as ExtSlideData).transition === 'morph') {
+        triggerMorphTransition(fromSlide, toSlide, 'present');
+      }
     }
   }
 
   function stopPresenter() {
     presenting = false;
+    presenterCockpit = false;
     showPresenterGrid = false;
     screenBlank = 'none';
     laserMode = false;
     inkMode = false;
-    laserPos = null;
+    highlighterMode = false;
+    clearHighlighterCanvas();
+    fullSizeWebElId = null;
+    morphOverlay = null;
+    if (morphClearTimer) {
+      clearTimeout(morphClearTimer);
+      morphClearTimer = null;
+    }
     if (presentTimerHandle) {
       clearInterval(presentTimerHandle);
       presentTimerHandle = null;
     }
   }
 
-  function clearInkCanvas() {
-    if (!inkCanvasEl) return;
-    const ctx = inkCanvasEl.getContext('2d');
-    ctx?.clearRect(0, 0, inkCanvasEl.width, inkCanvasEl.height);
-  }
-
-  function handlePresenterPointerMove(e: PointerEvent) {
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const x = e.clientX - box.left;
-    const y = e.clientY - box.top;
-    if (laserMode) {
-      laserPos = { x, y };
-    }
-    if (inkMode && inkDrawing && inkCanvasEl) {
-      const ctx = inkCanvasEl.getContext('2d');
-      if (ctx) {
-        ctx.strokeStyle = '#ff4d4d';
-        ctx.lineWidth = 3.5;
-        ctx.lineCap = 'round';
-        ctx.lineTo((x / box.width) * inkCanvasEl.width, (y / box.height) * inkCanvasEl.height);
-        ctx.stroke();
-      }
-    }
-  }
-
-  function handlePresenterPointerDown(e: PointerEvent) {
-    if (!inkMode || !inkCanvasEl) return;
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const x = ((e.clientX - box.left) / box.width) * inkCanvasEl.width;
-    const y = ((e.clientY - box.top) / box.height) * inkCanvasEl.height;
-    const ctx = inkCanvasEl.getContext('2d');
-    if (ctx) {
-      inkDrawing = true;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-    }
-  }
-
   function handleKeydown(e: KeyboardEvent) {
     if (presenting) {
       if (e.key === 'Escape') {
-        if (showPresenterGrid) showPresenterGrid = false;
+        if (fullSizeWebElId) {
+          fullSizeWebElId = null;
+        } else if (showPresenterGrid) showPresenterGrid = false;
         else if (screenBlank !== 'none') screenBlank = 'none';
         else stopPresenter();
+      } else if (fullSizeWebElId) {
+        return;
       } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
         e.preventDefault();
         presenterAdvance();
@@ -2117,14 +3122,27 @@
         presenterRetreat();
       } else if (e.key.toLowerCase() === 'l') {
         laserMode = !laserMode;
-        if (laserMode) inkMode = false;
+        if (laserMode) {
+          inkMode = false;
+          highlighterMode = false;
+        }
       } else if (e.key.toLowerCase() === 'p') {
         inkMode = !inkMode;
-        if (inkMode) laserMode = false;
+        if (inkMode) {
+          laserMode = false;
+          highlighterMode = false;
+        }
+      } else if (e.key.toLowerCase() === 'h') {
+        highlighterMode = !highlighterMode;
+        if (highlighterMode) {
+          laserMode = false;
+          inkMode = false;
+        }
       } else if (e.key.toLowerCase() === 'c') {
-        clearInkCanvas();
+        presenterOverlayRef?.clearInk();
+        clearHighlighterCanvas();
       } else if (e.key.toLowerCase() === 'n') {
-        showPresenterNotes = !showPresenterNotes;
+        presenterCockpit = !presenterCockpit;
       } else if (e.key.toLowerCase() === 'g') {
         showPresenterGrid = !showPresenterGrid;
       } else if (e.key.toLowerCase() === 'b') {
@@ -2147,6 +3165,9 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
       e.preventDefault();
       handleRedo();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+      e.preventDefault();
+      cutSelectedElements();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       copySelectedElements();
@@ -2196,6 +3217,10 @@
   });
 
   onDestroy(() => {
+    clearPreviewTimers();
+    window.removeEventListener('pointermove', onWebDragMove);
+    window.removeEventListener('pointerup', onWebDragUp);
+    if (morphClearTimer) clearTimeout(morphClearTimer);
     if (saveTimer) clearTimeout(saveTimer);
     if (grammarTimer) clearTimeout(grammarTimer);
     if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
@@ -2205,7 +3230,7 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<section class="slides-studio">
+<section class="slides-studio" class:aspect-4-3={aspectRatio === '4:3'}>
   <!-- 1. Left Rail: Deck Selector + Visual 16:9 Slide Thumbnails -->
   <aside class="aerogel-rain deck-rail">
     <div class="rail-head hairline-b">
@@ -2279,6 +3304,7 @@
             if (dragSlideIdx !== null) reorderSlideDrag(dragSlideIdx, idx);
             dragSlideIdx = null;
           }}
+          oncontextmenu={(e) => handleSlideThumbContextMenu(e, idx)}
         >
           <div class="thumb-top">
             <span class="thumb-num">{idx + 1}{#if s.hidden} · Hidden{/if}</span>
@@ -2342,11 +3368,22 @@
         >
           {sorterMode ? 'Normal View' : '▦ Sorter'}
         </button>
-        <button type="button" class="orange-pop-cta rail-cta" onclick={() => startPresenter(false)}>
+        <button type="button" class="orange-pop-cta rail-cta" onclick={() => startPresenter(false, false)}>
           ▶ Present
+        </button>
+        <button
+          type="button"
+          class="pill-btn inner-fill"
+          onclick={() => startPresenter(false, true)}
+          title="Open Presenter View (Current + Next Slide + Speaker Notes + Live Timer)"
+        >
+          ◧ Presenter
         </button>
         <button type="button" class="pill-btn inner-fill" onclick={handleExportPptx}>
           Export .pptx
+        </button>
+        <button type="button" class="pill-btn inner-fill" onclick={handleExportPdf} title="Export 1-slide-per-page landscape PDF">
+          Export PDF
         </button>
         <button
           type="button"
@@ -2365,12 +3402,17 @@
       {activeSlide}
       {activeSlideIdx}
       {selectedEl}
+      {selectedAnim}
       selectedCount={selectedElIds.length > 0 ? selectedElIds.length : selectedElId ? 1 : 0}
       hasClipboard={clipboardEls.length > 0}
       canUndo={undoStack.length > 0}
       canRedo={redoStack.length > 0}
       {snapToGrid}
       {showGuides}
+      {showRulers}
+      {notesExpanded}
+      {aspectRatio}
+      {hasEyeDropper}
       {themePreset}
       themeKeys={THEME_KEYS}
       themes={THEMES}
@@ -2382,7 +3424,7 @@
       onSelectTemplate={handleCreateFromSlidesTemplate}
       onImportPptx={() => pptxInputEl?.click()}
       onExportPptx={handleExportPptx}
-      onPrintPdf={() => window.print()}
+      onPrintPdf={handleExportPdf}
       onToggleAddSlideMenu={toggleAddSlideMenu}
       onDuplicateSlide={duplicateActiveSlide}
       onApplyLayout={applyLayoutToActiveSlide}
@@ -2397,24 +3439,41 @@
       onUpdateEl={(patch) => {
         if (selectedEl) handleUpdateElement(selectedEl.id, patch, true);
       }}
+      onUpdateAnim={(patch) => {
+        if (selectedEl) updateElementAnim(selectedEl.id, patch);
+      }}
+      onPreviewAnims={previewSlideAnimations}
       onArrange={arrangeSelected}
       onToggleSnap={() => {
         snapToGrid = !snapToGrid;
         onNotify(snapToGrid ? 'Snap-to-grid enabled (2% grid + center).' : 'Snap-to-grid disabled.');
       }}
       onToggleGuides={() => (showGuides = !showGuides)}
+      onToggleRulers={() => (showRulers = !showRulers)}
+      onToggleNotes={() => (notesExpanded = !notesExpanded)}
+      onOpenCrop={() => {
+        if (selectedEl?.kind === 'image' && selectedEl.filename) showCropModal = true;
+      }}
       onDeleteEl={deleteSelectedElement}
       onInsertTextBox={() => insertTextBox()}
       onInsertShape={insertShape}
       onInsertSmartArt={insertSmartArt}
       onUploadImage={() => imgInputEl?.click()}
       onOpenGallery={openGalleryModal}
+      onOpenMediaEmbed={() => (showMediaModal = true)}
+      onOpenWebEmbed={() => {
+        webDraftErr = '';
+        showWebEmbedModal = true;
+      }}
+      onOpenEquation={() => (showEquationModal = true)}
       onInsertTable={insertTable}
       onInsertChart={insertChart}
       onSelectTheme={(tk) => {
         themePreset = tk;
         scheduleSave();
       }}
+      onAspectRatioChange={handleSetAspectRatio}
+      onEyedropper={(tgt) => void sampleEyedropper(tgt)}
       onUpdateSlide={updateActiveSlide}
       onApplyDesignToAll={() => {
         if (!activeSlide) return;
@@ -2429,14 +3488,18 @@
       onApplyTransitionToAll={() => {
         if (!activeSlide) return;
         pushUndoSnapshot();
-        const tr = activeSlide.transition ?? 'fade';
-        const ms = activeSlide.transition_ms ?? 420;
-        slides = slides.map((s) => ({ ...s, transition: tr, transition_ms: ms }));
+        const ext = activeSlide as unknown as ExtSlideData;
+        const tr = ext.transition ?? 'fade';
+        const ms = ext.transition_ms ?? 420;
+        const easing = ext.transition_easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)';
+        slides = slides.map((s) => ({ ...s, transition: tr, transition_ms: ms, transition_easing: easing } as SlideData));
         scheduleSave();
         onNotify(`Applied ${tr.toUpperCase()} transition to all slides.`);
       }}
-      onPlayFromStart={() => startPresenter(true)}
-      onPlayFromCurrent={() => startPresenter(false)}
+      onPreviewTransition={previewActiveTransition}
+      onPlayFromStart={() => startPresenter(true, false)}
+      onPlayFromCurrent={() => startPresenter(false, false)}
+      onStartPresenterView={() => startPresenter(false, true)}
       onChangeDialect={(d) => {
         dialect = d;
         scheduleSave();
@@ -2445,7 +3508,8 @@
     />
 
     <!-- Main 16:9 Interactive Stage OR Slide Sorter Light-Table -->
-    <div class="stage-viewport">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="stage-viewport" oncontextmenu={handleSlideStageContextMenu}>
       {#if sorterMode}
         <div class="sorter-grid">
           {#each slides as s, idx (s.id)}
@@ -2477,54 +3541,193 @@
           {/each}
         </div>
       {:else if activeSlide}
-        <div class="stage-frame" class:grid-active={snapToGrid}>
-          <SlideCanvas
-            slide={activeSlide}
-            theme={activeTheme}
-            slideNumber={activeSlideIdx + 1}
-            totalSlides={slides.length}
-            selectedId={selectedElId}
-            selectedIds={selectedElIds}
-            {findingsByElement}
-            onSelect={handleSelectElement}
-            onUpdateElement={handleUpdateElement}
-            onMoveGroup={handleMoveGroup}
-            onQuickAction={(action, id) => {
-              if (action === 'duplicate') duplicateElementIds([id]);
-              else if (action === 'front') {
-                selectedElId = id;
-                arrangeSelected('front');
-              } else if (action === 'delete') {
-                selectedElId = id;
-                selectedElIds = [id];
-                deleteSelectedElement();
-              }
-            }}
-            onHoverFinding={(payload) => {
-              if (!payload) return;
-              if (hoverCloseTimer) {
-                clearTimeout(hoverCloseTimer);
-                hoverCloseTimer = null;
-              }
-              const pos = computeCardAnchor(payload.rect);
-              hoveredFinding = {
-                elementId: payload.elementId,
-                finding: payload.finding,
-                x: pos.x,
-                y: pos.y
-              };
-            }}
-          />
-          {#if snapToGrid}
-            <div class="stage-grid-overlay" aria-hidden="true"></div>
-          {/if}
-          {#if showGuides}
-            <div class="stage-guides-overlay" aria-hidden="true">
-              <span class="guide-v"></span>
-              <span class="guide-h"></span>
-            </div>
-          {/if}
-        </div>
+        <SlideRulers enabled={showRulers} selectionRect={selectedElBounds}>
+          <div bind:this={editorStageFrameEl} class="stage-frame" class:grid-active={snapToGrid}>
+            <SlideStageEnhancer
+              slide={activeSlide}
+              theme={activeTheme}
+              slideNumber={activeSlideIdx + 1}
+              totalSlides={slides.length}
+              selectedId={selectedElId}
+              selectedIds={selectedElIds}
+              {selectedMediaId}
+              revealStep={previewRevealStep}
+              {animReplayNonce}
+              meta={deckMeta}
+              {findingsByElement}
+              onSelect={handleSelectElement}
+              onSelectMedia={(mid) => {
+                selectedMediaId = mid;
+                if (mid) {
+                  selectedElId = null;
+                  selectedElIds = [];
+                  sidebarTab = 'format';
+                }
+              }}
+              onUpdateElement={handleUpdateElement}
+              onUpdateMedia={updateMediaItem}
+              onDeleteMedia={deleteMediaItem}
+              onMoveGroup={handleMoveGroup}
+              onQuickAction={(action, id) => {
+                if (action === 'duplicate') duplicateElementIds([id]);
+                else if (action === 'front') {
+                  selectedElId = id;
+                  arrangeSelected('front');
+                } else if (action === 'delete') {
+                  selectedElId = id;
+                  selectedElIds = [id];
+                  deleteSelectedElement();
+                }
+              }}
+              onHoverFinding={(payload) => {
+                if (!payload) return;
+                if (hoverCloseTimer) {
+                  clearTimeout(hoverCloseTimer);
+                  hoverCloseTimer = null;
+                }
+                const pos = computeCardAnchor(payload.rect);
+                hoveredFinding = {
+                  elementId: payload.elementId,
+                  finding: payload.finding,
+                  x: pos.x,
+                  y: pos.y
+                };
+              }}
+            />
+            {#if snapToGrid}
+              <div class="stage-grid-overlay" aria-hidden="true"></div>
+            {/if}
+            {#if showGuides}
+              <div class="stage-guides-overlay" aria-hidden="true">
+                <span class="guide-v"></span>
+                <span class="guide-h"></span>
+              </div>
+            {/if}
+
+            <!-- Live Website Embed (`web_embed`) Editor Preview Cards -->
+            {#if activeWebEmbeds.length > 0}
+              <div class="web-embed-layer">
+                {#each activeWebEmbeds as wel (wel.id)}
+                  {@const isSel = selectedElId === wel.id || selectedElIds.includes(wel.id)}
+                  {@const zScale = Math.max(0.5, Math.min(1.25, wel.zoom ?? 1))}
+                  {@const safeUrl = sanitizeWebUrl(wel.url || '')}
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div
+                    class="web-embed-card"
+                    class:selected={isSel}
+                    style="left:{wel.x}%; top:{wel.y}%; width:{wel.w}%; height:{wel.h}%; transform: rotate({wel.rotation ?? 0}deg); opacity:{wel.opacity ?? 1};"
+                    onpointerdown={(e) => {
+                      if (!wel.interactive) startWebEmbedDrag(e, wel, 'move');
+                      else handleSelectElement(wel.id, false);
+                    }}
+                  >
+                    <div class="web-chrome" onpointerdown={(e) => startWebEmbedDrag(e, wel, 'move')}>
+                      <span class="web-dot">🌐</span>
+                      <span class="web-url-pill" title={safeUrl}>{wel.title || safeUrl || 'Invalid URL'}</span>
+                      <button
+                        type="button"
+                        class="web-act"
+                        title="Reload live site"
+                        onpointerdown={(e) => e.stopPropagation()}
+                        onclick={() => reloadWebEmbed(wel.id)}
+                      >↻</button>
+                      <button
+                        type="button"
+                        class="web-act"
+                        class:is-live={Boolean(wel.interactive)}
+                        title={wel.interactive ? 'Lock Drag (enable moving/resizing)' : 'Interact with live page'}
+                        onpointerdown={(e) => e.stopPropagation()}
+                        onclick={() => handleUpdateElement(wel.id, { interactive: !wel.interactive }, true)}
+                      >{wel.interactive ? '🖱 Live' : '✥ Drag'}</button>
+                      <button
+                        type="button"
+                        class="web-act"
+                        title="Open in Native Overlay Window (fallback if site blocks iframe)"
+                        onpointerdown={(e) => e.stopPropagation()}
+                        onclick={() => void openNativeWebOverlay(safeUrl, wel.title || 'Live Web')}
+                      >↗</button>
+                      <button
+                        type="button"
+                        class="web-act del"
+                        title="Delete web embed"
+                        onpointerdown={(e) => e.stopPropagation()}
+                        onclick={() => {
+                          selectedElId = wel.id;
+                          selectedElIds = [wel.id];
+                          deleteSelectedElement();
+                        }}
+                      >×</button>
+                    </div>
+
+                    <div class="web-viewport">
+                      {#if safeUrl}
+                        {#key `${wel.id}_${webReloadNonce[wel.id] ?? 0}`}
+                          <iframe
+                            src={safeUrl}
+                            title={wel.title || 'Live Website Embed'}
+                            class="web-iframe"
+                            style="width:{(100 / zScale).toFixed(2)}%; height:{(100 / zScale).toFixed(2)}%; transform: scale({zScale});"
+                            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+                          ></iframe>
+                        {/key}
+                      {:else}
+                        <div class="web-invalid">Blocked or invalid URL. Only http:// and https:// URLs are permitted.</div>
+                      {/if}
+                      {#if !wel.interactive}
+                        <div class="web-drag-shield" title="Drag to move · Click '✥ Drag' to interact live"></div>
+                      {/if}
+                    </div>
+
+                    <div class="web-fallback-bar" onpointerdown={(e) => e.stopPropagation()}>
+                      <span>{Math.round(zScale * 100)}% · Site refusing iframe?</span>
+                      <button
+                        type="button"
+                        class="web-fallback-btn"
+                        onclick={() => void openNativeWebOverlay(safeUrl, wel.title || 'Live Web')}
+                      >
+                        Open Native Overlay Window ↗
+                      </button>
+                    </div>
+
+                    {#if isSel && !wel.locked}
+                      <div
+                        class="web-rz-handle"
+                        title="Drag to resize web embed"
+                        onpointerdown={(e) => startWebEmbedDrag(e, wel, 'se')}
+                      ></div>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
+
+            <!-- Editor Preview GPU-Accelerated Morph Layer -->
+            {#if morphOverlay && morphOverlay.target === 'editor'}
+              <div class="morph-stage-overlay" style={morphOverlay.bgStyle}>
+                {#each morphOverlay.items as item (item.key)}
+                  {@const refEl = item.toEl ?? item.fromEl}
+                  {#if refEl}
+                    <div
+                      class="morph-clone"
+                      style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
+                      use:animateMorphElement={{ item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: morphOverlay.stageWidth }}
+                    >
+                      {#if refEl.kind === 'image' && refEl.filename}
+                        <img src={resolveImageAssetUrl(refEl as unknown as SlideElement)} alt={refEl.filename} class="morph-img" />
+                      {:else if refEl.kind === 'web_embed'}
+                        <div class="morph-web-pill">🌐 {refEl.title || refEl.url}</div>
+                      {:else}
+                        <div class="morph-txt" style="font-family:{sanitizeSlideFontFamily(refEl.font_family)}; font-weight:{refEl.bold ? 700 : 400}; text-align:{refEl.align || 'left'};">
+                          {refEl.text || refEl.title || ''}
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+          </div>
+        </SlideRulers>
       {/if}
     </div>
 
@@ -2570,9 +3773,34 @@
 
     {#if sidebarTab === 'format'}
       <div class="insp-body">
-        {#if !selectedEl}
+        {#if selectedMedia && !selectedEl}
+          <div class="prop-card inner-fill">
+            <div class="prop-head">
+              <strong>{selectedMedia.kind.toUpperCase()} MEDIA</strong>
+              <button type="button" class="mini-act del" onclick={() => deleteMediaItem(selectedMedia.id)}>Remove</button>
+            </div>
+            <input
+              type="text"
+              class="prop-input inner-fill"
+              value={selectedMedia.title}
+              oninput={(e) => updateMediaItem(selectedMedia.id, { title: (e.currentTarget as HTMLInputElement).value })}
+            />
+            <div class="geom-grid">
+              <label>X% <input type="number" value={selectedMedia.x} onchange={(e) => updateMediaItem(selectedMedia.id, { x: Number((e.currentTarget as HTMLInputElement).value) })} /></label>
+              <label>Y% <input type="number" value={selectedMedia.y} onchange={(e) => updateMediaItem(selectedMedia.id, { y: Number((e.currentTarget as HTMLInputElement).value) })} /></label>
+              <label>W% <input type="number" value={selectedMedia.w} onchange={(e) => updateMediaItem(selectedMedia.id, { w: Number((e.currentTarget as HTMLInputElement).value) })} /></label>
+              <label>H% <input type="number" value={selectedMedia.h} onchange={(e) => updateMediaItem(selectedMedia.id, { h: Number((e.currentTarget as HTMLInputElement).value) })} /></label>
+              <label>Rot° <input type="number" value={selectedMedia.rotation} onchange={(e) => updateMediaItem(selectedMedia.id, { rotation: Number((e.currentTarget as HTMLInputElement).value) })} /></label>
+            </div>
+            <div class="prop-row">
+              <label class="col-lbl"><input type="checkbox" checked={selectedMedia.autoplay} onchange={(e) => updateMediaItem(selectedMedia.id, { autoplay: (e.currentTarget as HTMLInputElement).checked })} /> Autoplay</label>
+              <label class="col-lbl"><input type="checkbox" checked={selectedMedia.loop} onchange={(e) => updateMediaItem(selectedMedia.id, { loop: (e.currentTarget as HTMLInputElement).checked })} /> Loop</label>
+              <label class="col-lbl"><input type="checkbox" checked={selectedMedia.muted} onchange={(e) => updateMediaItem(selectedMedia.id, { muted: (e.currentTarget as HTMLInputElement).checked })} /> Muted</label>
+            </div>
+          </div>
+        {:else if !selectedEl}
           <p class="fmt-empty">
-            Select any text box, shape, image, table, or chart on the canvas to adjust geometry, typography, colors, or data.
+            Select any text box, shape, image, table, chart, or media frame on the canvas to adjust geometry, rotation, animations, or data.
           </p>
           <div class="quick-add-box inner-fill">
             <strong>Quick Insert</strong>
@@ -2581,6 +3809,9 @@
               <button type="button" class="fmt-btn inner-fill" onclick={() => insertShape('rounded')}>+ Shape</button>
               <button type="button" class="fmt-btn inner-fill" onclick={insertTable}>+ Table</button>
               <button type="button" class="fmt-btn inner-fill" onclick={() => insertChart('bar')}>+ Chart</button>
+              <button type="button" class="fmt-btn inner-fill" onclick={() => (showEquationModal = true)}>+ Equation</button>
+              <button type="button" class="fmt-btn inner-fill" onclick={() => (showMediaModal = true)}>+ Video/Audio</button>
+              <button type="button" class="fmt-btn inner-fill" onclick={() => { webDraftErr = ''; showWebEmbedModal = true; }}>+ Live Web</button>
             </div>
           </div>
         {:else}
@@ -2594,53 +3825,99 @@
               <label>Y% <input type="number" value={selectedEl.y} onchange={(e) => handleUpdateElement(selectedEl.id, { y: Number((e.currentTarget as HTMLInputElement).value) }, true)} /></label>
               <label>W% <input type="number" value={selectedEl.w} onchange={(e) => handleUpdateElement(selectedEl.id, { w: Number((e.currentTarget as HTMLInputElement).value) }, true)} /></label>
               <label>H% <input type="number" value={selectedEl.h} onchange={(e) => handleUpdateElement(selectedEl.id, { h: Number((e.currentTarget as HTMLInputElement).value) }, true)} /></label>
-              <label>Rot° <input type="number" value={selectedEl.rotation ?? 0} onchange={(e) => handleUpdateElement(selectedEl.id, { rotation: Number((e.currentTarget as HTMLInputElement).value) }, true)} /></label>
+              <label>Rot° <input type="number" min="-360" max="360" value={selectedEl.rotation ?? 0} onchange={(e) => handleUpdateElement(selectedEl.id, { rotation: Number((e.currentTarget as HTMLInputElement).value) }, true)} /></label>
               <label>Opacity <input type="number" step="0.1" min="0.1" max="1" value={selectedEl.opacity ?? 1} onchange={(e) => handleUpdateElement(selectedEl.id, { opacity: Number((e.currentTarget as HTMLInputElement).value) }, true)} /></label>
             </div>
+            <label class="range-lbl">
+              Rotation ({selectedEl.rotation ?? 0}°)
+              <input
+                type="range"
+                min="-180"
+                max="180"
+                value={selectedEl.rotation ?? 0}
+                oninput={(e) => handleUpdateElement(selectedEl.id, { rotation: Number((e.currentTarget as HTMLInputElement).value) }, false)}
+                onchange={() => handleUpdateElement(selectedEl.id, {}, true)}
+              />
+            </label>
             <div class="prop-row">
+              <button type="button" class="mini-act" onclick={() => handleUpdateElement(selectedEl.id, { rotation: ((selectedEl.rotation ?? 0) - 90) }, true)}>−90°</button>
+              <button type="button" class="mini-act" onclick={() => handleUpdateElement(selectedEl.id, { rotation: 0 }, true)}>0°</button>
+              <button type="button" class="mini-act" onclick={() => handleUpdateElement(selectedEl.id, { rotation: ((selectedEl.rotation ?? 0) + 90) }, true)}>+90°</button>
               <label class="col-lbl">
                 <input
                   type="checkbox"
                   checked={Boolean(selectedEl.shadow)}
                   onchange={(e) => handleUpdateElement(selectedEl.id, { shadow: (e.currentTarget as HTMLInputElement).checked }, true)}
                 />
-                Drop Shadow
+                Shadow
               </label>
-              <button type="button" class="mini-act" onclick={() => arrangeSelected('middle')}>Center Y</button>
-              <button type="button" class="mini-act" onclick={() => duplicateElementIds([selectedEl.id])}>Duplicate</button>
             </div>
-            <div class="prop-row">
-              <select
-                class="rib-sel inner-fill"
-                aria-label="Entrance animation"
-                value={selectedEl.anim || 'none'}
-                onchange={(e) => {
-                  const nextAnim = (e.currentTarget as HTMLSelectElement).value as ElementAnim;
-                  const nextOrder = nextAnim === 'none' ? 0 : Math.max(1, selectedEl.anim_order || 1);
-                  handleUpdateElement(selectedEl.id, { anim: nextAnim, anim_order: nextOrder }, true);
-                }}
-              >
-                <option value="none">Anim: None</option>
-                <option value="fade_in">Anim: Fade In</option>
-                <option value="fly_up">Anim: Fly Up</option>
-                <option value="zoom_in">Anim: Zoom In</option>
-              </select>
+            <label class="morph-lbl-field">
+              Morph Name (optional <code>!!name</code>)
               <input
-                type="number"
-                min="0"
-                max="20"
-                class="num-sm inner-fill"
-                title="Click-to-reveal build step (0 = immediate)"
-                value={selectedEl.anim_order ?? 0}
-                onchange={(e) => handleUpdateElement(selectedEl.id, { anim_order: Number((e.currentTarget as HTMLInputElement).value) }, true)}
+                type="text"
+                class="prop-input inner-fill"
+                placeholder="e.g. !!hero or auto-matched on duplicate"
+                value={selectedExtEl?.label ?? ''}
+                oninput={(e) => handleUpdateElement(selectedEl.id, { label: (e.currentTarget as HTMLInputElement).value }, false)}
+                onblur={() => handleUpdateElement(selectedEl.id, {}, true)}
               />
+            </label>
+            {#if morphMatchHint}
+              <div class="morph-hint-pill">✦ {morphMatchHint}</div>
+            {/if}
+          </div>
+
+          <div class="prop-card inner-fill">
+            <div class="prop-head">
+              <strong>Element Animation</strong>
+              <button type="button" class="mini-act" onclick={previewSlideAnimations} title="Preview animations on slide">▶ Preview</button>
             </div>
+            <select
+              class="rib-sel inner-fill"
+              aria-label="Animation preset"
+              value={selectedAnim?.preset ?? 'none'}
+              onchange={(e) => {
+                const nextPreset = (e.currentTarget as HTMLSelectElement).value as ExtendedAnimPreset;
+                updateElementAnim(selectedEl.id, { preset: nextPreset });
+              }}
+            >
+              {#each ANIM_PRESETS as p (p.id)}
+                <option value={p.id}>{p.icon} {p.label}{p.category !== 'none' ? ` (${p.category})` : ''}</option>
+              {/each}
+            </select>
+            {#if selectedAnim && selectedAnim.preset !== 'none'}
+              <div class="geom-grid">
+                <label>
+                  Order
+                  <input
+                    type="number"
+                    min="1"
+                    max="20"
+                    value={selectedAnim.order}
+                    onchange={(e) => updateElementAnim(selectedEl.id, { order: Number((e.currentTarget as HTMLInputElement).value) })}
+                  />
+                </label>
+                <label>
+                  Delay ms
+                  <input
+                    type="number"
+                    min="0"
+                    max="5000"
+                    step="100"
+                    value={selectedAnim.delayMs}
+                    onchange={(e) => updateElementAnim(selectedEl.id, { delayMs: Number((e.currentTarget as HTMLInputElement).value) })}
+                  />
+                </label>
+              </div>
+            {/if}
           </div>
 
           {#if selectedEl.kind === 'text'}
             <div class="prop-card inner-fill">
               <strong>Typography</strong>
               <textarea
+                bind:this={propTextAreaEl}
                 class="prop-textarea inner-fill"
                 rows="4"
                 value={selectedEl.text ?? ''}
@@ -2670,6 +3947,9 @@
                   title="Text color palettes"
                   onChange={(hex) => handleUpdateElement(selectedEl.id, { color: hex }, true)}
                 />
+                {#if hasEyeDropper}
+                  <button type="button" class="fmt-btn inner-fill" title="Sample text color with Eyedropper" onclick={() => void sampleEyedropper('text')}>💧</button>
+                {/if}
                 <ColorPalettePicker
                   value={selectedEl.bg_color || activeTheme.bg}
                   variant="swatch"
@@ -2715,6 +3995,9 @@
                   title="Shape fill color palettes"
                   onChange={(hex) => handleUpdateElement(selectedEl.id, { fill: hex }, true)}
                 />
+                {#if hasEyeDropper}
+                  <button type="button" class="fmt-btn inner-fill" title="Sample fill color with Eyedropper" onclick={() => void sampleEyedropper('fill')}>💧</button>
+                {/if}
                 <ColorPalettePicker
                   value={selectedEl.stroke || '#FF7A3D'}
                   variant="swatch"
@@ -2730,6 +4013,25 @@
               <div class="prop-row">
                 <button type="button" class="fmt-btn inner-fill" onclick={() => handleUpdateElement(selectedEl.id, { fit: 'contain' }, true)}>Fit Contain</button>
                 <button type="button" class="fmt-btn inner-fill" onclick={() => handleUpdateElement(selectedEl.id, { fit: 'cover' }, true)}>Fill Cover</button>
+              </div>
+              <div class="prop-row">
+                <button
+                  type="button"
+                  class="fmt-btn inner-fill"
+                  disabled={!selectedEl.filename}
+                  onclick={() => (showCropModal = true)}
+                >
+                  ✂ Crop Image
+                </button>
+                {#if hasNonEmptyCrop(deckMeta.crops[selectedEl.id])}
+                  <button
+                    type="button"
+                    class="mini-act"
+                    onclick={() => applyImageCrop({ top: 0, right: 0, bottom: 0, left: 0 })}
+                  >
+                    Reset Crop
+                  </button>
+                {/if}
               </div>
               <label class="range-lbl">
                 Corner Radius ({selectedEl.radius ?? 8}px)
@@ -2795,6 +4097,62 @@
                 {/each}
               </div>
               <button type="button" class="fmt-btn inner-fill" onclick={chartAddPoint}>+ Add Data Point</button>
+            </div>
+          {:else if selectedExtEl && selectedExtEl.kind === 'web_embed'}
+            <div class="prop-card inner-fill">
+              <strong>Live Website Embed</strong>
+              <input
+                type="url"
+                class="prop-input inner-fill"
+                placeholder="https://example.com or http://localhost:3000"
+                value={selectedExtEl.url ?? ''}
+                onchange={(e) => {
+                  const clean = sanitizeWebUrl((e.currentTarget as HTMLInputElement).value);
+                  if (!clean) {
+                    onNotify('Only http:// and https:// URLs are allowed.');
+                    return;
+                  }
+                  handleUpdateElement(selectedExtEl.id, { url: clean }, true);
+                  reloadWebEmbed(selectedExtEl.id);
+                }}
+              />
+              <input
+                type="text"
+                class="prop-input inner-fill"
+                placeholder="Display title..."
+                value={selectedExtEl.title ?? ''}
+                oninput={(e) => handleUpdateElement(selectedExtEl.id, { title: (e.currentTarget as HTMLInputElement).value }, false)}
+                onblur={() => handleUpdateElement(selectedExtEl.id, {}, true)}
+              />
+              <label class="range-lbl">
+                Zoom Scale ({Math.round((selectedExtEl.zoom ?? 1) * 100)}%)
+                <input
+                  type="range"
+                  min="50"
+                  max="125"
+                  step="5"
+                  value={Math.round((selectedExtEl.zoom ?? 1) * 100)}
+                  oninput={(e) => handleUpdateElement(selectedExtEl.id, { zoom: Number((e.currentTarget as HTMLInputElement).value) / 100 }, false)}
+                  onchange={() => handleUpdateElement(selectedExtEl.id, {}, true)}
+                />
+              </label>
+              <div class="prop-row">
+                <button
+                  type="button"
+                  class="fmt-btn inner-fill"
+                  onclick={() => handleUpdateElement(selectedExtEl.id, { interactive: !selectedExtEl.interactive }, true)}
+                >
+                  {selectedExtEl.interactive ? '✥ Lock Drag' : '🖱 Interact'}
+                </button>
+                <button type="button" class="fmt-btn inner-fill" onclick={() => reloadWebEmbed(selectedExtEl.id)}>↻ Reload</button>
+              </div>
+              <button
+                type="button"
+                class="fmt-btn inner-fill"
+                onclick={() => void openNativeWebOverlay(selectedExtEl.url || '', selectedExtEl.title || 'Live Web')}
+              >
+                ↗ Open Native Overlay Window
+              </button>
             </div>
           {/if}
         {/if}
@@ -2895,11 +4253,18 @@
   </div>
 {/if}
 
-<!-- Printable 16:9 Slide Handout Sheet (visible only under @media print) -->
-<div class="slides-print-sheet">
+<!-- Printable Slide Handout Sheet (1-slide-per-page landscape under @media print) -->
+<div class="slides-print-sheet" class:aspect-4-3={aspectRatio === '4:3'}>
   {#each slides.filter((s) => !s.hidden) as s, idx (s.id)}
     <div class="print-slide-page">
-      <SlideCanvas slide={s} theme={activeTheme} slideNumber={idx + 1} totalSlides={slides.length} readonly={true} />
+      <SlideStageEnhancer
+        slide={s}
+        theme={activeTheme}
+        slideNumber={idx + 1}
+        totalSlides={slides.length}
+        meta={deckMeta}
+        readonly={true}
+      />
     </div>
   {/each}
 </div>
@@ -2912,6 +4277,74 @@
   onSelect={insertGalleryImage}
   onClose={() => (showGalleryModal = false)}
 />
+
+<!-- Non-Destructive Image Crop Modal -->
+<ImageCropModal
+  open={showCropModal && Boolean(selectedEl && selectedEl.kind === 'image' && selectedEl.filename)}
+  imageUrl={selectedEl && selectedEl.kind === 'image' ? resolveImageAssetUrl(selectedEl) : ''}
+  imageName={selectedEl?.filename ?? ''}
+  initialCrop={(selectedEl && deckMeta.crops[selectedEl.id]) ?? { top: 0, right: 0, bottom: 0, left: 0 }}
+  onApply={applyImageCrop}
+  onClose={() => (showCropModal = false)}
+/>
+
+<!-- Offline Equation Block Modal -->
+<EquationInsertModal
+  open={showEquationModal}
+  onInsert={insertEquationBlock}
+  onClose={() => (showEquationModal = false)}
+/>
+
+<!-- Local Video / Audio Embed Modal -->
+<MediaEmbedModal
+  open={showMediaModal}
+  onInsert={insertMediaItem}
+  onClose={() => (showMediaModal = false)}
+/>
+
+<!-- Insert Live Website Embed Modal (`Insert -> Live Web`) -->
+{#if showWebEmbedModal}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="web-modal-backdrop" onclick={() => (showWebEmbedModal = false)}>
+    <div class="web-modal aerogel-rain" onclick={(e) => e.stopPropagation()}>
+      <div class="web-modal-head hairline-b">
+        <div>
+          <h3 class="font-juno-serif">Insert Live Website Embed</h3>
+          <p class="web-modal-sub">Interactive demo in Present Mode · Exports as clickable hyperlink card in .pptx</p>
+        </div>
+        <button type="button" class="fmt-btn inner-fill" onclick={() => (showWebEmbedModal = false)}>✕</button>
+      </div>
+      <div class="web-modal-body">
+        <label class="web-field">
+          Website URL (<code>http://</code> or <code>https://</code>, including <code>localhost</code> / LAN / Tailscale)
+          <input
+            type="url"
+            class="prop-input inner-fill"
+            bind:value={webDraftUrl}
+            placeholder="http://localhost:3000 or https://example.com"
+            onkeydown={(e) => e.key === 'Enter' && insertWebEmbedFromModal()}
+          />
+        </label>
+        <label class="web-field">
+          Card Title (optional)
+          <input type="text" class="prop-input inner-fill" bind:value={webDraftTitle} placeholder="e.g. Live App Demo" />
+        </label>
+        <label class="range-lbl">
+          Initial Zoom ({webDraftZoom}%)
+          <input type="range" min="50" max="125" step="5" bind:value={webDraftZoom} />
+        </label>
+        {#if webDraftErr}
+          <div class="web-err">{webDraftErr}</div>
+        {/if}
+      </div>
+      <div class="web-modal-foot hairline-t">
+        <button type="button" class="fmt-btn inner-fill" onclick={() => (showWebEmbedModal = false)}>Cancel</button>
+        <button type="button" class="orange-pop-cta rail-cta" onclick={insertWebEmbedFromModal}>Embed Live Web</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- Hover-to-Improve Grammar Diff Card on Slide Text -->
 {#if hoveredFinding}
@@ -2943,139 +4376,205 @@
   />
 {/if}
 
-<!-- Pro Fullscreen Presenter Mode Overlay -->
-{#if presenting && activeSlide}
-  <div class="presenter-overlay">
-    <div class="pres-hud">
-      <div class="pres-left">
-        <span class="pres-badge">Slide {activeSlideIdx + 1} / {slides.length}</span>
-        <span class="pres-timer">{formatTimer(presentSeconds)}</span>
-        <button type="button" class="pres-btn" onclick={() => (timerPaused = !timerPaused)}>
-          {timerPaused ? 'Resume' : 'Pause'}
-        </button>
-      </div>
-      <div class="pres-center">
-        <button type="button" class="pres-btn" class:active={laserMode} onclick={() => { laserMode = !laserMode; if (laserMode) inkMode = false; }}>
-          🔴 Laser (L)
-        </button>
-        <button type="button" class="pres-btn" class:active={inkMode} onclick={() => { inkMode = !inkMode; if (inkMode) laserMode = false; }}>
-          ✏ Ink Pen (P)
-        </button>
-        <button type="button" class="pres-btn" onclick={clearInkCanvas}>Clear Ink (C)</button>
-        <button type="button" class="pres-btn" class:active={showPresenterGrid} onclick={() => (showPresenterGrid = !showPresenterGrid)}>
-          ▦ Grid (G)
-        </button>
-        <button type="button" class="pres-btn" class:active={screenBlank === 'black'} onclick={() => (screenBlank = screenBlank === 'black' ? 'none' : 'black')}>
-          ⬛ Black (B)
-        </button>
-        <button type="button" class="pres-btn" class:active={screenBlank === 'white'} onclick={() => (screenBlank = screenBlank === 'white' ? 'none' : 'white')}>
-          ⬜ White (W)
-        </button>
-        <button type="button" class="pres-btn" class:active={showPresenterNotes} onclick={() => (showPresenterNotes = !showPresenterNotes)}>
-          Notes (N)
-        </button>
-      </div>
-      <div class="pres-right">
-        <button
-          type="button"
-          class="pres-btn"
-          onclick={presenterRetreat}
-        >← Prev</button>
-        <button
-          type="button"
-          class="pres-btn"
-          onclick={presenterAdvance}
-        >Next →</button>
-        <button type="button" class="pres-btn exit" onclick={stopPresenter}>Exit (Esc)</button>
-      </div>
-    </div>
+<ContextMenu
+  open={ctxMenu.open}
+  x={ctxMenu.x}
+  y={ctxMenu.y}
+  items={ctxMenu.items}
+  onClose={() => (ctxMenu = { ...ctxMenu, open: false })}
+/>
 
-    <div class="pres-main">
-      {#if showPresenterGrid}
-        <div class="pres-jump-grid">
-          {#each slides as s, idx (s.id)}
-            <button
-              type="button"
-              class="pres-jump-card"
-              class:active={idx === activeSlideIdx}
-              onclick={() => {
-                activeSlideIdx = idx;
-                revealStep = 0;
-                showPresenterGrid = false;
-                clearInkCanvas();
-              }}
-            >
-              <SlideCanvas slide={s} theme={activeTheme} slideNumber={idx + 1} totalSlides={slides.length} mini={true} readonly={true} />
-              <span>{idx + 1}. {s.heading || `Slide ${idx + 1}`}</span>
-            </button>
-          {/each}
+<!-- Pro Fullscreen & Presenter View Overlay -->
+<div class:aspect-4-3={aspectRatio === '4:3'}>
+<PresenterViewOverlay
+  bind:this={presenterOverlayRef}
+  open={presenting}
+  {presenterCockpit}
+  {slides}
+  {activeSlideIdx}
+  {activeSlide}
+  {nextSlide}
+  theme={activeTheme}
+  meta={deckMeta}
+  {revealStep}
+  maxBuildStep={maxBuildStepOnSlide}
+  {presentSeconds}
+  {timerPaused}
+  {laserMode}
+  {inkMode}
+  showGrid={showPresenterGrid}
+  {screenBlank}
+  onToggleCockpit={() => (presenterCockpit = !presenterCockpit)}
+  onTogglePauseTimer={() => (timerPaused = !timerPaused)}
+  onResetTimer={() => {
+    presentSeconds = 0;
+    timerPaused = false;
+  }}
+  onToggleLaser={() => {
+    laserMode = !laserMode;
+    if (laserMode) {
+      inkMode = false;
+      highlighterMode = false;
+    }
+  }}
+  onToggleInk={() => {
+    inkMode = !inkMode;
+    if (inkMode) {
+      laserMode = false;
+      highlighterMode = false;
+    }
+  }}
+  onToggleGrid={() => (showPresenterGrid = !showPresenterGrid)}
+  onSetBlank={(mode) => (screenBlank = mode)}
+  onJumpSlide={(idx) => {
+    activeSlideIdx = idx;
+    revealStep = 0;
+    showPresenterGrid = false;
+    presenterOverlayRef?.clearInk();
+    clearHighlighterCanvas();
+  }}
+  onPrev={presenterRetreat}
+  onNext={presenterAdvance}
+  onResetBuilds={() => {
+    revealStep = 0;
+  }}
+  onExit={stopPresenter}
+/>
+</div>
+
+<!-- Present Mode Highlighter Canvas & Floating Highlighter Pill (alongside Laser & Ink Pen) -->
+{#if presenting && !showPresenterGrid && screenBlank === 'none' && presentStageRect && !fullSizeWebEl}
+  <canvas
+    bind:this={hlCanvasEl}
+    class="pres-hl-canvas"
+    class:active={highlighterMode}
+    width="1280"
+    height="720"
+    style="left:{presentStageRect.left}px; top:{presentStageRect.top}px; width:{presentStageRect.width}px; height:{presentStageRect.height}px;"
+    onpointerdown={handleHlPointerDown}
+    onpointermove={handleHlPointerMove}
+    onpointerup={handleHlPointerUp}
+    onpointerleave={handleHlPointerUp}
+  ></canvas>
+  <div class="pres-hl-dock">
+    <button
+      type="button"
+      class="pw-btn"
+      class:accent={highlighterMode}
+      title="Highlighter Pen (H)"
+      onclick={() => {
+        highlighterMode = !highlighterMode;
+        if (highlighterMode) {
+          laserMode = false;
+          inkMode = false;
+        }
+      }}
+    >
+      🖍 Highlighter (H)
+    </button>
+    {#if highlighterMode}
+      {#each ['#fde047', '#6ee7b7', '#f9a8d4', '#fdba74'] as col}
+        <button
+          type="button"
+          class="hl-dot"
+          class:active={highlighterColor === col}
+          style="background:{col};"
+          aria-label="Highlighter color {col}"
+          onclick={() => (highlighterColor = col)}
+        ></button>
+      {/each}
+      <button type="button" class="pw-btn" onclick={clearHighlighterCanvas}>Clear</button>
+    {/if}
+  </div>
+{/if}
+
+<!-- Present Mode GPU Morph Overlay (aligned precisely over .pres-stage-wrap) -->
+{#if presenting && morphOverlay && morphOverlay.target === 'present' && presentStageRect}
+  <div
+    class="morph-stage-overlay is-present"
+    style="left:{presentStageRect.left}px; top:{presentStageRect.top}px; width:{presentStageRect.width}px; height:{presentStageRect.height}px; {morphOverlay.bgStyle}"
+  >
+    {#each morphOverlay.items as item (item.key)}
+      {@const refEl = item.toEl ?? item.fromEl}
+      {#if refEl}
+        <div
+          class="morph-clone"
+          style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
+          use:animateMorphElement={{ item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: presentStageRect.width }}
+        >
+          {#if refEl.kind === 'image' && refEl.filename}
+            <img src={resolveImageAssetUrl(refEl as unknown as SlideElement)} alt={refEl.filename} class="morph-img" />
+          {:else if refEl.kind === 'web_embed'}
+            <div class="morph-web-pill">🌐 {refEl.title || refEl.url}</div>
+          {:else}
+            <div class="morph-txt" style="font-family:{sanitizeSlideFontFamily(refEl.font_family)}; font-weight:{refEl.bold ? 700 : 400}; text-align:{refEl.align || 'left'};">
+              {refEl.text || refEl.title || ''}
+            </div>
+          {/if}
         </div>
-      {:else}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      {/if}
+    {/each}
+  </div>
+{/if}
+
+<!-- Present Mode Live Interactive Website Embeds (with Floating Full-Size Demo Toggle) -->
+{#if presenting && !showPresenterGrid && screenBlank === 'none' && activeWebEmbeds.length > 0 && presentStageRect && !fullSizeWebEl}
+  <div
+    class="present-web-layer"
+    style="left:{presentStageRect.left}px; top:{presentStageRect.top}px; width:{presentStageRect.width}px; height:{presentStageRect.height}px;"
+  >
+    {#each activeWebEmbeds as wel (wel.id)}
+      {@const safeUrl = sanitizeWebUrl(wel.url || '')}
+      {@const zScale = Math.max(0.5, Math.min(1.25, wel.zoom ?? 1))}
       <div
-        class="pres-stage-wrap"
-        class:cursor-laser={laserMode}
-        class:cursor-ink={inkMode}
-        onpointermove={handlePresenterPointerMove}
-        onpointerdown={handlePresenterPointerDown}
-        onpointerup={() => (inkDrawing = false)}
-        onpointerleave={() => {
-          inkDrawing = false;
-          laserPos = null;
-        }}
+        class="present-web-frame"
+        style="left:{wel.x}%; top:{wel.y}%; width:{wel.w}%; height:{wel.h}%; transform: rotate({wel.rotation ?? 0}deg);"
       >
-        {#key activeSlide.id}
-          <div
-            class="pres-anim tr-{activeSlide.transition || 'fade'}"
-            style="animation-duration: {activeSlide.transition_ms ?? 420}ms;"
-          >
-            <SlideCanvas
-              slide={activeSlide}
-              theme={activeTheme}
-              slideNumber={activeSlideIdx + 1}
-              totalSlides={slides.length}
-              {revealStep}
-              readonly={true}
-            />
-          </div>
-        {/key}
-
-        <canvas bind:this={inkCanvasEl} class="ink-layer" width="1280" height="720"></canvas>
-
-        {#if laserMode && laserPos}
-          <div class="laser-dot" style="left:{laserPos.x}px; top:{laserPos.y}px;"></div>
-        {/if}
-
-        {#if screenBlank !== 'none'}
-          <button
-            type="button"
-            class="blank-curtain"
-            class:is-white={screenBlank === 'white'}
-            onclick={() => (screenBlank = 'none')}
-          >
-            Click or press Esc / {screenBlank === 'black' ? 'B' : 'W'} to resume
-          </button>
+        <div class="present-web-float">
+          <button type="button" class="pw-btn" title="Expand to 100% Full-Size Demo" onclick={() => (fullSizeWebElId = wel.id)}>⛶ Full-Size</button>
+          <button type="button" class="pw-btn" title="Reload live website" onclick={() => reloadWebEmbed(wel.id)}>↻</button>
+          <button type="button" class="pw-btn" title="Site blocked? Open Native Overlay Window" onclick={() => void openNativeWebOverlay(safeUrl, wel.title || 'Live Web')}>↗ Overlay</button>
+        </div>
+        {#if safeUrl}
+          {#key `pres_${wel.id}_${webReloadNonce[wel.id] ?? 0}`}
+            <iframe
+              src={safeUrl}
+              title={wel.title || 'Live Website'}
+              class="web-iframe"
+              style="width:{(100 / zScale).toFixed(2)}%; height:{(100 / zScale).toFixed(2)}%; transform: scale({zScale});"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+            ></iframe>
+          {/key}
+        {:else}
+          <div class="web-invalid">Invalid URL</div>
         {/if}
       </div>
+    {/each}
+  </div>
+{/if}
 
-      {#if showPresenterNotes}
-        <aside class="pres-side">
-          <div class="pres-next-box">
-            <span class="pres-sub-lbl">Next Slide</span>
-            {#if nextSlide}
-              <SlideCanvas slide={nextSlide} theme={activeTheme} mini={true} readonly={true} />
-            {:else}
-              <div class="pres-end-card">End of Presentation</div>
-            {/if}
-          </div>
-          <div class="pres-notes-box">
-            <span class="pres-sub-lbl">Speaker Notes</span>
-            <p class="pres-notes-text">{activeSlide.notes || 'No speaker notes for this slide.'}</p>
-          </div>
-        </aside>
-      {/if}
-      {/if}
+<!-- Full-Size Live Web Demo Mode (100% Fullscreen over Slide without Leaving Juno) -->
+{#if presenting && fullSizeWebEl}
+  {@const safeUrl = sanitizeWebUrl(fullSizeWebEl.url || '')}
+  <div class="fullsize-web-overlay">
+    <div class="fullsize-web-hud">
+      <span class="fs-url">🌐 {fullSizeWebEl.title || safeUrl}</span>
+      <div class="fs-acts">
+        <button type="button" class="pw-btn" onclick={() => reloadWebEmbed(fullSizeWebEl.id)}>↻ Reload</button>
+        <button type="button" class="pw-btn" onclick={() => void openNativeWebOverlay(safeUrl, fullSizeWebEl.title || 'Live Web')}>↗ Native Overlay</button>
+        <button type="button" class="pw-btn accent" onclick={() => (fullSizeWebElId = null)}>← Back to Slide (Esc)</button>
+      </div>
     </div>
+    {#if safeUrl}
+      {#key `fs_${fullSizeWebEl.id}_${webReloadNonce[fullSizeWebEl.id] ?? 0}`}
+        <iframe
+          src={safeUrl}
+          title={fullSizeWebEl.title || 'Full-Size Live Demo'}
+          class="fullsize-iframe"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+        ></iframe>
+      {/key}
+    {/if}
   </div>
 {/if}
 
@@ -3092,14 +4591,6 @@
   .thumb-card.is-hidden,
   .sorter-card.is-hidden {
     opacity: 0.48;
-  }
-  .rib-chk {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 11px;
-    color: var(--muted);
-    cursor: pointer;
   }
   .sorter-grid {
     width: 100%;
@@ -3121,52 +4612,53 @@
   .sorter-card.active {
     border-color: var(--accent, #f97316);
   }
-  .pres-jump-grid {
-    width: 100%;
-    height: 100%;
-    overflow-y: auto;
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 16px;
-    align-content: start;
-    padding: 8px;
-  }
-  .pres-jump-card {
-    background: rgba(15, 23, 42, 0.85);
-    border: 1.5px solid rgba(255, 255, 255, 0.16);
-    border-radius: 12px;
-    padding: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    color: #f8fafc;
-    font-size: 12px;
-    text-align: left;
-    cursor: pointer;
-  }
-  .pres-jump-card.active {
-    border-color: #38bdf8;
-  }
-  .blank-curtain {
-    position: absolute;
-    inset: 0;
-    z-index: 60;
-    background: #000000;
-    color: rgba(255, 255, 255, 0.45);
-    border-radius: 12px;
-    font-size: 12px;
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    padding-bottom: 18px;
-    cursor: pointer;
-  }
-  .blank-curtain.is-white {
-    background: #ffffff;
-    color: rgba(0, 0, 0, 0.45);
-  }
   .slides-print-sheet {
     display: none;
+  }
+  /* 4:3 Standard Aspect Ratio Support across Editor, Presenter View & Print */
+  :global(.aspect-4-3 .slide-stage) {
+    aspect-ratio: 4 / 3 !important;
+  }
+  .pres-hl-canvas {
+    position: fixed;
+    z-index: 244;
+    pointer-events: none;
+    border-radius: 12px;
+  }
+  .pres-hl-canvas.active {
+    pointer-events: auto;
+    cursor: crosshair;
+  }
+  .pres-hl-dock {
+    position: fixed;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    z-index: 252;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(10px);
+  }
+  .hl-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    padding: 0;
+  }
+  .hl-dot.active {
+    border-color: #ffffff;
+    transform: scale(1.15);
+  }
+  @page juno-slide-landscape {
+    size: landscape;
+    margin: 0;
   }
   @media print {
     .slides-studio {
@@ -3174,10 +4666,24 @@
     }
     .slides-print-sheet {
       display: block !important;
+      background: #000000;
     }
     .print-slide-page {
+      page: juno-slide-landscape;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      page-break-after: always;
       break-after: page;
-      margin-bottom: 16px;
+      padding: 0;
+      margin: 0;
+      box-sizing: border-box;
+    }
+    .print-slide-page:last-child {
+      page-break-after: auto;
+      break-after: auto;
     }
   }
   .deck-rail,
@@ -3403,7 +4909,7 @@
   }
   .stage-frame {
     position: relative;
-    width: min(100%, 920px);
+    width: 100%;
   }
   .stage-grid-overlay {
     position: absolute;
@@ -3585,237 +5091,344 @@
     font-style: italic;
   }
 
-  /* Gallery Modal */
-  .modal-backdrop {
-    position: fixed;
+  /* Morph Inspector & GPU Morph Layer */
+  .morph-lbl-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .morph-hint-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--brand, #f97316);
+    background: rgba(var(--accent-rgb), 0.14);
+    border-radius: 7px;
+    padding: 4px 8px;
+  }
+  .morph-stage-overlay {
+    position: absolute;
     inset: 0;
-    z-index: 100;
-    background: var(--modal-backdrop, rgba(8, 12, 22, 0.65));
+    z-index: 52;
+    border-radius: 12px;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .morph-stage-overlay.is-present {
+    position: fixed;
+    inset: auto;
+    z-index: 248;
+  }
+  .morph-clone {
+    position: absolute;
+    box-sizing: border-box;
+    border-radius: 8px;
+    overflow: hidden;
+    will-change: left, top, width, height, transform, opacity;
+  }
+  .morph-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .morph-txt {
+    width: 100%;
+    height: 100%;
+    padding: 4px 6px;
+    white-space: pre-wrap;
+    overflow: hidden;
+    line-height: 1.28;
+  }
+  .morph-web-pill {
+    width: 100%;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 20px;
-  }
-  .modal-card {
-    width: min(720px, 95vw);
-    max-height: 82vh;
-    border-radius: 22px;
-    background: var(--modal-surface, rgba(var(--panel-rgb), 0.94));
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .modal-head {
-    padding: 16px 18px;
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-  }
-  .modal-title {
-    margin: 0;
-    font-size: 18px;
-  }
-  .modal-sub {
-    margin: 4px 0 0;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .gal-grid {
-    padding: 16px 18px;
-    overflow-y: auto;
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 12px;
-  }
-  .gal-card {
-    border-radius: 14px;
-    padding: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    cursor: pointer;
-    color: var(--ink);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-  }
-  .gal-card:hover {
-    border-color: var(--accent, #f97316);
-  }
-  .gal-thumb {
-    width: 100%;
-    height: 104px;
-    object-fit: cover;
+    font-size: 13px;
+    font-weight: 600;
+    border: 1.5px solid rgba(var(--accent-rgb), 0.45);
     border-radius: 8px;
   }
-  .gal-name {
-    font-size: 11.5px;
+
+  /* Live Website Embed (`web_embed`) Editor & Present Mode */
+  .web-embed-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 32;
+    overflow: hidden;
+    border-radius: 12px;
+  }
+  .web-embed-card {
+    position: absolute;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--panel, #0f172a);
+    border: 1.5px solid rgba(var(--accent-rgb), 0.4);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+  }
+  .web-embed-card.selected {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+  .web-chrome {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 7px;
+    background: var(--panel, #0f172a);
+    color: var(--ink);
+    border-bottom: 1px solid rgba(var(--accent-rgb), 0.22);
+    cursor: grab;
+    flex-shrink: 0;
+  }
+  .web-dot {
+    font-size: 11px;
+  }
+  .web-url-pill {
+    flex: 1;
+    min-width: 0;
+    font-size: 10.5px;
+    font-family: Consolas, monospace;
+    color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-
-  /* Pro Presenter Overlay */
-  .presenter-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    background: #050811;
-    color: #f8fafc;
-    display: flex;
-    flex-direction: column;
+  .web-act {
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(var(--accent-rgb), 0.14);
+    color: var(--ink);
+    cursor: pointer;
+    white-space: nowrap;
   }
-  .pres-hud {
-    padding: 10px 18px;
+  .web-act.is-live {
+    background: var(--brand, #f97316);
+    color: var(--brand-ink, #fff);
+    font-weight: 600;
+  }
+  .web-act.del {
+    color: #ef4444;
+  }
+  .web-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  .web-iframe {
+    border: none;
+    transform-origin: top left;
+    display: block;
+    background: #ffffff;
+  }
+  .web-drag-shield {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    background: transparent;
+    cursor: grab;
+  }
+  .web-invalid {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+    text-align: center;
+    font-size: 12px;
+    color: #ef4444;
+    background: var(--panel);
+  }
+  .web-fallback-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    background: rgba(15, 23, 42, 0.85);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-  }
-  .pres-left,
-  .pres-center,
-  .pres-right {
-    display: flex;
-    align-items: center;
     gap: 8px;
-  }
-  .pres-badge {
-    font-size: 12px;
-    font-weight: 700;
-    color: #38bdf8;
-  }
-  .pres-timer {
-    font-family: Consolas, monospace;
-    font-size: 13px;
     padding: 3px 8px;
-    border-radius: 6px;
-    background: rgba(255, 255, 255, 0.08);
+    font-size: 10px;
+    background: var(--panel);
+    color: var(--muted);
+    border-top: 1px solid rgba(var(--accent-rgb), 0.2);
+    flex-shrink: 0;
   }
-  .pres-btn {
-    background: rgba(255, 255, 255, 0.1);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    color: #f8fafc;
-    border-radius: 8px;
-    padding: 5px 10px;
-    font-size: 12px;
+  .web-fallback-btn {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--brand, #f97316);
     cursor: pointer;
   }
-  .pres-btn.active {
-    background: rgba(249, 115, 22, 0.35);
-    border-color: #f97316;
-  }
-  .pres-btn.exit {
-    border-color: rgba(239, 68, 68, 0.55);
-  }
-  .pres-btn:disabled {
-    opacity: 0.35;
-    cursor: default;
-  }
-  .pres-main {
-    flex: 1;
-    min-height: 0;
-    padding: 18px 24px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 20px;
-  }
-  .pres-stage-wrap {
-    position: relative;
-    flex: 1;
-    max-width: min(1160px, 76vw);
-  }
-  .pres-stage-wrap.cursor-laser {
-    cursor: none;
-  }
-  .pres-stage-wrap.cursor-ink {
-    cursor: crosshair;
-  }
-  .ink-layer {
+  .web-rz-handle {
     position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    z-index: 30;
-  }
-  .laser-dot {
-    position: absolute;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: radial-gradient(circle, #ffffff 0%, #ef4444 45%, rgba(239, 68, 68, 0) 75%);
-    box-shadow: 0 0 18px 6px rgba(239, 68, 68, 0.85);
-    transform: translate(-50%, -50%);
-    pointer-events: none;
-    z-index: 40;
-  }
-  .pres-side {
-    width: 280px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    align-self: stretch;
-  }
-  .pres-next-box,
-  .pres-notes-box {
-    background: rgba(15, 23, 42, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 14px;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .pres-notes-box {
-    flex: 1;
-    overflow-y: auto;
-  }
-  .pres-sub-lbl {
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: #94a3b8;
-  }
-  .pres-end-card {
-    aspect-ratio: 16 / 9;
-    border-radius: 6px;
-    background: rgba(255, 255, 255, 0.05);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 12px;
-    color: #94a3b8;
-  }
-  .pres-notes-text {
-    margin: 0;
-    font-size: 13.5px;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    color: #e2e8f0;
+    right: 0;
+    bottom: 0;
+    width: 13px;
+    height: 13px;
+    background: var(--brand, #f97316);
+    border-top-left-radius: 4px;
+    cursor: nwse-resize;
+    z-index: 8;
   }
 
-  /* Slide Transitions */
-  .pres-anim.tr-fade {
-    animation: slideFadeIn ease-out;
+  /* Insert Live Web Modal */
+  .web-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 265;
+    background: var(--modal-backdrop, rgba(6, 10, 20, 0.72));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
   }
-  .pres-anim.tr-slide {
-    animation: slideMoveIn ease-out;
+  .web-modal {
+    width: min(520px, 94vw);
+    border-radius: 18px;
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    border: 1px solid rgba(var(--accent-rgb), 0.3);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
-  .pres-anim.tr-zoom {
-    animation: slideZoomIn ease-out;
+  .web-modal-head {
+    padding: 14px 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
   }
-  @keyframes slideFadeIn {
-    from { opacity: 0; }
-    to { opacity: 1; }
+  .web-modal-head h3 {
+    margin: 0;
+    font-size: 17px;
   }
-  @keyframes slideMoveIn {
-    from { opacity: 0; transform: translateX(48px); }
-    to { opacity: 1; transform: translateX(0); }
+  .web-modal-sub {
+    margin: 3px 0 0;
+    font-size: 11.5px;
+    color: var(--muted);
   }
-  @keyframes slideZoomIn {
-    from { opacity: 0; transform: scale(0.92); }
-    to { opacity: 1; transform: scale(1); }
+  .web-modal-body {
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .web-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .web-err {
+    font-size: 11.5px;
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.38);
+    border-radius: 8px;
+    padding: 7px 10px;
+  }
+  .web-modal-foot {
+    padding: 12px 18px;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  /* Present Mode Live Web & Full-Size Demo Mode */
+  .present-web-layer {
+    position: fixed;
+    z-index: 245;
+    pointer-events: none;
+    overflow: hidden;
+    border-radius: 12px;
+  }
+  .present-web-frame {
+    position: absolute;
+    pointer-events: auto;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1.5px solid rgba(var(--accent-rgb), 0.35);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    background: #ffffff;
+  }
+  .present-web-float {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 12;
+    display: flex;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.84);
+    backdrop-filter: blur(8px);
+    opacity: 0.72;
+    transition: opacity 0.18s ease;
+  }
+  .present-web-frame:hover .present-web-float {
+    opacity: 1;
+  }
+  .pw-btn {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pw-btn.accent {
+    background: var(--brand, #f97316);
+    color: var(--brand-ink, #ffffff);
+    border-color: transparent;
+    font-weight: 600;
+  }
+  .fullsize-web-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 290;
+    background: #050811;
+    display: flex;
+    flex-direction: column;
+  }
+  .fullsize-web-hud {
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: rgba(15, 23, 42, 0.94);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    color: #f8fafc;
+  }
+  .fs-url {
+    font-size: 12px;
+    font-family: Consolas, monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fs-acts {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+  .fullsize-iframe {
+    flex: 1;
+    width: 100%;
+    border: none;
+    background: #ffffff;
   }
 
   @media (max-width: 1120px) {

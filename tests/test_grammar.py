@@ -247,3 +247,218 @@ def test_phase3_viterbi_pos_tagger_and_pos_backed_grammar_rules(tmp_path: Path):
     }.issubset(h_rules)
 
 
+def test_english_five_bug_fixes(tmp_path: Path):
+    db = JunoDatabase(tmp_path / "en_fixes.db")
+    engine = GrammarEngine(db)
+
+    # 1. Sentence-initial proper names followed by TitleCase or initial are NOT flagged ("Paul Felippe" -> no "Haul")
+    proper = engine.check(
+        "Paul Felippe built the prototype. Maria J. Santos reviewed the capstone.",
+        dialect="en-US",
+    )
+    assert proper["counts"]["spelling"] == 0, f"Unexpected spelling flags: {proper['findings']}"
+
+    # 2. Lowercase acronyms flagged as capitalization (`AI`, `VR`, ...), NEVER unknown spelling
+    acronyms = engine.check(
+        "We use ai, vr, ar, ui, ux, api, sql, pdf, cpu, gpu, and ram locally.",
+        dialect="en-US",
+    )
+    assert acronyms["counts"]["spelling"] == 0
+    acr_findings = {
+        f["original"]: f["replacements"][0]
+        for f in acronyms["findings"]
+        if f["rule_id"] == "gram_acronym_cap"
+    }
+    assert acr_findings == {
+        "ai": "AI",
+        "vr": "VR",
+        "ar": "AR",
+        "ui": "UI",
+        "ux": "UX",
+        "api": "API",
+        "sql": "SQL",
+        "pdf": "PDF",
+        "cpu": "CPU",
+        "gpu": "GPU",
+        "ram": "RAM",
+    }
+
+    # 3. Everyday & tech roots recognized with zero spelling false positives
+    vocab_text = (
+        "Our startup built an offline frontend and backend workspace for the hackathon capstone, "
+        "hosting a workflow dataset to diversify the portfolio and capture the gist."
+    )
+    vocab_res = engine.check(vocab_text, dialect="en-US")
+    assert vocab_res["counts"]["spelling"] == 0, f"Unexpected vocab flags: {vocab_res['findings']}"
+
+    # 4. Refined comma splice: introductory phrases NOT false-flagged, real splices still caught
+    intro_ok = engine.check(
+        "During my time there, I learned a lot. Exploring VR, they discussed the roadmap. "
+        "With a focus on VR, they discussed next steps.",
+        dialect="en-US",
+    )
+    assert not any(f["rule_id"] == "pos_comma_splice" for f in intro_ok["findings"])
+
+    real_splice = engine.check("The team built the demo, they shipped it Monday.", dialect="en-US")
+    assert any(f["rule_id"] == "pos_comma_splice" for f in real_splice["findings"])
+
+    # 5. Mid-sentence caps after comma, missing `as`, standalone `Which <verb>` fragment,
+    #    `with partnership with`, and `there <noun>` -> `their`
+    combo = engine.check(
+        "With partnership with the startup, The sessions expanded. "
+        "As well providing hosting for there portfolio. "
+        "Which helped the team grow.",
+        dialect="en-US",
+    )
+    rules = {f["rule_id"]: f for f in combo["findings"]}
+    assert "gram_in_partnership_with" in rules
+    assert rules["gram_in_partnership_with"]["replacements"] == ["In partnership with"]
+    assert "gram_mid_sentence_cap" in rules
+    assert rules["gram_mid_sentence_cap"]["original"] == "The"
+    assert rules["gram_mid_sentence_cap"]["replacements"] == ["the"]
+    assert "gram_as_well_as" in rules
+    assert rules["gram_as_well_as"]["replacements"] == ["As well as providing"]
+    assert "pos_homophone_there_their" in rules
+    assert rules["pos_homophone_there_their"]["replacements"] == ["their"]
+    assert "pos_which_fragment" in rules
+    assert "This" in rules["pos_which_fragment"]["replacements"]
+
+    # Interrogative "Which helps more?" must NOT be flagged as a fragment
+    q_ok = engine.check("Which helps more?", dialect="en-US")
+    assert not any(f["rule_id"] == "pos_which_fragment" for f in q_ok["findings"])
+
+
+def test_multilang_tagalog_grammar_checker(tmp_path: Path):
+    engine = GrammarEngine(JunoDatabase(tmp_path / "tl.db"))
+    text = (
+        "Tumakbo siya ng mabilis at kain ng kain. Kumain siya nang kanin. "
+        "Ako din ay pupunta at salamat rin. May ako bagong plano at mayroon bahay. "
+        "Kong pupunta ka, gusto kung sumama sa maganda na bahay araw araw habang nagaaral."
+    )
+    res = engine.check(text, lang="tl")
+    assert res["used_ai"] is False
+    assert res["lang"] == "tl"
+    rules = {f["rule_id"] for f in res["findings"]}
+    assert {
+        "tl_ng_nang_adverb",
+        "tl_ng_nang_repeat",
+        "tl_nang_ng_object",
+        "tl_din_rin",
+        "tl_rin_din",
+        "tl_may_mayroon",
+        "tl_mayroon_linker",
+        "tl_kong_kung",
+        "tl_kung_kong",
+        "tl_linker_ng",
+        "tl_reduplication_hyphen",
+        "tl_prefix_hyphen",
+    }.issubset(rules)
+
+
+def test_multilang_hiligaynon_grammar_checker(tmp_path: Path):
+    engine = GrammarEngine(JunoDatabase(tmp_path / "hil.db"))
+    text = (
+        "Wala magakaon ang bata kag indi sang tubig. "
+        "Nagakaon ako sa kan-on kag nagkadto ako sang balay. "
+        "Gid matahum ang gabi kung mabugat ang bag."
+    )
+    res = engine.check(text, lang="hil")
+    assert res["used_ai"] is False
+    assert res["lang"] == "hil"
+    rules = {f["rule_id"] for f in res["findings"]}
+    assert {
+        "hil_wala_indi",
+        "hil_indi_wala",
+        "hil_sa_to_sang",
+        "hil_sang_to_sa",
+        "hil_post_head_gid",
+        "hil_kon_kung",
+        "hil_glottal_hyphen",
+    }.issubset(rules)
+    repls = {r for f in res["findings"] for r in f["replacements"]}
+    assert "gab-i" in repls
+    assert "mabug-at" in repls
+    assert "kon" in repls
+
+
+def test_multilang_spanish_grammar_checker(tmp_path: Path):
+    engine = GrammarEngine(JunoDatabase(tmp_path / "es.db"))
+    text = (
+        "Voy a el parque cerca de el museo. "
+        "El casa y la libro están por hay. Ahí muchos problemas. "
+        "Como estas? Si, tu eres mas grande y el es feliz."
+    )
+    res = engine.check(text, lang="es")
+    assert res["used_ai"] is False
+    assert res["lang"] == "es"
+    rules = {f["rule_id"] for f in res["findings"]}
+    assert {
+        "es_contraction_al",
+        "es_contraction_del",
+        "es_article_agreement",
+        "es_hay_to_ahi",
+        "es_hay_ahi_ay",
+        "es_missing_open_question",
+        "es_accent_si",
+        "es_accent_tu",
+        "es_accent_mas",
+        "es_accent_el",
+    }.issubset(rules)
+
+    # Classic exceptions like "el problema" and "el agua" must NOT be false-flagged
+    ok_es = engine.check("El problema y el agua están listos.", lang="es")
+    assert not any(f["rule_id"] == "es_article_agreement" for f in ok_es["findings"])
+
+
+def test_multilang_french_grammar_checker(tmp_path: Path):
+    engine = GrammarEngine(JunoDatabase(tmp_path / "fr.db"))
+    text = (
+        "Je aime le ami de le voisin et je vais à le marché. "
+        "Il à mangé a Paris. Ou est se livre? Il et prêt à ce lever!"
+    )
+    res = engine.check(text, lang="fr")
+    assert res["used_ai"] is False
+    assert res["lang"] == "fr"
+    rules = {f["rule_id"] for f in res["findings"]}
+    assert {
+        "fr_elision",
+        "fr_contraction_du",
+        "fr_contraction_au",
+        "fr_a_avoir",
+        "fr_a_preposition",
+        "fr_ou_accent",
+        "fr_se_ce",
+        "fr_et_est",
+        "fr_ce_se",
+        "fr_punct_space",
+    }.issubset(rules)
+
+    # Aspirate-h ("le héros") must NOT be elided
+    ok_fr = engine.check("Le héros arrive !", lang="fr")
+    assert not any(f["rule_id"] == "fr_elision" for f in ok_fr["findings"])
+
+
+def test_multilang_japanese_grammar_checker(tmp_path: Path):
+    engine = GrammarEngine(JunoDatabase(tmp_path / "ja.db"))
+    text = (
+        "私わご飯お食べます。学校にに行きます。"
+        "今日はとても楽しいだ。「未完成の引用"
+    )
+    res = engine.check(text, lang="ja")
+    assert res["used_ai"] is False
+    assert res["lang"] == "ja"
+    rules = {f["rule_id"] for f in res["findings"]}
+    assert {
+        "ja_wa_ha",
+        "ja_o_wo",
+        "ja_doubled_particle",
+        "ja_style_mix",
+        "ja_unmatched_bracket",
+    }.issubset(rules)
+
+    # Consistent polite Japanese with matched brackets must have 0 findings
+    ok_ja = engine.check("私はご飯を食べます。「おいしい」と言いました。", lang="ja")
+    assert ok_ja["counts"]["total"] == 0
+
+
+

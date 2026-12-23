@@ -31,6 +31,7 @@ ENCLITIC_MATRIX: dict[str, dict[str, Any]] = {
     "din": {"slot": 3, "tl": "din", "hil": "man", "en": "also", "role": "additive"},
     "rin": {"slot": 3, "tl": "rin", "hil": "man", "en": "also", "role": "additive"},
     "naman": {"slot": 3, "tl": "naman", "hil": "man", "en": "also", "role": "contrastive"},
+    "gihapon": {"slot": 3, "tl": "pa rin", "hil": "gihapon", "en": "still", "role": "continuative"},
     "gali": {"slot": 4, "tl": "pala", "hil": "gali", "en": "actually", "role": "mirative"},
     "pala": {"slot": 4, "tl": "pala", "hil": "gali", "en": "actually", "role": "mirative"},
     "kuno": {"slot": 4, "tl": "daw", "hil": "kuno", "en": "reportedly", "role": "evidential"},
@@ -136,10 +137,31 @@ class MorphFeatureVector:
 
 
 def _strip_redup(stem: str) -> tuple[str, str] | None:
-    """Detect Tagalog/Hiligaynon CV- or V-reduplication; return `(base_stem, redup_tag)` or None."""
-    if len(stem) >= 4 and stem[0] in "aeiou" and stem[0] == stem[1]:
+    """Detect Tagalog/Hiligaynon V-, CV-, ngV-, and consonant-cluster C1V-reduplication.
+
+    Examples:
+    - `aaral` -> `('aral', 'REDUP(a-)')`
+    - `babasa` -> `('basa', 'REDUP(ba-)')`
+    - `tatrabaho` -> `('trabaho', 'REDUP(ta-)')`
+    - `paplano` -> `('plano', 'REDUP(pa-)')`
+    - `ngingiti` -> `('ngiti', 'REDUP(ngi-)')`
+    """
+    vowels = "aeiou"
+    if len(stem) >= 4 and stem[0] in vowels and stem[0] == stem[1]:
         return stem[1:], f"REDUP({stem[0]}-)"
+    if len(stem) >= 6 and stem[:3] == stem[3:6] and stem.startswith("ng"):
+        return stem[3:], f"REDUP({stem[:3]}-)"
     if len(stem) >= 5 and stem[:2] == stem[2:4]:
+        return stem[2:], f"REDUP({stem[:2]}-)"
+    # Consonant-cluster CV-reduplication: C1 + V + C1 + C2 + V... (`tatrabaho -> trabaho`, `paplano -> plano`)
+    if (
+        len(stem) >= 5
+        and stem[0] not in vowels
+        and stem[1] in vowels
+        and stem[2] == stem[0]
+        and stem[3] not in vowels
+        and stem[4] == stem[1]
+    ):
         return stem[2:], f"REDUP({stem[:2]}-)"
     return None
 

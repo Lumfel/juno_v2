@@ -17,6 +17,7 @@ Strictly enforces rules.md & phase.md (Phase 5):
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import math
 import re
@@ -25,12 +26,37 @@ from typing import Any, Literal
 
 from .db import JunoDatabase
 from .dictionary import OfflineDictionary
+from .grammar_multilang import MULTILANG_CODES, check_multilang
 from .grammar_nlp import SymSpellIndex, ViterbiPOSTagger, analyze_pos_grammar
 
 DialectCode = Literal["en-US", "en-GB"]
+GrammarLangCode = Literal["en", "tl", "hil", "es", "fr", "ja"]
 RegisterCode = Literal["formal", "casual"]
 FindingCategory = Literal["spelling", "grammar", "style", "dialect"]
 UiGroup = Literal["grammar", "clarity", "delivery", "dialect"]
+
+# Lowercase acronyms that should be flagged for capitalization (never unknown spelling)
+_LOWERCASE_ACRONYMS: dict[str, str] = {
+    "ai": "AI",
+    "vr": "VR",
+    "ar": "AR",
+    "ui": "UI",
+    "ux": "UX",
+    "api": "API",
+    "sql": "SQL",
+    "pdf": "PDF",
+    "cpu": "CPU",
+    "gpu": "GPU",
+    "ram": "RAM",
+}
+
+# Function/common words that should NOT be capitalized right after a comma (when followed by a lowercase word)
+_MID_SENTENCE_CAP_RE = re.compile(
+    r",\s+(The|A|An|And|But|Or|So|Yet|For|Nor|In|On|At|To|Of|By|With|From|As|That|This|These|Those|"
+    r"Which|Who|When|While|Where|Because|Although|However|Therefore|Meanwhile|Instead|Then|There|"
+    r"Their|They|We|He|She|It|You|Our|My|Your|His|Her|Its)\s+(?=[a-z][a-z'-]*\b)"
+)
+_SENTENCE_START_PROPER_FOLLOW_RE = re.compile(r"^[ \t]+(?:[A-Z]\.(?=\s|$)|[A-Z][a-zA-Z'-]+\b)")
 
 CATEGORY_COLORS: dict[FindingCategory, str] = {
     "spelling": "#ef4444",  # Red
@@ -892,7 +918,7 @@ _AN_EXCEPTIONS = {
 _A_EXCEPTIONS_PREFIXES = (
     "uni", "use", "usu", "uti", "eu", "ew", "uk", "ufo", "uran", "urin", "utop",
 )
-_A_EXCEPTIONS_EXACT = {"one", "once", "ones", "ouija"}
+_A_EXCEPTIONS_EXACT = {"one", "once", "ones", "ouija", "ui", "ux"}
 
 # Predicate adjectives commonly following `be` that are NOT passive voice
 _PASSIVE_ADJECTIVE_EXCLUSIONS = {
@@ -994,6 +1020,7 @@ _GRAMMAR_PHRASE_RULES: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     (re.compile(r"\buse to\b", re.IGNORECASE), "Use 'used to' when referring to a past habit.", "used to", "gram_use_to"),
     (re.compile(r"\b(better|worse|more|less|bigger|smaller|faster|slower|greater|higher|lower|older|younger|stronger|weaker) then\b", re.IGNORECASE), "Use 'than' for comparisons.", "{0} than", "gram_then_than"),
     (re.compile(r"\bfor all intensive purposes\b", re.IGNORECASE), "The standard idiom is 'for all intents and purposes'.", "for all intents and purposes", "gram_intents_purposes"),
+    (re.compile(r"\bwith partnership with\b", re.IGNORECASE), "Use the standard idiom 'in partnership with'.", "in partnership with", "gram_in_partnership_with"),
     (re.compile(r"\bi is\b", re.IGNORECASE), "Subject–verb agreement: use 'I am'.", "I am", "gram_sva_i_is"),
     (re.compile(r"\bi are\b", re.IGNORECASE), "Subject–verb agreement: use 'I am'.", "I am", "gram_sva_i_are"),
     (re.compile(r"\b(he|she|it) are\b", re.IGNORECASE), "Subject–verb agreement: singular subject takes 'is'.", "{0} is", "gram_sva_sg_are"),
@@ -1244,15 +1271,25 @@ _HONORIFIC_ABBREVS = {
 }
 
 
+_SENT_BREAK_RE = re.compile(r"[.!?][ \t]+|\n+")
+_PREV_ABBREV_RE = re.compile(r"\b([A-Za-z]{1,5})$")
+
+
 def _find_sentence_starts(src: str) -> set[int]:
-    """Return code-point indices of true sentence starts, ignoring honorifics like 'Mr. Gray'."""
+    """Return code-point indices of true sentence starts, ignoring honorifics ('Mr. Gray') and middle initials ('Maria J. Santos')."""
     starts = {0}
-    for sm in re.finditer(r"[.!?][ \t]+|\n+", src):
+    for sm in _SENT_BREAK_RE.finditer(src):
         if sm.group(0).startswith("."):
-            before = src[: sm.start()]
-            m_prev = re.search(r"\b([A-Za-z]{1,5})$", before)
-            if m_prev and m_prev.group(1).lower() in _HONORIFIC_ABBREVS:
-                continue
+            pos = sm.start()
+            before = src[max(0, pos - 12) : pos]
+            m_prev = _PREV_ABBREV_RE.search(before)
+            if m_prev:
+                tok = m_prev.group(1)
+                if tok.lower() in _HONORIFIC_ABBREVS:
+                    continue
+                # Single capital letter initial (e.g. "Maria J. Santos")
+                if len(tok) == 1 and tok.isupper():
+                    continue
         starts.add(sm.end())
     return starts
 
@@ -1267,29 +1304,71 @@ def _build_utf16_offset_map(src: str) -> list[int]:
     return offsets
 
 
+class _SentenceIndex:
+    """Precomputed O(N) sentence boundary index supporting O(log S) lookups via `bisect`."""
+
+    __slots__ = ("_src", "_starts", "_ends", "_n")
+
+    def __init__(self, src: str) -> None:
+        self._src = src
+        self._n = len(src)
+        starts: list[int] = []
+        ends: list[int] = []
+        n = self._n
+        cur_start = 0
+        i = 0
+        while i < n:
+            ch = src[i]
+            if ch == "\n":
+                s0 = cur_start
+                while s0 < i and src[s0].isspace():
+                    s0 += 1
+                starts.append(s0)
+                ends.append(i)
+                cur_start = i + 1
+                i += 1
+                continue
+            if ch in ".!?" and (i + 1 == n or src[i + 1].isspace()):
+                s0 = cur_start
+                while s0 < i + 1 and src[s0].isspace():
+                    s0 += 1
+                starts.append(s0)
+                ends.append(i + 1)
+                cur_start = i + 1
+                i += 1
+                continue
+            i += 1
+        if cur_start < n or not starts:
+            s0 = cur_start
+            while s0 < n and src[s0].isspace():
+                s0 += 1
+            starts.append(s0)
+            ends.append(n)
+        self._starts = starts
+        self._ends = ends
+
+    def bounds_for(self, start: int, end: int) -> tuple[int, int]:
+        if not self._starts:
+            return 0, self._n
+        idx = bisect.bisect_right(self._starts, start) - 1
+        if idx < 0:
+            idx = 0
+        s_start = self._starts[idx]
+        s_end = self._ends[idx]
+        if end > s_end:
+            e_idx = bisect.bisect_left(self._ends, end)
+            if e_idx < len(self._ends):
+                s_end = self._ends[e_idx]
+            else:
+                s_end = self._n
+        if s_start > start:
+            s_start = start
+        return s_start, s_end
+
+
 def _extract_sentence_bounds(src: str, start: int, end: int) -> tuple[int, int]:
     """Return `(sentence_start, sentence_end)` surrounding `[start, end]`."""
-    n = len(src)
-    s_start = 0
-    for i in range(max(0, start - 1), -1, -1):
-        if src[i] == "\n":
-            s_start = i + 1
-            break
-        if src[i] in ".!?" and i + 1 < n and src[i + 1].isspace():
-            s_start = i + 1
-            break
-    while s_start < start and src[s_start].isspace():
-        s_start += 1
-
-    s_end = n
-    for i in range(min(n, end), n):
-        if src[i] == "\n":
-            s_end = i
-            break
-        if src[i] in ".!?":
-            s_end = i + 1
-            break
-    return s_start, s_end
+    return _SentenceIndex(src).bounds_for(start, end)
 
 
 def _build_sentence_diff_ops(
@@ -1369,7 +1448,24 @@ class GrammarFinding:
     diff_ops: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "id": self.id,
+            "category": self.category,
+            "color": self.color,
+            "rule_id": self.rule_id,
+            "message": self.message,
+            "start": self.start,
+            "end": self.end,
+            "original": self.original,
+            "replacements": self.replacements,
+            "severity": self.severity,
+            "ui_group": self.ui_group,
+            "card_title": self.card_title,
+            "sentence_start": self.sentence_start,
+            "sentence_end": self.sentence_end,
+            "sentence_text": self.sentence_text,
+            "diff_ops": self.diff_ops,
+        }
 
 
 class GrammarEngine:
@@ -1419,17 +1515,29 @@ class GrammarEngine:
         self,
         text: str,
         *,
-        dialect: DialectCode = "en-US",
+        dialect: DialectCode | str = "en-US",
         register: RegisterCode = "formal",
+        lang: GrammarLangCode | str = "en",
     ) -> dict[str, Any]:
-        """Analyze `text` deterministically and return categorized findings + readability."""
-        if dialect not in ("en-US", "en-GB"):
+        """Analyze `text` deterministically and return categorized findings + readability.
+
+        Supports English (`en` with `en-US`/`en-GB` dialects) plus 5 deterministic 0-AI
+        languages (`tl`, `hil`, `es`, `fr`, `ja`) via `grammar_multilang.py`.
+        """
+        lang_norm = (lang or "en").strip().lower()
+        # Convenience: allow callers passing a multilang code in `dialect` directly
+        if lang_norm == "en" and isinstance(dialect, str) and dialect.strip().lower() in MULTILANG_CODES:
+            lang_norm = dialect.strip().lower()
+        if lang_norm not in ("en", *MULTILANG_CODES):
+            raise ValueError(f"Unsupported language '{lang}'. Expected 'en' or one of {MULTILANG_CODES}.")
+        if lang_norm == "en" and dialect not in ("en-US", "en-GB"):
             raise ValueError("Dialect must be 'en-US' or 'en-GB'.")
         if register not in ("formal", "casual"):
             raise ValueError("Register must be 'formal' or 'casual'.")
 
         src = text or ""
         utf16_map = _build_utf16_offset_map(src)
+        sentence_index = _SentenceIndex(src)
         personal_words = self._personal_words()
         findings: list[GrammarFinding] = []
         covered_spans: list[tuple[int, int]] = []
@@ -1438,7 +1546,7 @@ class GrammarEngine:
 
         def _cached_suggest(word_low: str) -> list[str]:
             if word_low not in sugg_cache:
-                sugg_cache[word_low] = _suggest_spelling(word_low, dialect, personal_words)
+                sugg_cache[word_low] = _suggest_spelling(word_low, dialect if dialect in ("en-US", "en-GB") else "en-US", personal_words)
             return sugg_cache[word_low]
 
         def _add(
@@ -1472,7 +1580,7 @@ class GrammarEngine:
                     )
                 )
             )
-            s_start, s_end = _extract_sentence_bounds(src, start, end)
+            s_start, s_end = sentence_index.bounds_for(start, end)
             first_repl = replacements[0] if replacements else None
             diff_ops = _build_sentence_diff_ops(src, s_start, s_end, start, end, first_repl)
             findings.append(
@@ -1495,6 +1603,45 @@ class GrammarEngine:
                     diff_ops=diff_ops,
                 )
             )
+
+        # Non-English deterministic 0-AI dispatch (`tl`, `hil`, `es`, `fr`, `ja`)
+        if lang_norm in MULTILANG_CODES:
+            for ml_hit in check_multilang(src, lang_norm):
+                _add(
+                    ml_hit.category,
+                    ml_hit.rule_id,
+                    ml_hit.message,
+                    ml_hit.start,
+                    ml_hit.end,
+                    list(ml_hit.replacements),
+                    severity=ml_hit.severity,
+                    card_title=ml_hit.card_title,
+                )
+            findings.sort(key=lambda f: (f.start, f.end, f.category))
+            counts: dict[str, int] = {
+                "spelling": sum(1 for f in findings if f.category == "spelling"),
+                "grammar": sum(1 for f in findings if f.category == "grammar"),
+                "style": sum(1 for f in findings if f.category == "style"),
+                "dialect": sum(1 for f in findings if f.category == "dialect"),
+                "total": len(findings),
+            }
+            group_counts: dict[str, int] = {
+                "all": len(findings),
+                "grammar": sum(1 for f in findings if f.ui_group == "grammar"),
+                "clarity": sum(1 for f in findings if f.ui_group == "clarity"),
+                "delivery": sum(1 for f in findings if f.ui_group == "delivery"),
+                "dialect": sum(1 for f in findings if f.ui_group == "dialect"),
+            }
+            return {
+                "dialect": dialect,
+                "lang": lang_norm,
+                "register": register,
+                "findings": [f.to_dict() for f in findings],
+                "counts": counts,
+                "group_counts": group_counts,
+                "readability": compute_readability(src),
+                "used_ai": False,
+            }
 
         # --------------------------------------------------------------
         # 1. Grammar & Punctuation Rules (Blue)
@@ -1573,6 +1720,36 @@ class GrammarEngine:
             )
             covered_spans.append((hit.start, hit.end))
 
+        # Missing `as` in `as well as` (e.g. "As well providing..." -> "As well as providing...")
+        for m in re.finditer(r"\b(as well)\s+(?!as\b)([a-z]+ing)\b", src, re.IGNORECASE):
+            repl = f"{_match_casing(m.group(1), 'as well as')} {m.group(2)}"
+            _add(
+                "grammar",
+                "gram_as_well_as",
+                "Missing 'as' — use 'as well as'.",
+                m.start(),
+                m.end(),
+                [repl],
+                severity="error",
+            )
+            covered_spans.append((m.start(), m.end()))
+
+        # Unexpected mid-sentence capitalization after a comma (e.g., ", The sessions" -> ", the sessions")
+        for m in _MID_SENTENCE_CAP_RE.finditer(src):
+            cap_word = m.group(1)
+            w_start, w_end = m.start(1), m.end(1)
+            _add(
+                "grammar",
+                "gram_mid_sentence_cap",
+                f"Unexpected capitalization of '{cap_word}' after a comma.",
+                w_start,
+                w_end,
+                [cap_word.lower()],
+                severity="warning",
+                card_title="Fix capitalization",
+            )
+            covered_spans.append((w_start, w_end))
+
         # Standalone lowercase 'i'
         for m in re.finditer(r"(?<![A-Za-z0-9'])i(?![A-Za-z0-9'])", src):
             _add(
@@ -1589,7 +1766,7 @@ class GrammarEngine:
         for m in re.finditer(r"(?:^|[.!?][ \t]+|\n[ \t]*)([a-z][a-z'-]*)", src):
             word = m.group(1)
             w_start, w_end = m.start(1), m.end(1)
-            if word != "i":  # already caught above
+            if word != "i" and word.lower() not in _LOWERCASE_ACRONYMS:
                 _add(
                     "grammar",
                     "gram_sentence_cap",
@@ -1734,6 +1911,18 @@ class GrammarEngine:
         # --------------------------------------------------------------
         sentence_starts = _find_sentence_starts(src)
 
+        # Merge covered_spans into sorted disjoint intervals for O(log F) membership checks
+        merged_starts: list[int] = []
+        merged_ends: list[int] = []
+        if covered_spans:
+            for cs, ce in sorted(covered_spans):
+                if merged_ends and cs <= merged_ends[-1]:
+                    if ce > merged_ends[-1]:
+                        merged_ends[-1] = ce
+                else:
+                    merged_starts.append(cs)
+                    merged_ends.append(ce)
+
         dialect_map = _UK_TO_US if dialect == "en-US" else _US_TO_UK
         other_label = "British" if dialect == "en-US" else "American"
         target_label = "American (en-US)" if dialect == "en-US" else "British (en-GB)"
@@ -1743,8 +1932,26 @@ class GrammarEngine:
             low = word.lower()
             w_start, w_end = m.start(), m.end()
 
-            # Skip if already flagged by an overlapping grammar rule (e.g., `alot`, `irregardless`)
-            if any(s <= w_start and w_end <= e for s, e in covered_spans):
+            # Skip if already flagged by an overlapping grammar rule (O(log F) via bisect)
+            if merged_starts:
+                c_idx = bisect.bisect_right(merged_starts, w_start) - 1
+                if c_idx >= 0 and w_end <= merged_ends[c_idx]:
+                    continue
+
+            # Lowercase / mixed-case tech acronyms (`ai`, `vr`, `ar`, `ui`, `ux`, `api`, `sql`, `pdf`, `cpu`, `gpu`, `ram`)
+            # Flag as capitalization (`AI`, `VR`, ...) instead of unknown spelling!
+            if low in _LOWERCASE_ACRONYMS and word != _LOWERCASE_ACRONYMS[low] and low not in personal_words:
+                want_acr = _LOWERCASE_ACRONYMS[low]
+                _add(
+                    "grammar",
+                    "gram_acronym_cap",
+                    f"Capitalize the acronym '{want_acr}'.",
+                    w_start,
+                    w_end,
+                    [want_acr],
+                    severity="warning",
+                    card_title="Fix capitalization",
+                )
                 continue
 
             # Explicit high-frequency typos (Red)
@@ -1765,6 +1972,13 @@ class GrammarEngine:
             if word.isupper() and len(word) <= 6:
                 continue
             if word[0].isupper() and w_start not in sentence_starts:
+                continue
+            # Skip sentence-initial capitalized proper names followed by another TitleCase word or initial (e.g. "Paul Felippe", "Paul J. Smith")
+            if (
+                word[0].isupper()
+                and w_start in sentence_starts
+                and _SENTENCE_START_PROPER_FOLLOW_RE.match(src[w_end : w_end + 32])
+            ):
                 continue
 
             # Dialect mismatch check (Teal)
@@ -1828,6 +2042,7 @@ class GrammarEngine:
 
         return {
             "dialect": dialect,
+            "lang": "en",
             "register": register,
             "findings": [f.to_dict() for f in findings],
             "counts": counts,
@@ -1843,6 +2058,7 @@ class GrammarEngine:
 
         src = text or ""
         utf16_map = _build_utf16_offset_map(src)
+        sentence_index = _SentenceIndex(src)
         personal_words = self._personal_words()
         dialect_map = _UK_TO_US if target_dialect == "en-US" else _US_TO_UK
         sentence_starts = _find_sentence_starts(src)

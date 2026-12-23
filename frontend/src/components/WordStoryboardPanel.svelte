@@ -1,4 +1,13 @@
 <script module lang="ts">
+  export type StoryboardNodeType = 'scene' | 'character' | 'note' | 'plot_beat';
+
+  export const NODE_TYPE_META: Record<StoryboardNodeType, { label: string; color: string }> = {
+    scene: { label: 'Scene', color: '#2E75B6' },
+    character: { label: 'Character', color: '#10B981' },
+    note: { label: 'Note', color: '#F59E0B' },
+    plot_beat: { label: 'Plot Beat', color: '#EC4899' }
+  };
+
   export interface StoryboardNode {
     id: string;
     title: string;
@@ -12,6 +21,7 @@
     x: number;
     y: number;
     color: string;
+    node_type: StoryboardNodeType;
     image_filename: string;
     image_src_kind: '' | 'media' | 'gallery';
     image_fit: 'cover' | 'contain';
@@ -73,6 +83,9 @@
           ? 'gallery'
           : 'media';
       const imgFit: 'cover' | 'contain' = rec.image_fit === 'contain' ? 'contain' : 'cover';
+      const rawType = typeof rec.node_type === 'string' ? rec.node_type.toLowerCase() : 'scene';
+      const nodeType: StoryboardNodeType =
+        rawType === 'character' || rawType === 'note' || rawType === 'plot_beat' ? rawType : 'scene';
 
       scenes.push({
         id,
@@ -87,6 +100,7 @@
         x,
         y,
         color,
+        node_type: nodeType,
         image_filename: imgFile,
         image_src_kind: imgKind,
         image_fit: imgFit
@@ -140,11 +154,12 @@
     headingOptions: StoryboardHeadingOption[];
     onChange: (next: StoryboardGraph) => void;
     onJumpAnchor: (anchorText: string) => void;
+    onSendToComment: (node: StoryboardNode) => void;
     onNotify: (msg: string) => void;
     onClose: () => void;
   }
 
-  let { graph, headingOptions, onChange, onJumpAnchor, onNotify, onClose }: Props = $props();
+  let { graph, headingOptions, onChange, onJumpAnchor, onSendToComment, onNotify, onClose }: Props = $props();
 
   const NODE_W = 286;
   const PORT_Y_OFFSET = 54;
@@ -269,7 +284,7 @@
   }
 
   // Node CRUD
-  function addNode() {
+  function addNode(nodeType: StoryboardNodeType = 'scene') {
     const rect = canvasEl?.getBoundingClientRect();
     let x = 80;
     let y = 80;
@@ -284,9 +299,10 @@
     }
 
     const idx = graph.scenes.length + 1;
+    const typeLabel = NODE_TYPE_META[nodeType].label;
     const nextNode: StoryboardNode = {
       id: `sc_${Date.now().toString(36)}_${idx}`,
-      title: `Beat ${idx}`,
+      title: `${typeLabel} ${idx}`,
       summary: '',
       section_anchor: '',
       anticipation: 5,
@@ -297,11 +313,74 @@
       x,
       y,
       color: '',
+      node_type: nodeType,
       image_filename: '',
       image_src_kind: '',
       image_fit: 'cover'
     };
     commitGraph({ scenes: [...graph.scenes, nextNode] });
+  }
+
+  // Auto-create missing Scene nodes from the active Word document's H1 / H2 headings (preserves existing nodes & positions)
+  function syncFromOutline() {
+    const outlineTargets = headingOptions.filter((h) => h.level === 1 || h.level === 2);
+    if (outlineTargets.length === 0) {
+      onNotify('Add Heading 1 or Heading 2 sections in your Word document first to sync.');
+      return;
+    }
+    const existingAnchors = new Set(
+      graph.scenes.map((s) => s.section_anchor.trim().toLowerCase()).filter(Boolean)
+    );
+    const missing = outlineTargets.filter(
+      (h) => !existingAnchors.has(h.id.toLowerCase()) && !existingAnchors.has(h.text.trim().toLowerCase())
+    );
+    if (missing.length === 0) {
+      onNotify('Storyboard is already synced with all H1/H2 headings.');
+      return;
+    }
+
+    // Place newly created outline nodes neatly below or to the right of existing nodes without touching existing (x, y)
+    const maxY = graph.scenes.reduce((acc, n) => Math.max(acc, n.y), -260);
+    const baseY = graph.scenes.length === 0 ? 70 : Math.round(maxY + 360);
+    const baseX = 80;
+    const stamp = Date.now().toString(36);
+
+    const created: StoryboardNode[] = missing.map((h, i) => ({
+      id: `sc_out_${stamp}_${i + 1}`,
+      title: h.text.slice(0, 140),
+      summary: '',
+      section_anchor: h.id,
+      anticipation: 5,
+      beat_done: false,
+      foreshadowing: '',
+      payoff_done: false,
+      word_target: 0,
+      x: baseX + (i % 4) * 340,
+      y: baseY + Math.floor(i / 4) * 350,
+      color: '',
+      node_type: 'scene',
+      image_filename: '',
+      image_src_kind: '',
+      image_fit: 'cover'
+    }));
+
+    // Connect sequential newly synced scenes lightly when creating multiple outline scenes
+    const newEdges: StoryboardEdge[] = [];
+    for (let i = 0; i < created.length - 1; i += 1) {
+      newEdges.push({
+        id: `edge_out_${stamp}_${i + 1}`,
+        source_id: created[i].id,
+        target_id: created[i + 1].id,
+        label: '',
+        color: ''
+      });
+    }
+
+    const nextScenes = [...graph.scenes, ...created];
+    const nextEdges = [...graph.edges, ...newEdges];
+    commitGraph({ scenes: nextScenes, edges: nextEdges });
+    requestAnimationFrame(() => fitToView(nextScenes));
+    onNotify(`Synced ${created.length} ${created.length === 1 ? 'scene' : 'scenes'} from Word H1/H2 outline.`);
   }
 
   function updateNode(id: string, patch: Partial<StoryboardNode>) {
@@ -734,8 +813,16 @@
   <!-- Compact Theme-Reflective Toolbar -->
   <header class="sb-toolbar hairline-b">
     <div class="sb-tb-left">
-      <button type="button" class="orange-pop-cta sb-primary-btn" onclick={addNode} title="Add a new Storyboard node card">
+      <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')} title="Add a new Storyboard Scene node">
         + Add Node
+      </button>
+      <button
+        type="button"
+        class="sb-tb-btn inner-fill"
+        onclick={syncFromOutline}
+        title="Auto-create missing Scene nodes from Word H1/H2 headings (preserves existing nodes and positions)"
+      >
+        Sync from Outline
       </button>
       <button type="button" class="sb-tb-btn inner-fill" onclick={autoLayoutNodes} title="Arrange connected nodes neatly left-to-right">
         Auto-Layout
@@ -802,7 +889,7 @@
         <p class="sb-empty-desc">
           Map plot beats, research flows, or document sections with visual cards, centered reference images, and curved connectors linked straight to your Word headings.
         </p>
-        <button type="button" class="orange-pop-cta sb-primary-btn" onclick={addNode}>+ Create First Node</button>
+        <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')}>+ Create First Node</button>
       </div>
     {/if}
 
@@ -885,11 +972,16 @@
       <!-- Storyboard Node Cards -->
       {#each graph.scenes as node (node.id)}
         {@const pos = getNodePos(node)}
-        {@const accent = node.color || 'var(--brand)'}
+        {@const typeMeta = NODE_TYPE_META[node.node_type] ?? NODE_TYPE_META.scene}
+        {@const accent = node.color || typeMeta.color}
         {@const imgUrl = imageUrlForNode(node)}
         {@const isLinked = node.section_anchor.trim().length > 0}
+        {@const matchedHeading = isLinked
+          ? (headingOptions.find((h) => h.id === node.section_anchor) || headingOptions.find((h) => h.text.trim().toLowerCase() === node.section_anchor.trim().toLowerCase()))
+          : undefined}
+        {@const linkedLabel = matchedHeading?.text || node.section_anchor}
+        {@const resolvedSelectVal = matchedHeading ? matchedHeading.id : node.section_anchor}
         {@const isDropTarget = connecting?.hoverTargetId === node.id}
-        {@const hasCurrentAnchorOption = !isLinked || headingOptions.some((h) => h.text === node.section_anchor)}
 
         <article
           class="sb-node-card"
@@ -906,8 +998,36 @@
           }}
           ondrop={(e) => handleImageDrop(e, node.id)}
         >
-          <!-- Top Accent Bar -->
+          <!-- Top Accent Bar + Compact Type Strip -->
           <div class="node-accent-bar" style="background: {accent};"></div>
+          <div class="node-type-strip">
+            <select
+              class="node-type-sel"
+              value={node.node_type}
+              aria-label="Node type"
+              title="Node type (Scene, Character, Note, Plot Beat)"
+              style="color: {accent};"
+              onchange={(e) =>
+                updateNode(node.id, {
+                  node_type: (e.currentTarget as HTMLSelectElement).value as StoryboardNodeType
+                })}
+            >
+              <option value="scene">Scene</option>
+              <option value="character">Character</option>
+              <option value="note">Note</option>
+              <option value="plot_beat">Plot Beat</option>
+            </select>
+            <button
+              type="button"
+              class="node-cmt-btn"
+              title={isLinked
+                ? `Send to Word Comment linked to "${linkedLabel}"`
+                : 'Send this node as a margin comment in Juno Word'}
+              onclick={() => onSendToComment(node)}
+            >
+              💬 Comment
+            </button>
+          </div>
 
           <!-- Input Port (Left) -->
           <button
@@ -933,7 +1053,7 @@
           <div class="node-header" onpointerdown={(e) => startNodeDrag(e, node)}>
             <span class="drag-grip" title="Drag card">⋮⋮</span>
             {#if isLinked}
-              <span class="linked-badge" title="Linked to Word heading: {node.section_anchor}" aria-label="Linked to Word section">
+              <span class="linked-badge" title="Linked to Word heading: {linkedLabel}" aria-label="Linked to Word section">
                 <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7">
                   <path d="M6.8 9.2a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 0 0-4.2-4.2L7.5 4.3" stroke-linecap="round" />
                   <path d="M9.2 6.8a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 1 0 4.2 4.2l1.1-1.1" stroke-linecap="round" />
@@ -1048,21 +1168,21 @@
             ></textarea>
           </div>
 
-          <!-- Live Two-Way Link to Word Document Section -->
+          <!-- Live Two-Way Link to Word Document Section (stable heading IDs + legacy text fallback) -->
           <div class="node-footer hairline-t">
             <select
               class="node-anchor-sel"
-              value={node.section_anchor}
+              value={resolvedSelectVal}
               aria-label="Link to Word document heading"
               title={headingOptions.length === 0 ? 'Add H1/H2/H3 headings in your Word document to link sections' : 'Link this node to a Word section heading'}
               onchange={(e) => updateNode(node.id, { section_anchor: (e.currentTarget as HTMLSelectElement).value })}
             >
               <option value="">— Link Word section —</option>
-              {#if !hasCurrentAnchorOption && isLinked}
+              {#if !matchedHeading && isLinked}
                 <option value={node.section_anchor}>Saved · {node.section_anchor}</option>
               {/if}
-              {#each headingOptions as h (h.id)}
-                <option value={h.text}>{'  '.repeat(Math.max(0, h.level - 1))}H{h.level} · {h.text}</option>
+              {#each headingOptions as h, hIdx (h.id)}
+                <option value={h.id}>{'  '.repeat(Math.max(0, h.level - 1))}H{h.level} #{hIdx + 1} · {h.text}</option>
               {/each}
             </select>
 
@@ -1070,9 +1190,9 @@
               type="button"
               class="node-goto-btn"
               disabled={!isLinked}
-              title={isLinked ? `Jump to "${node.section_anchor}" in Word` : 'Select a Word heading first'}
+              title={isLinked ? `Jump to "${matchedHeading?.text || node.section_anchor}" in Word` : 'Select a Word heading first'}
               onclick={() => {
-                if (isLinked) onJumpAnchor(node.section_anchor);
+                if (isLinked) onJumpAnchor(matchedHeading?.id || node.section_anchor);
               }}
             >
               Go to section →
@@ -1364,6 +1484,46 @@
     height: 5px;
     width: 100%;
     border-radius: 13px 13px 0 0;
+  }
+
+  .node-type-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 10px 0;
+  }
+
+  .node-type-sel {
+    background: transparent;
+    border: none;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 1px 2px;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .node-type-sel option {
+    background: rgba(var(--panel-rgb), 0.98);
+    color: var(--ink);
+  }
+
+  .node-cmt-btn {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    color: var(--muted);
+    background: rgba(var(--bg-rgb), 0.35);
+    border: 1px solid rgba(var(--accent-rgb), 0.18);
+    white-space: nowrap;
+  }
+
+  .node-cmt-btn:hover {
+    color: var(--ink);
+    border-color: var(--accent);
   }
 
   /* Connection Ports */

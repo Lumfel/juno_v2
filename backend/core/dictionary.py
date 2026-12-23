@@ -607,6 +607,87 @@ def _merge_pack_tuples(existing: tuple[Any, ...], incoming: tuple[Any, ...]) -> 
     )
 
 
+# Import safety limits (`RED_TEAM_AUDIT_V3` #1: gzip bomb, oversized line, and definition caps)
+MAX_IMPORT_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MB max expanded bytes per import
+MAX_IMPORT_LINE_CHARS = 64 * 1024  # 64 KB max single line length
+MAX_DEFINITION_CHARS = 2000  # 2,000 chars max per definition
+MAX_EXAMPLE_CHARS = 500
+
+
+class _BoundedByteStream(io.RawIOBase):
+    """Streaming wrapper that enforces a hard ceiling on total decompressed bytes read."""
+
+    def __init__(self, inner: Any, max_bytes: int = MAX_IMPORT_UNCOMPRESSED_BYTES) -> None:
+        self._inner = inner
+        self._max_bytes = max(1, int(max_bytes))
+        self.bytes_read = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def _account(self, n: int) -> None:
+        self.bytes_read += n
+        if self.bytes_read > self._max_bytes:
+            raise ValueError(
+                f"Dictionary pack exceeds maximum uncompressed size limit ({max(1, self._max_bytes // (1024 * 1024))} MB)."
+            )
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self._max_bytes - self.bytes_read + 1
+        req = remaining if (size is None or size < 0) else min(size, remaining)
+        chunk = self._inner.read(req)
+        if chunk:
+            self._account(len(chunk))
+        return chunk
+
+    def readinto(self, b: Any) -> int:
+        chunk = self.read(len(b))
+        n = len(chunk)
+        b[:n] = chunk
+        return n
+
+
+class _BoundedLineTextStream:
+    """Line-length-bounded text stream proxy compatible with `csv.DictReader` and iteration."""
+
+    def __init__(self, inner: TextIO, max_line_chars: int = MAX_IMPORT_LINE_CHARS) -> None:
+        self._inner = inner
+        self._max_line_chars = max(128, int(max_line_chars))
+
+    def __iter__(self) -> "_BoundedLineTextStream":
+        return self
+
+    def __next__(self) -> str:
+        line = self.readline()
+        if line == "":
+            raise StopIteration
+        return line
+
+    def readline(self, size: int = -1) -> str:
+        limit = self._max_line_chars + 1
+        if size is not None and size > 0:
+            limit = min(limit, size)
+        line = self._inner.readline(limit)
+        if len(line) > self._max_line_chars and not line.endswith("\n"):
+            raise ValueError(
+                f"Dictionary pack line exceeds maximum length limit ({self._max_line_chars} chars)."
+            )
+        return line
+
+
+def _cap_definitions(defs: list[str]) -> list[str]:
+    out: list[str] = []
+    for d in defs[:8]:
+        s = str(d).strip()
+        if not s:
+            continue
+        if len(s) > MAX_DEFINITION_CHARS:
+            s = s[:MAX_DEFINITION_CHARS].rstrip()
+        if s not in out:
+            out.append(s)
+    return out
+
+
 class OfflineDictionary:
     """Authoritative SQLite WAL + FTS5 multilingual dictionary (`data/dictionary.db`)."""
 
@@ -1274,39 +1355,43 @@ class OfflineDictionary:
                         examples.append(str(ex["text"]).strip())
                     elif isinstance(ex, str) and ex.strip():
                         examples.append(ex.strip())
+            defs = _cap_definitions(defs)
             if not defs:
                 return None
+            capped_examples = [e[:MAX_EXAMPLE_CHARS] for e in list(dict.fromkeys(examples))[:4]]
             return (
-                word,
-                word.lower(),
+                word[:160],
+                word[:160].lower(),
                 lang,
-                phonetic,
-                pos,
-                json.dumps(defs[:8], ensure_ascii=False),
-                " ".join(defs[:8]),
+                phonetic[:120],
+                pos[:40],
+                json.dumps(defs, ensure_ascii=False),
+                " ".join(defs),
                 json.dumps(list(dict.fromkeys(syns))[:12], ensure_ascii=False),
                 json.dumps(list(dict.fromkeys(ants))[:12], ensure_ascii=False),
-                json.dumps(list(dict.fromkeys(examples))[:4], ensure_ascii=False),
+                json.dumps(capped_examples, ensure_ascii=False),
                 "{}",
                 "pack",
             )
 
         # Standard CSV / JSONL / WordNet JSONL record
-        word = str(rec.get("word") or rec.get("lemma") or rec.get("term") or "").strip()
+        word = str(rec.get("word") or rec.get("lemma") or rec.get("term") or "").strip()[:160]
         raw_lang = str(rec.get("lang") or rec.get("lang_code") or rec.get("language") or default_lang or "en").strip().lower()
         lang = _KAIKKI_LANG_MAP.get(raw_lang, raw_lang)
-        defs = _parse_definitions_list(
-            rec.get("definitions") or rec.get("glosses"),
-            rec.get("definition") or rec.get("gloss") or rec.get("meaning"),
+        defs = _cap_definitions(
+            _parse_definitions_list(
+                rec.get("definitions") or rec.get("glosses"),
+                rec.get("definition") or rec.get("gloss") or rec.get("meaning"),
+            )
         )
         if not word or not defs or lang not in DICTIONARY_LANGS:
             return None
         raw_pos = str(rec.get("part_of_speech") or rec.get("pos") or "noun").strip().lower()
-        pos = _WN_POS_MAP.get(raw_pos, raw_pos or "noun")
-        phonetic = str(rec.get("phonetic") or rec.get("ipa") or "").strip()
+        pos = _WN_POS_MAP.get(raw_pos, raw_pos or "noun")[:40]
+        phonetic = str(rec.get("phonetic") or rec.get("ipa") or "").strip()[:120]
         syns = _parse_str_list(rec.get("synonyms"))
         ants = _parse_str_list(rec.get("antonyms"))
-        examples = _parse_str_list(rec.get("examples") or rec.get("example"))
+        examples = [e[:MAX_EXAMPLE_CHARS] for e in _parse_str_list(rec.get("examples") or rec.get("example"))[:4]]
         cross = _parse_cross_links(rec.get("cross_links"))
         return (
             word,
@@ -1314,11 +1399,11 @@ class OfflineDictionary:
             lang,
             phonetic,
             pos,
-            json.dumps(defs[:8], ensure_ascii=False),
-            " ".join(defs[:8]),
+            json.dumps(defs, ensure_ascii=False),
+            " ".join(defs),
             json.dumps(syns[:12], ensure_ascii=False),
             json.dumps(ants[:12], ensure_ascii=False),
-            json.dumps(examples[:4], ensure_ascii=False),
+            json.dumps(examples, ensure_ascii=False),
             json.dumps(cross, ensure_ascii=False),
             "pack",
         )
@@ -1330,9 +1415,12 @@ class OfflineDictionary:
         *,
         default_lang: str | None = None,
     ) -> Iterator[tuple[Any, ...] | None]:
-        """Yield normalized 12-tuples (or `None` for skipped rows) lazily with O(1) RAM."""
+        """Yield normalized 12-tuples (or `None` for skipped rows) lazily with O(1) RAM and bounded lines."""
+        bounded_stream: Any = (
+            stream if isinstance(stream, _BoundedLineTextStream) else _BoundedLineTextStream(stream)
+        )
         if fmt == "csv":
-            reader = csv.DictReader(stream)
+            reader = csv.DictReader(bounded_stream)
             for raw in reader:
                 if not raw:
                     continue
@@ -1340,7 +1428,7 @@ class OfflineDictionary:
                 yield self._normalize_pack_record(rec, default_lang=default_lang)
         elif fmt == "tsv":
             first_line = ""
-            for ln in stream:
+            for ln in bounded_stream:
                 s = ln.strip()
                 if s and not s.startswith("#"):
                     first_line = ln
@@ -1352,7 +1440,7 @@ class OfflineDictionary:
             if has_header:
                 def _non_comment_lines() -> Iterator[str]:
                     yield first_line
-                    for ln in stream:
+                    for ln in bounded_stream:
                         s = ln.strip()
                         if s and not s.startswith("#"):
                             yield ln
@@ -1364,7 +1452,7 @@ class OfflineDictionary:
             else:
                 def _all_data_lines() -> Iterator[str]:
                     yield first_line
-                    for ln in stream:
+                    for ln in bounded_stream:
                         s = ln.strip()
                         if s and not s.startswith("#"):
                             yield ln
@@ -1385,7 +1473,7 @@ class OfflineDictionary:
                     yield self._normalize_pack_record(rec, default_lang=default_lang)
         elif fmt == "wordnet_data":
             wn_lang = default_lang if default_lang in DICTIONARY_LANGS else "en"
-            for ln in stream:
+            for ln in bounded_stream:
                 s = ln.strip()
                 if not s or not s[0].isdigit():
                     continue
@@ -1397,7 +1485,7 @@ class OfflineDictionary:
                     yield self._normalize_pack_record(rec, default_lang=wn_lang)
         else:
             # jsonl / ndjson (standard or Wiktionary Kaikki)
-            for line_no, raw_line in enumerate(stream, start=1):
+            for line_no, raw_line in enumerate(bounded_stream, start=1):
                 stripped = raw_line.strip()
                 if not stripped:
                     continue
@@ -1621,6 +1709,7 @@ class OfflineDictionary:
         batch_size: int = 5000,
         default_lang: str | None = None,
         rebuild_fts: bool | None = None,
+        max_uncompressed_bytes: int = MAX_IMPORT_UNCOMPRESSED_BYTES,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Stream an on-disk `.jsonl`, `.jsonl.gz`, `.csv`, `.csv.gz`, `.tsv`, or WordNet file into SQLite."""
@@ -1636,9 +1725,11 @@ class OfflineDictionary:
 
         try:
             if is_gz:
-                with gzip.open(fp, "rt", encoding="utf-8-sig", newline="") as fh:
+                with gzip.open(fp, "rb") as gz_raw:
+                    bounded_raw = _BoundedByteStream(gz_raw, max_bytes=max_uncompressed_bytes)
+                    text_stream = io.TextIOWrapper(bounded_raw, encoding="utf-8-sig", newline="")
                     return self.import_pack_stream(
-                        fh,
+                        text_stream,
                         filename=eff_name,
                         fmt=fmt,
                         batch_size=batch_size,
@@ -1646,9 +1737,11 @@ class OfflineDictionary:
                         rebuild_fts=do_rebuild,
                         progress_cb=progress_cb,
                     )
-            with open(fp, "r", encoding="utf-8-sig", newline="") as fh:
+            with open(fp, "rb") as raw_fh:
+                bounded_raw = _BoundedByteStream(raw_fh, max_bytes=max_uncompressed_bytes)
+                text_stream = io.TextIOWrapper(bounded_raw, encoding="utf-8-sig", newline="")
                 return self.import_pack_stream(
-                    fh,
+                    text_stream,
                     filename=eff_name,
                     fmt=fmt,
                     batch_size=batch_size,
@@ -1667,16 +1760,22 @@ class OfflineDictionary:
         batch_size: int = 5000,
         default_lang: str | None = None,
         rebuild_fts: bool | None = None,
+        max_uncompressed_bytes: int = MAX_IMPORT_UNCOMPRESSED_BYTES,
     ) -> dict[str, Any]:
         """Bulk import offline CSV, TSV (WordNet), JSONL, or `.gz` packs from raw bytes."""
         fmt, is_gz = detect_pack_format(filename)
         if not content:
             raise ValueError("Dictionary pack is empty.")
+        if not is_gz and len(content) > max_uncompressed_bytes:
+            raise ValueError(
+                f"Dictionary pack exceeds maximum uncompressed size limit ({max(1, max_uncompressed_bytes // (1024 * 1024))} MB)."
+            )
         do_rebuild = rebuild_fts if rebuild_fts is not None else (is_gz or len(content) >= 256 * 1024)
         try:
             if is_gz:
                 with gzip.GzipFile(fileobj=io.BytesIO(content), mode="rb") as gz_raw:
-                    text_stream = io.TextIOWrapper(gz_raw, encoding="utf-8-sig", newline="")
+                    bounded_raw = _BoundedByteStream(gz_raw, max_bytes=max_uncompressed_bytes)
+                    text_stream = io.TextIOWrapper(bounded_raw, encoding="utf-8-sig", newline="")
                     return self.import_pack_stream(
                         text_stream,
                         filename=filename,

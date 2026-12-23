@@ -2,12 +2,19 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import HoverDiffCard from './HoverDiffCard.svelte';
   import WordSongwritingMode from './WordSongwritingMode.svelte';
-  import WordStoryboardPanel, { normalizeStoryboardGraph, type StoryboardGraph } from './WordStoryboardPanel.svelte';
+  import WordStoryboardPanel, {
+    NODE_TYPE_META,
+    normalizeStoryboardGraph,
+    type StoryboardGraph,
+    type StoryboardNode
+  } from './WordStoryboardPanel.svelte';
   import DocumentInspectorDrawer from './word/DocumentInspectorDrawer.svelte';
   import FindReplaceBar from './word/FindReplaceBar.svelte';
   import VersionHistoryDrawer from './word/VersionHistoryDrawer.svelte';
   import WordRibbon, { type WordRibbonTab } from './word/WordRibbon.svelte';
   import WordRulers from './word/WordRulers.svelte';
+  import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
+  import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
   import type { WordGalleryTemplate } from './shared/TemplateGalleryStrip.svelte';
   import { engineScheduler } from '../lib/engineScheduler';
@@ -111,6 +118,24 @@
   let wordGoal = $state(0);
   let comments = $state<DocumentComment[]>([]);
   let footnotesList = $state<Array<{ num: number; text: string }>>([]);
+  let endnotesList = $state<Array<{ num: number; roman: string; text: string }>>([]);
+  let bookmarksList = $state<Array<{ href: string; label: string }>>([]);
+  let autoHyphenation = $state(false);
+  let showFormattingMarks = $state(false);
+  let pageBorder = $state<'none' | 'box' | 'shadow' | 'hairline'>('none');
+  let showLineNumbers = $state(false);
+  let readMode = $state(false);
+  let readFontPx = $state(18);
+  let readWide = $state(false);
+  let readHtmlSnapshot = $state('');
+  let showCoverPageBar = $state(false);
+  let coverAuthor = $state('');
+  let showDateTimeBar = $state(false);
+  let showCrossRefBar = $state(false);
+  let figureItems = $state<Array<{ id: string; label: string }>>([]);
+  let trackChangesOn = $state(false);
+  let trackedChangeCount = $state(0);
+  let selectedTrackedEl = $state<{ el: HTMLElement; kind: 'ins' | 'del'; x: number; y: number } | null>(null);
   let dictLookupWord = $state('');
 
   // Active Caret / Ribbon State
@@ -161,6 +186,39 @@
   let commentDraftQuote = $state('');
   let showFootnoteBar = $state(false);
   let footnoteDraftText = $state('');
+  let showEndnoteBar = $state(false);
+  let endnoteDraftText = $state('');
+  let showBookmarkBar = $state(false);
+  let bookmarkDraftName = $state('');
+  let showShapeBar = $state(false);
+  let shapeKind = $state<'rect' | 'rounded' | 'arrow' | 'line' | 'callout'>('rounded');
+  let shapeLabel = $state('Process Step');
+  let shapeColor = $state('#2E75B6');
+  let showChartBar = $state(false);
+  let chartType = $state<'bar' | 'line'>('bar');
+  let chartTitle = $state('Quarterly Metrics');
+  let chartRows = $state<Array<{ label: string; value: number }>>([
+    { label: 'Q1', value: 42 },
+    { label: 'Q2', value: 68 },
+    { label: 'Q3', value: 55 },
+    { label: 'Q4', value: 84 }
+  ]);
+  let showEquationBar = $state(false);
+  let equationDraft = $state('x = (-b ± √(b² - 4ac)) / 2a');
+  let showCitationsBar = $state(false);
+  interface CitationEntry {
+    id: string;
+    author: string;
+    year: string;
+    title: string;
+    source: string;
+  }
+  let citationStyle = $state<'APA' | 'MLA' | 'IEEE'>('APA');
+  let citations = $state<CitationEntry[]>([]);
+  let citAuthor = $state('');
+  let citYear = $state('2026');
+  let citTitle = $state('');
+  let citSource = $state('');
   let showTableGrid = $state(false);
   let tableGridPos = $state({ x: 160, y: 150 });
   let tableHoverRow = $state(3);
@@ -168,8 +226,23 @@
   let showSymbolsMenu = $state(false);
   let symbolsPos = $state({ x: 320, y: 150 });
   let selectedImgToolbar = $state<{ figure: HTMLElement; img: HTMLImageElement; x: number; y: number } | null>(null);
+  let pendingReplaceImg = $state<HTMLImageElement | null>(null);
+  let ctxMenu = $state<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
+    open: false,
+    x: 0,
+    y: 0,
+    items: []
+  });
 
   const SYMBOLS = ['—', '–', '…', '©', '™', '®', '±', '×', '÷', '°', '₱', '$', '€', '¥', '→', '←', '✓', '•'];
+  const EQ_SYMBOLS = ['∑', '∫', '√', 'π', 'θ', 'α', 'β', 'Δ', '±', '×', '÷', '≤', '≥', '≠', '≈', '∞', '→', '²', '³', '½'];
+  const EQ_PRESETS: Array<{ label: string; expr: string }> = [
+    { label: 'Quadratic', expr: 'x = (-b ± √(b² − 4ac)) / 2a' },
+    { label: 'Pythagorean', expr: 'a² + b² = c²' },
+    { label: 'Euler', expr: 'e^(iπ) + 1 = 0' },
+    { label: 'Sum', expr: '∑(i = 1..n) xᵢ = n·x̄' },
+    { label: 'Integral', expr: '∫ₐᵇ f(x) dx = F(b) − F(a)' }
+  ];
 
   // Grammar & Translation State
   let grammarResult = $state<GrammarCheckResult | null>(null);
@@ -257,6 +330,13 @@
 
   const totalSheetsHeightPx = $derived(pageCount * paperMinHeightPx + (pageCount - 1) * PAGE_GAP_PX);
 
+  const lineNumberList = $derived.by(() => {
+    const lhPx = 15 * parseFloat(lineSpacing || '1.5');
+    const usableH = Math.max(200, measuredContentHeight - paperMarginPx.top - paperMarginPx.bottom);
+    const count = Math.max(12, Math.min(400, Math.ceil(usableH / Math.max(16, lhPx))));
+    return Array.from({ length: count }, (_, i) => i + 1);
+  });
+
   const effectiveSpreadWidthPx = $derived(
     viewLayout === 'side_by_side' && pageCount > 1 ? paperWidthPx * 2 + 24 : paperWidthPx
   );
@@ -307,14 +387,37 @@
 
     const headings = Array.from(editorEl.querySelectorAll('h1, h2, h3'));
     const nextOutline: OutlineHeading[] = [];
+    const seenAnchors = new Set<string>();
     headings.forEach((el, idx) => {
       const label = (el.textContent || '').trim();
       if (!label) return;
-      const id = `juno-h-${idx}`;
-      el.setAttribute('data-juno-hid', id);
-      nextOutline.push({ id, level: Number(el.tagName.slice(1)) || 1, text: label });
+      let anchor = (el.getAttribute('data-juno-anchor') || '').trim();
+      if (!anchor || !/^[A-Za-z0-9_-]{2,48}$/.test(anchor) || seenAnchors.has(anchor)) {
+        anchor = `ja_${idx}_${Math.random().toString(36).slice(2, 7)}`;
+        el.setAttribute('data-juno-anchor', anchor);
+      }
+      seenAnchors.add(anchor);
+      el.setAttribute('data-juno-hid', anchor);
+      nextOutline.push({ id: anchor, level: Number(el.tagName.slice(1)) || 1, text: label });
     });
     outlineItems = nextOutline;
+
+    const figs = Array.from(editorEl.querySelectorAll('figure, img')).filter((el) => {
+      if (el.tagName === 'IMG' && el.closest('figure')) return false;
+      return true;
+    });
+    const nextFigs: Array<{ id: string; label: string }> = [];
+    figs.forEach((el, idx) => {
+      const fid = `juno-f-${idx}`;
+      el.setAttribute('data-juno-fid', fid);
+      const cap =
+        el.querySelector('figcaption')?.textContent?.trim() ||
+        el.getAttribute('alt')?.trim() ||
+        el.querySelector('img')?.getAttribute('alt')?.trim() ||
+        `Figure ${idx + 1}`;
+      nextFigs.push({ id: fid, label: `Figure ${idx + 1}: ${cap.slice(0, 42)}` });
+    });
+    figureItems = nextFigs;
 
     const fnNodes = Array.from(editorEl.querySelectorAll('sup.doc-fn'));
     const nextFns: Array<{ num: number; text: string }> = [];
@@ -324,6 +427,45 @@
       nextFns.push({ num: n, text: fn.getAttribute('data-fn') || '' });
     });
     footnotesList = nextFns;
+
+    const enNodes = Array.from(editorEl.querySelectorAll('sup.doc-en'));
+    const nextEns: Array<{ num: number; roman: string; text: string }> = [];
+    enNodes.forEach((en, idx) => {
+      const n = idx + 1;
+      const rom = toRoman(n);
+      en.textContent = rom;
+      nextEns.push({ num: n, roman: rom, text: en.getAttribute('data-fn') || '' });
+    });
+    endnotesList = nextEns;
+
+    const bmNodes = Array.from(editorEl.querySelectorAll('a.doc-bookmark'));
+    bookmarksList = bmNodes
+      .map((a) => ({
+        href: a.getAttribute('href') || '',
+        label: (a.textContent || '').replace(/^🔖\s*/, '').trim() || (a.getAttribute('href') || '').replace(/^#bm-/, '')
+      }))
+      .filter((b) => b.href.startsWith('#bm-'));
+
+    trackedChangeCount = editorEl.querySelectorAll('.tc-ins, .tc-del').length;
+  }
+
+  function toRoman(num: number): string {
+    const table: Array<[number, string]> = [
+      [10, 'x'],
+      [9, 'ix'],
+      [5, 'v'],
+      [4, 'iv'],
+      [1, 'i']
+    ];
+    let rem = num;
+    let out = '';
+    for (const [v, sym] of table) {
+      while (rem >= v) {
+        out += sym;
+        rem -= v;
+      }
+    }
+    return out || String(num);
   }
 
   function handlePaperScroll() {
@@ -336,7 +478,8 @@
 
   function jumpToHeading(id: string, highlight = false) {
     if (!editorEl) return;
-    const target = editorEl.querySelector(`[data-juno-hid="${id}"]`) as HTMLElement | null;
+    const target = (editorEl.querySelector(`[data-juno-anchor="${id}"]`) ||
+      editorEl.querySelector(`[data-juno-hid="${id}"]`)) as HTMLElement | null;
     if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
       const sel = window.getSelection();
@@ -357,19 +500,24 @@
     }
   }
 
-  async function jumpToStoryboardAnchor(anchorHeading: string) {
-    const clean = anchorHeading.trim().toLowerCase();
-    if (!clean) return;
+  async function jumpToStoryboardAnchor(anchorRef: string) {
+    const raw = anchorRef.trim();
+    if (!raw) return;
     wordMode = 'document';
     await tick();
     refreshOutlineAndCounts();
+    const clean = raw.toLowerCase();
+    // 1. Prefer exact stable heading ID (`data-juno-anchor`) so duplicate/renamed headings stay linked
+    const byId = outlineItems.find((h) => h.id === raw);
+    // 2. Graceful legacy fallback by exact/substring heading text
     const hit =
+      byId ||
       outlineItems.find((h) => h.text.trim().toLowerCase() === clean) ||
       outlineItems.find((h) => h.text.trim().toLowerCase().includes(clean));
     if (hit) {
       jumpToHeading(hit.id, true);
     } else {
-      onNotify(`No heading matching "${anchorHeading}" found in this document.`);
+      onNotify(`No heading matching "${anchorRef}" found in this document.`);
     }
   }
 
@@ -816,25 +964,450 @@
     scheduleSave();
   }
 
+  function mutateTableCell(
+    cell: HTMLTableCellElement,
+    op: 'rowAbove' | 'rowBelow' | 'colLeft' | 'colRight' | 'delRow' | 'delCol' | 'delTable'
+  ) {
+    const tr = cell.closest('tr') as HTMLTableRowElement | null;
+    const tbl = cell.closest('table') as HTMLTableElement | null;
+    if (!tbl || !tr) return;
+    const colIdx = cell.cellIndex;
+    const colCount = Math.max(1, tr.cells.length);
+
+    if (op === 'delTable') {
+      tbl.remove();
+    } else if (op === 'rowAbove' || op === 'rowBelow') {
+      const targetRowIdx = op === 'rowAbove' ? tr.rowIndex : tr.rowIndex + 1;
+      const newTr = tbl.insertRow(targetRowIdx);
+      for (let i = 0; i < colCount; i += 1) {
+        const td = newTr.insertCell();
+        td.innerHTML = '<br>';
+      }
+    } else if (op === 'colLeft' || op === 'colRight') {
+      const insertIdx = op === 'colLeft' ? colIdx : colIdx + 1;
+      Array.from(tbl.rows).forEach((row, rIdx) => {
+        const newCell = document.createElement(rIdx === 0 ? 'th' : 'td');
+        newCell.innerHTML = rIdx === 0 ? 'Column' : '<br>';
+        const refCell = row.cells[insertIdx] ?? null;
+        row.insertBefore(newCell, refCell);
+      });
+    } else if (op === 'delRow') {
+      if (tbl.rows.length > 1) tr.remove();
+    } else if (op === 'delCol') {
+      if (colCount > 1) {
+        Array.from(tbl.rows).forEach((row) => {
+          if (row.cells[colIdx]) row.deleteCell(colIdx);
+        });
+      }
+    }
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
+  async function pasteFromClipboard(plainOnly: boolean) {
+    restoreSavedSelection();
+    try {
+      if (!plainOnly && navigator.clipboard?.read) {
+        const clipItems = await navigator.clipboard.read();
+        for (const ci of clipItems) {
+          if (ci.types.includes('text/html')) {
+            const htmlBlob = await ci.getType('text/html');
+            const rawHtml = await htmlBlob.text();
+            if (rawHtml.trim()) {
+              document.execCommand('insertHTML', false, sanitizeDocumentHtml(rawHtml));
+              refreshOutlineAndCounts();
+              scheduleSave();
+              scheduleGrammar();
+              return;
+            }
+          }
+        }
+      }
+      if (navigator.clipboard?.readText) {
+        const txt = await navigator.clipboard.readText();
+        if (txt) {
+          document.execCommand('insertText', false, txt);
+          refreshOutlineAndCounts();
+          scheduleSave();
+          scheduleGrammar();
+          return;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      document.execCommand('paste');
+      refreshOutlineAndCounts();
+      scheduleSave();
+      scheduleGrammar();
+    } catch {
+      onNotify(plainOnly ? 'Press Ctrl+Shift+V to paste plain text.' : 'Press Ctrl+V to paste.');
+    }
+  }
+
+  function addCaptionToImage(img: HTMLImageElement) {
+    const existingFig = img.closest('figure');
+    let fig: HTMLElement;
+    if (existingFig) {
+      fig = existingFig as HTMLElement;
+    } else {
+      fig = document.createElement('figure');
+      fig.style.textAlign = 'center';
+      img.parentNode?.insertBefore(fig, img);
+      fig.appendChild(img);
+    }
+    let cap = fig.querySelector('figcaption') as HTMLElement | null;
+    if (!cap) {
+      cap = document.createElement('figcaption');
+      cap.textContent = img.alt?.trim() || 'Figure caption';
+      fig.appendChild(cap);
+    }
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(cap);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    editorEl?.focus();
+    scheduleSave();
+  }
+
+  function sendImageToStoryboard(img: HTMLImageElement) {
+    const rawSrc = img.getAttribute('src') || '';
+    let srcKind: 'gallery' | 'media' = 'media';
+    let filename = '';
+    if (rawSrc.startsWith('/gallery/')) {
+      srcKind = 'gallery';
+      filename = decodeURIComponent(rawSrc.slice('/gallery/'.length));
+    } else if (rawSrc.startsWith('/media/')) {
+      srcKind = 'media';
+      filename = decodeURIComponent(rawSrc.slice('/media/'.length));
+    }
+    const existingCount = storyboardGraph.scenes.length;
+    const fig = img.closest('figure');
+    const capText = fig?.querySelector('figcaption')?.textContent?.trim() || '';
+    const title = capText || img.alt?.trim() || `Image Beat ${existingCount + 1}`;
+    const newNode: StoryboardNode = {
+      id: `sb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      summary: `Sent from "${docTitle || 'Document'}"`,
+      section_anchor: outlineItems[0]?.text || '',
+      node_type: 'scene',
+      anticipation: 5,
+      beat_done: false,
+      foreshadowing: '',
+      payoff_done: false,
+      word_target: 300,
+      color: '#3B82F6',
+      x: 80 + (existingCount % 4) * 280,
+      y: 80 + Math.floor(existingCount / 4) * 240,
+      image_filename: filename,
+      image_src_kind: filename ? srcKind : '',
+      image_fit: 'cover'
+    };
+    storyboardGraph = {
+      ...storyboardGraph,
+      scenes: [...storyboardGraph.scenes, newNode]
+    };
+    scheduleSave();
+    onNotify(`Sent "${title}" to Storyboard.`);
+  }
+
+  function handleWordContextMenu(e: MouseEvent) {
+    if (!editorEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    activePopover = null;
+    selectedImgToolbar = null;
+
+    const target = e.target as HTMLElement | null;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editorEl.contains(sel.anchorNode)) {
+      savedSelectionRange = sel.getRangeAt(0).cloneRange();
+    }
+    const selectedText = (sel?.toString() || '').trim();
+    const imgTarget = target?.tagName === 'IMG' ? (target as HTMLImageElement) : null;
+    const cellTarget = target?.closest('td, th') as HTMLTableCellElement | null;
+    const flaggedHit =
+      visibleFindings.length > 0
+        ? findHoveredFindingAtPoint(editorEl, visibleFindings, e.clientX, e.clientY)
+        : null;
+
+    const items: ContextMenuItem[] = [];
+
+    // 1. Misspelled / Flagged word suggestions at the very top
+    if (flaggedHit) {
+      const f = flaggedHit.finding;
+      items.push({ type: 'header', label: `${f.category.toUpperCase()} · "${f.original}"` });
+      if (f.replacements.length > 0) {
+        for (const sug of f.replacements.slice(0, 4)) {
+          items.push({
+            icon: '✦',
+            label: sug,
+            accent: true,
+            action: () => applyFindingFix(f, sug)
+          });
+        }
+      } else {
+        items.push({ icon: 'ⓘ', label: f.message.slice(0, 44), disabled: true });
+      }
+      items.push({
+        icon: '＋',
+        label: 'Add to Dictionary',
+        action: () => void addFindingToDictionary(f)
+      });
+      items.push({
+        icon: '✕',
+        label: 'Dismiss',
+        action: () => ignoreFinding(f)
+      });
+      items.push({ type: 'divider' });
+    }
+
+    // 2. Right-click on an Image
+    if (imgTarget) {
+      const fig = (imgTarget.closest('figure') as HTMLElement) || imgTarget;
+      items.push(
+        {
+          icon: '🖼',
+          label: 'Replace Image',
+          children: [
+            {
+              icon: '⬆',
+              label: 'Upload from Disk…',
+              action: () => {
+                pendingReplaceImg = imgTarget;
+                mediaInputEl?.click();
+              }
+            },
+            {
+              icon: '🎨',
+              label: 'Choose from 3D Gallery…',
+              action: () => {
+                pendingReplaceImg = imgTarget;
+                void openGalleryModal();
+              }
+            }
+          ]
+        },
+        {
+          icon: '↔',
+          label: 'Resize / Align',
+          children: [
+            { label: 'Width 25%', action: () => { imgTarget.style.width = '25%'; scheduleSave(); } },
+            { label: 'Width 50%', action: () => { imgTarget.style.width = '50%'; scheduleSave(); } },
+            { label: 'Width 75%', action: () => { imgTarget.style.width = '75%'; scheduleSave(); } },
+            { label: 'Width 100%', action: () => { imgTarget.style.width = '100%'; scheduleSave(); } },
+            { type: 'divider' },
+            { icon: '≡', label: 'Align Left', action: () => { fig.style.textAlign = 'left'; scheduleSave(); } },
+            { icon: '≣', label: 'Align Center', action: () => { fig.style.textAlign = 'center'; scheduleSave(); } },
+            { icon: '⫤', label: 'Align Right', action: () => { fig.style.textAlign = 'right'; scheduleSave(); } }
+          ]
+        },
+        { icon: '✎', label: 'Add Caption', action: () => addCaptionToImage(imgTarget) },
+        { icon: '◈', label: 'Send to Storyboard', action: () => sendImageToStoryboard(imgTarget) },
+        { type: 'divider' },
+        {
+          icon: '🗑',
+          label: 'Delete Image',
+          danger: true,
+          action: () => {
+            fig.remove();
+            refreshOutlineAndCounts();
+            scheduleSave();
+          }
+        }
+      );
+      ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
+      return;
+    }
+
+    // 3. Right-click inside a Table
+    if (cellTarget && editorEl.contains(cellTarget)) {
+      const tbl = cellTarget.closest('table');
+      const rowCount = tbl?.rows.length ?? 1;
+      const colCount = cellTarget.closest('tr')?.cells.length ?? 1;
+
+      if (selectedText) {
+        items.push(
+          { icon: '✂', label: 'Cut', shortcut: 'Ctrl+X', action: () => execFormat('cut') },
+          { icon: '⧉', label: 'Copy', shortcut: 'Ctrl+C', action: () => execFormat('copy') },
+          { icon: '📋', label: 'Paste', shortcut: 'Ctrl+V', action: () => void pasteFromClipboard(false) },
+          { type: 'divider' }
+        );
+      }
+      items.push(
+        { icon: '↑', label: 'Insert Row Above', action: () => mutateTableCell(cellTarget, 'rowAbove') },
+        { icon: '↓', label: 'Insert Row Below', action: () => mutateTableCell(cellTarget, 'rowBelow') },
+        { icon: '←', label: 'Insert Column Left', action: () => mutateTableCell(cellTarget, 'colLeft') },
+        { icon: '→', label: 'Insert Column Right', action: () => mutateTableCell(cellTarget, 'colRight') },
+        { type: 'divider' },
+        { icon: '−', label: 'Delete Row', disabled: rowCount <= 1, action: () => mutateTableCell(cellTarget, 'delRow') },
+        { icon: '−', label: 'Delete Column', disabled: colCount <= 1, action: () => mutateTableCell(cellTarget, 'delCol') },
+        { icon: '🗑', label: 'Delete Table', danger: true, action: () => mutateTableCell(cellTarget, 'delTable') },
+        { type: 'divider' },
+        {
+          icon: '▦',
+          label: 'Table Style',
+          children: [
+            { label: 'Minimal', checked: tableStyle === 'minimal', action: () => (tableStyle = 'minimal') },
+            { label: 'Striped', checked: tableStyle === 'striped', action: () => (tableStyle = 'striped') },
+            { label: 'Executive', checked: tableStyle === 'executive', action: () => (tableStyle = 'executive') }
+          ]
+        }
+      );
+      ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
+      return;
+    }
+
+    // 4. Text Selected
+    if (selectedText) {
+      items.push(
+        { icon: '✂', label: 'Cut', shortcut: 'Ctrl+X', action: () => execFormat('cut') },
+        { icon: '⧉', label: 'Copy', shortcut: 'Ctrl+C', action: () => execFormat('copy') },
+        { icon: '📋', label: 'Paste', shortcut: 'Ctrl+V', action: () => void pasteFromClipboard(false) },
+        { icon: '📄', label: 'Paste Plain Text', shortcut: 'Ctrl+Shift+V', action: () => void pasteFromClipboard(true) },
+        { type: 'divider' },
+        { icon: 'B', label: 'Bold', shortcut: 'Ctrl+B', action: () => execFormat('bold') },
+        { icon: 'I', label: 'Italic', shortcut: 'Ctrl+I', action: () => execFormat('italic') },
+        { icon: 'U', label: 'Underline', shortcut: 'Ctrl+U', action: () => execFormat('underline') },
+        { icon: '⌫', label: 'Clear Formatting', action: () => execFormat('removeFormat') },
+        {
+          icon: 'Aa',
+          label: 'Font / Style',
+          children: [
+            { label: 'Normal', action: () => applyStylePreset('normal') },
+            { label: 'No Spacing', action: () => applyStylePreset('no_spacing') },
+            { label: 'Heading 1', action: () => applyStylePreset('h1') },
+            { label: 'Heading 2', action: () => applyStylePreset('h2') },
+            { label: 'Title', action: () => applyStylePreset('title') },
+            { label: 'Quote', action: () => applyStylePreset('quote') },
+            { type: 'divider' },
+            { label: 'Georgia (Serif)', action: () => { fontFamily = 'Georgia, serif'; execFormat('fontName', 'Georgia, serif'); } },
+            { label: 'Segoe UI (Sans)', action: () => { fontFamily = 'Segoe UI, sans-serif'; execFormat('fontName', 'Segoe UI, sans-serif'); } },
+            { label: 'Consolas (Mono)', action: () => { fontFamily = 'Consolas, monospace'; execFormat('fontName', 'Consolas, monospace'); } },
+            { type: 'divider' },
+            { label: 'Size 10pt', action: () => applyFontSize('10pt') },
+            { label: 'Size 12pt', action: () => applyFontSize('12pt') },
+            { label: 'Size 16pt', action: () => applyFontSize('16pt') },
+            { label: 'Size 22pt', action: () => applyFontSize('22pt') }
+          ]
+        },
+        { type: 'divider' },
+        { icon: '🔗', label: 'Link', shortcut: 'Ctrl+K', action: () => (showLinkBar = true) },
+        {
+          icon: '💬',
+          label: 'Add Comment',
+          action: () => {
+            commentDraftQuote = selectedText.slice(0, 140);
+            showCommentBar = true;
+          }
+        },
+        {
+          icon: '📖',
+          label: 'Look up in Dictionary',
+          action: () => {
+            dictLookupWord = selectedText.split(/\s+/)[0].replace(/[^A-Za-z'-]/g, '') || selectedText.slice(0, 40);
+            rightInspectorOpen = true;
+            sidebarTab = 'dictionary';
+          }
+        },
+        {
+          icon: '⇄',
+          label: 'Translate Selection',
+          action: () => {
+            trSelection = selectedText;
+            rightInspectorOpen = true;
+            sidebarTab = 'translate';
+            void runDocTranslate();
+          }
+        }
+      );
+      ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
+      return;
+    }
+
+    // 5. Blank paper area (no selection, table, or image)
+    items.push(
+      { icon: '📋', label: 'Paste', shortcut: 'Ctrl+V', action: () => void pasteFromClipboard(false) },
+      { icon: '📄', label: 'Paste Plain Text', shortcut: 'Ctrl+Shift+V', action: () => void pasteFromClipboard(true) },
+      { icon: '▣', label: 'Select All', shortcut: 'Ctrl+A', action: () => execFormat('selectAll') },
+      { type: 'divider' },
+      {
+        icon: '⎯',
+        label: 'Insert Page Break',
+        shortcut: 'Ctrl+Enter',
+        action: () => insertHtmlAtCaret('<hr class="juno-page-break" data-page-break="true" /><p><br></p>')
+      },
+      { icon: '▦', label: 'Insert Table (3×3)', action: () => insertTable(3, 3) },
+      { icon: '∑', label: 'Insert Equation', action: () => (showEquationBar = true) },
+      { type: 'divider' },
+      {
+        icon: '¶',
+        label: 'Paragraph Settings',
+        children: [
+          { type: 'header', label: 'Line Spacing' },
+          { label: 'Tight (1.15)', checked: lineSpacing === '1.15', action: () => { lineSpacing = '1.15'; scheduleSave(); } },
+          { label: 'Relaxed (1.5)', checked: lineSpacing === '1.5', action: () => { lineSpacing = '1.5'; scheduleSave(); } },
+          { label: 'Double (2.0)', checked: lineSpacing === '2.0', action: () => { lineSpacing = '2.0'; scheduleSave(); } },
+          { type: 'divider' },
+          { type: 'header', label: 'Space After Paragraph' },
+          { label: '0 px (No Spacing)', checked: paraSpaceAfterPx === 0, action: () => (paraSpaceAfterPx = 0) },
+          { label: '10 px (Standard)', checked: paraSpaceAfterPx === 10, action: () => (paraSpaceAfterPx = 10) },
+          { label: '18 px (Wide)', checked: paraSpaceAfterPx === 18, action: () => (paraSpaceAfterPx = 18) },
+          { type: 'divider' },
+          { label: 'Auto-Hyphenation', checked: autoHyphenation, action: () => (autoHyphenation = !autoHyphenation) },
+          { label: 'Open Layout Ribbon…', action: () => (ribbonTab = 'layout') }
+        ]
+      }
+    );
+    ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
+  }
+
   async function handleUploadImage(e: Event) {
     const inp = e.currentTarget as HTMLInputElement;
     const file = inp.files?.[0];
     inp.value = '';
-    if (!file) return;
+    if (!file) {
+      pendingReplaceImg = null;
+      return;
+    }
     try {
       const res = await uploadDocumentMedia(file);
       if (!isSafeLocalImgSrc(res.media.url)) throw new Error('Unsafe media URL');
+      if (pendingReplaceImg && editorEl?.contains(pendingReplaceImg)) {
+        pendingReplaceImg.src = res.media.url;
+        pendingReplaceImg.alt = file.name;
+        pendingReplaceImg = null;
+        scheduleSave();
+        onNotify(`Replaced image with "${file.name}".`);
+        return;
+      }
+      pendingReplaceImg = null;
       insertHtmlAtCaret(
         `<figure style="text-align:center;"><img src="${escapeHtml(res.media.url)}" alt="${escapeHtml(file.name)}" style="width:70%;" /><figcaption>${escapeHtml(file.name)}</figcaption></figure><p><br></p>`
       );
       onNotify(`Inserted "${file.name}".`);
     } catch (err) {
+      pendingReplaceImg = null;
       onNotify(err instanceof Error ? err.message : 'Image upload failed.');
     }
   }
 
   function insertGalleryArtwork(item: GalleryItem) {
     if (!isSafeLocalImgSrc(item.url)) return;
+    if (pendingReplaceImg && editorEl?.contains(pendingReplaceImg)) {
+      pendingReplaceImg.src = item.url;
+      pendingReplaceImg.alt = item.title || item.filename;
+      pendingReplaceImg = null;
+      showGalleryModal = false;
+      scheduleSave();
+      onNotify(`Replaced image with "${item.title || item.filename}".`);
+      return;
+    }
+    pendingReplaceImg = null;
     const safeTitle = escapeHtml(item.title || item.filename);
     insertHtmlAtCaret(
       `<figure style="text-align:center;"><img src="${escapeHtml(item.url)}" alt="${safeTitle}" style="width:72%;" /><figcaption>${safeTitle}</figcaption></figure><p><br></p>`
@@ -870,6 +1443,535 @@
     insertHtmlAtCaret(`<sup class="doc-fn" data-fn="${escapeHtml(note)}">[${footnotesList.length + 1}]</sup>`);
     footnoteDraftText = '';
     showFootnoteBar = false;
+  }
+
+  function confirmInsertEndnote() {
+    const note = endnoteDraftText.trim();
+    if (!note) return;
+    const rom = toRoman(endnotesList.length + 1);
+    insertHtmlAtCaret(
+      `<sup class="doc-en" data-fn="${escapeHtml(note)}" title="Endnote: ${escapeHtml(note)}">${rom}</sup>`
+    );
+    endnoteDraftText = '';
+    showEndnoteBar = false;
+  }
+
+  function confirmInsertBookmark() {
+    const label = bookmarkDraftName.trim();
+    if (!label) return;
+    const slug =
+      label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || `mark-${Date.now().toString(36)}`;
+    insertHtmlAtCaret(`<a class="doc-bookmark" href="#bm-${escapeHtml(slug)}">🔖 ${escapeHtml(label)}</a> `);
+    bookmarkDraftName = '';
+    onNotify(`Inserted bookmark "${label}".`);
+  }
+
+  function jumpToBookmark(href: string) {
+    if (!editorEl) return;
+    const target = Array.from(editorEl.querySelectorAll('a.doc-bookmark')).find(
+      (a) => a.getAttribute('href') === href
+    ) as HTMLElement | undefined;
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.remove('juno-heading-flash');
+      void target.offsetWidth;
+      target.classList.add('juno-heading-flash');
+      setTimeout(() => target.classList.remove('juno-heading-flash'), 1900);
+    }
+  }
+
+  // Vector SVG -> 2x HiDPI PNG via /media/ (100% XSS-safe, offline, native .docx & PDF export)
+  async function rasterizeSvgAndInsert(
+    svgMarkup: string,
+    filename: string,
+    widthPx: number,
+    heightPx: number,
+    alt: string,
+    widthPct: number,
+    caption = ''
+  ) {
+    const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('Could not render SVG graphic.'));
+        im.src = url;
+      });
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = widthPx * scale;
+      canvas.height = heightPx * scale;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D unavailable.');
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, widthPx, heightPx);
+      const pngBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed.'))), 'image/png');
+      });
+      const file = new File([pngBlob], filename, { type: 'image/png' });
+      const res = await uploadDocumentMedia(file);
+      if (!isSafeLocalImgSrc(res.media.url)) throw new Error('Unsafe media URL');
+      const capHtml = caption.trim() ? `<figcaption>${escapeHtml(caption.trim())}</figcaption>` : '';
+      insertHtmlAtCaret(
+        `<figure data-align="center" style="text-align:center;"><img src="${escapeHtml(res.media.url)}" alt="${escapeHtml(alt)}" data-w="${widthPct}" style="width:${widthPct}%;" />${capHtml}</figure><p><br></p>`
+      );
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function buildShapeSvg(
+    kind: 'rect' | 'rounded' | 'arrow' | 'line' | 'callout',
+    label: string,
+    color: string
+  ): { svg: string; w: number; h: number } {
+    const esc = escapeHtml(label.trim());
+    const col = /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#2E75B6';
+    const w = 420;
+    const h = kind === 'line' ? 64 : 136;
+    let body = '';
+    if (kind === 'rect') {
+      body = `<rect x="12" y="14" width="396" height="108" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="3" />`;
+    } else if (kind === 'rounded') {
+      body = `<rect x="12" y="14" width="396" height="108" rx="18" ry="18" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="3" />`;
+    } else if (kind === 'arrow') {
+      body = `<path d="M 16 44 L 316 44 L 316 18 L 404 68 L 316 118 L 316 92 L 16 92 Z" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="3" stroke-linejoin="round" />`;
+    } else if (kind === 'line') {
+      body = `<line x1="16" y1="32" x2="392" y2="32" stroke="${col}" stroke-width="4" stroke-linecap="round" /><polygon points="406,32 388,22 388,42" fill="${col}" />`;
+    } else {
+      body = `<path d="M 16 14 H 404 Q 408 14 408 18 V 92 Q 408 96 404 96 H 112 L 74 126 L 82 96 H 16 Q 12 96 12 92 V 18 Q 12 14 16 14 Z" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="3" stroke-linejoin="round" />`;
+    }
+    const textY = kind === 'line' ? 20 : kind === 'callout' ? 60 : 73;
+    const txt = esc
+      ? `<text x="${kind === 'arrow' ? 180 : 210}" y="${textY}" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="18" font-weight="600" fill="#1e293b">${esc}</text>`
+      : '';
+    return {
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${body}${txt}</svg>`,
+      w,
+      h
+    };
+  }
+
+  async function confirmInsertShape() {
+    try {
+      const { svg, w, h } = buildShapeSvg(shapeKind, shapeLabel, shapeColor);
+      await rasterizeSvgAndInsert(
+        svg,
+        `shape_${shapeKind}_${Date.now()}.png`,
+        w,
+        h,
+        `Shape: ${shapeKind} ${shapeLabel}`.trim(),
+        shapeKind === 'line' ? 65 : 58
+      );
+      showShapeBar = false;
+      onNotify(`Inserted ${shapeKind} shape.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not insert shape.');
+    }
+  }
+
+  function buildChartSvg(
+    kind: 'bar' | 'line',
+    title: string,
+    rows: Array<{ label: string; value: number }>
+  ): { svg: string; w: number; h: number } {
+    const cleanRows = rows.filter((r) => r.label.trim() || Number.isFinite(r.value)).slice(0, 12);
+    const data = cleanRows.length > 0 ? cleanRows : [{ label: 'A', value: 10 }];
+    const w = 560;
+    const h = 300;
+    const padL = 56;
+    const padR = 24;
+    const padT = 48;
+    const padB = 46;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const maxVal = Math.max(1, ...data.map((d) => Math.max(0, Number(d.value) || 0)));
+
+    const gridLines: string[] = [];
+    for (let g = 0; g <= 4; g += 1) {
+      const y = padT + plotH - (g / 4) * plotH;
+      const lbl = Math.round((g / 4) * maxVal);
+      gridLines.push(
+        `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" />` +
+          `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#64748b">${lbl}</text>`
+      );
+    }
+
+    const palette = ['#2E75B6', '#10B981', '#F59E0B', '#EC4899', '#6366F1', '#0EA5E9'];
+    let series = '';
+    if (kind === 'bar') {
+      const slotW = plotW / data.length;
+      const barW = Math.min(54, Math.max(16, slotW * 0.58));
+      series = data
+        .map((d, i) => {
+          const val = Math.max(0, Number(d.value) || 0);
+          const bh = (val / maxVal) * plotH;
+          const x = padL + i * slotW + (slotW - barW) / 2;
+          const y = padT + plotH - bh;
+          const col = palette[i % palette.length];
+          return (
+            `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${col}" />` +
+            `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11" font-weight="600" fill="#1e293b">${val}</text>` +
+            `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 18}" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11.5" fill="#334155">${escapeHtml(d.label.slice(0, 12))}</text>`
+          );
+        })
+        .join('');
+    } else {
+      const pts = data.map((d, i) => {
+        const val = Math.max(0, Number(d.value) || 0);
+        const x = data.length === 1 ? padL + plotW / 2 : padL + (i / (data.length - 1)) * plotW;
+        const y = padT + plotH - (val / maxVal) * plotH;
+        return { x, y, val, label: d.label };
+      });
+      const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      const dots = pts
+        .map(
+          (p) =>
+            `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="#2E75B6" stroke="#ffffff" stroke-width="2" />` +
+            `<text x="${p.x.toFixed(1)}" y="${(p.y - 9).toFixed(1)}" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11" font-weight="600" fill="#1e293b">${p.val}</text>` +
+            `<text x="${p.x.toFixed(1)}" y="${h - 18}" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11.5" fill="#334155">${escapeHtml(p.label.slice(0, 12))}</text>`
+        )
+        .join('');
+      series = `<polyline fill="none" stroke="#2E75B6" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" points="${poly}" />${dots}`;
+    }
+
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+      `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />` +
+      `<text x="${w / 2}" y="28" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="15" font-weight="700" fill="#0f172a">${escapeHtml(title.trim() || 'Chart')}</text>` +
+      gridLines.join('') +
+      `<line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#94a3b8" stroke-width="1.4" />` +
+      series +
+      `</svg>`;
+    return { svg, w, h };
+  }
+
+  function openChartBuilder() {
+    showChartBar = !showChartBar;
+    if (!showChartBar) return;
+    // Auto-pull small table data if caret is inside a <table>
+    const sel = window.getSelection();
+    const el = sel?.anchorNode?.nodeType === Node.ELEMENT_NODE ? (sel.anchorNode as HTMLElement) : sel?.anchorNode?.parentElement;
+    const tbl = el?.closest('table');
+    if (tbl && tbl.rows.length >= 2) {
+      const pulled: Array<{ label: string; value: number }> = [];
+      for (let r = 1; r < tbl.rows.length; r += 1) {
+        const row = tbl.rows[r];
+        if (row.cells.length >= 2) {
+          const lbl = (row.cells[0].textContent || '').trim();
+          const num = parseFloat((row.cells[1].textContent || '').replace(/[^0-9.-]/g, ''));
+          if (lbl && Number.isFinite(num)) pulled.push({ label: lbl, value: num });
+        }
+      }
+      if (pulled.length >= 2) chartRows = pulled;
+    }
+  }
+
+  async function confirmInsertChart() {
+    try {
+      const { svg, w, h } = buildChartSvg(chartType, chartTitle, chartRows);
+      await rasterizeSvgAndInsert(
+        svg,
+        `chart_${chartType}_${Date.now()}.png`,
+        w,
+        h,
+        `Chart: ${chartTitle}`,
+        76,
+        chartTitle
+      );
+      showChartBar = false;
+      onNotify(`Inserted ${chartType} chart.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not insert chart.');
+    }
+  }
+
+  function formatUnicodeEquation(raw: string): string {
+    return raw
+      .replaceAll('<=', '≤')
+      .replaceAll('>=', '≥')
+      .replaceAll('!=', '≠')
+      .replaceAll('+-', '±')
+      .replaceAll('->', '→')
+      .replaceAll('<-', '←')
+      .replace(/\bsqrt\b/gi, '√')
+      .replace(/\bpi\b/gi, 'π')
+      .replace(/\balpha\b/gi, 'α')
+      .replace(/\bbeta\b/gi, 'β')
+      .replace(/\btheta\b/gi, 'θ')
+      .replace(/\bDelta\b/g, 'Δ')
+      .replaceAll('^2', '²')
+      .replaceAll('^3', '³');
+  }
+
+  function confirmInsertEquation() {
+    const clean = formatUnicodeEquation(equationDraft.trim());
+    if (!clean) return;
+    insertHtmlAtCaret(`<div class="doc-equation"><span class="eq-formula">${escapeHtml(clean)}</span></div><p><br></p>`);
+    showEquationBar = false;
+  }
+
+  function toggleDropCapOnCaret() {
+    if (!editorEl) return;
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    const node = sel?.anchorNode;
+    const el = node?.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node?.parentElement;
+    const para = el?.closest('p') as HTMLElement | null;
+    if (!para || !editorEl.contains(para)) {
+      onNotify('Place your cursor inside a paragraph to toggle Drop Cap.');
+      return;
+    }
+    para.classList.toggle('doc-dropcap');
+    scheduleSave();
+  }
+
+  function insertFloatingTextBox() {
+    insertHtmlAtCaret(
+      `<div class="doc-textbox"><p><strong>Text Box</strong></p><p>Click to type callout notes, pull quotes, or sidebars…</p></div><p><br></p>`
+    );
+    onNotify('Inserted Floating Text Box.');
+  }
+
+  function insertCoverPage(preset: 'minimal' | 'executive' | 'academic') {
+    if (!editorEl) return;
+    const titleSafe = escapeHtml(docTitle.trim() || 'Untitled Document');
+    const authorSafe = escapeHtml(coverAuthor.trim() || 'Author Name');
+    const dateSafe = escapeHtml(
+      new Date().toLocaleDateString(dialect === 'en-GB' ? 'en-GB' : 'en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
+      })
+    );
+    let coverHtml = '';
+    if (preset === 'minimal') {
+      coverHtml =
+        `<div class="doc-cover cover-minimal">` +
+        `<p style="letter-spacing:0.16em;text-transform:uppercase;font-size:10pt;opacity:0.65;">DOCUMENT</p>` +
+        `<h1 style="font-size:28pt;margin:18px 0 8px;">${titleSafe}</h1>` +
+        `<p style="font-size:13pt;opacity:0.75;">Subtitle or concise summary</p>` +
+        `<hr />` +
+        `<p style="margin-top:24px;"><strong>${authorSafe}</strong> · ${dateSafe}</p>` +
+        `</div><hr class="juno-page-break" data-page-break="true" />`;
+    } else if (preset === 'executive') {
+      coverHtml =
+        `<div class="doc-cover cover-executive">` +
+        `<p style="letter-spacing:0.14em;text-transform:uppercase;font-size:9.5pt;font-weight:700;">EXECUTIVE REPORT</p>` +
+        `<h1 style="font-size:26pt;margin:14px 0 10px;">${titleSafe}</h1>` +
+        `<p style="font-size:12pt;">Strategic overview, key findings, and recommended next steps.</p>` +
+        `<p style="margin-top:28px;"><strong>Prepared by:</strong> ${authorSafe}<br /><strong>Date:</strong> ${dateSafe}</p>` +
+        `</div><hr class="juno-page-break" data-page-break="true" />`;
+    } else {
+      coverHtml =
+        `<div class="doc-cover cover-academic" style="text-align:center;">` +
+        `<p style="font-size:11pt;letter-spacing:0.08em;text-transform:uppercase;">Department / Institution Name</p>` +
+        `<h1 style="font-size:24pt;margin:36px 0 14px;">${titleSafe}</h1>` +
+        `<p style="font-size:12pt;">${authorSafe}</p>` +
+        `<p style="font-size:11pt;opacity:0.75;">Course · Advisor · ${dateSafe}</p>` +
+        `</div><hr class="juno-page-break" data-page-break="true" />`;
+    }
+    editorEl.innerHTML = sanitizeDocumentHtml(coverHtml + editorEl.innerHTML);
+    showCoverPageBar = false;
+    refreshOutlineAndCounts();
+    scheduleSave();
+    onNotify(`Inserted ${preset[0].toUpperCase() + preset.slice(1)} Cover Page.`);
+  }
+
+  function getDateTimePresets(): Array<{ label: string; value: string }> {
+    const now = new Date();
+    const loc = dialect === 'en-GB' ? 'en-GB' : 'en-US';
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    return [
+      {
+        label: 'Long Date',
+        value: now.toLocaleDateString(loc, { year: 'numeric', month: 'long', day: 'numeric' })
+      },
+      { label: 'ISO Date', value: `${yyyy}-${mm}-${dd}` },
+      { label: 'Short Date', value: now.toLocaleDateString(loc) },
+      {
+        label: 'Date & Time',
+        value: now.toLocaleString(loc, {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit'
+        })
+      }
+    ];
+  }
+
+  function insertCrossReference(targetType: 'heading' | 'figure', targetId: string, label: string) {
+    const prefix = targetType === 'heading' ? 'See Section: ' : 'See ';
+    insertHtmlAtCaret(
+      `<a class="doc-xref" href="#xref-${escapeHtml(targetId)}">${escapeHtml(prefix + label)}</a> `
+    );
+    showCrossRefBar = false;
+    onNotify(`Inserted cross-reference to "${label}".`);
+  }
+
+  function jumpToCrossRef(href: string) {
+    if (!editorEl) return;
+    const rawId = href.replace(/^#xref-/, '');
+    const target =
+      (editorEl.querySelector(`[data-juno-hid="${rawId}"]`) as HTMLElement | null) ||
+      (editorEl.querySelector(`[data-juno-fid="${rawId}"]`) as HTMLElement | null);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.remove('juno-heading-flash');
+      void target.offsetWidth;
+      target.classList.add('juno-heading-flash');
+      setTimeout(() => target.classList.remove('juno-heading-flash'), 1900);
+    } else {
+      onNotify('Target heading or figure no longer exists.');
+    }
+  }
+
+  function toggleReadMode() {
+    if (!readMode && editorEl) {
+      readHtmlSnapshot = sanitizeDocumentHtml(editorEl.innerHTML);
+    }
+    readMode = !readMode;
+  }
+
+  // Track Changes: Accept / Reject individually or in bulk
+  function acceptTrackedElement(el: HTMLElement) {
+    if (!editorEl || !editorEl.contains(el)) return;
+    if (el.classList.contains('tc-del')) {
+      el.remove();
+    } else {
+      const parent = el.parentNode;
+      if (parent) {
+        while (el.firstChild) parent.insertBefore(el.firstChild, el);
+        el.remove();
+      }
+    }
+    selectedTrackedEl = null;
+    editorEl.normalize();
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
+  function rejectTrackedElement(el: HTMLElement) {
+    if (!editorEl || !editorEl.contains(el)) return;
+    if (el.classList.contains('tc-ins')) {
+      el.remove();
+    } else {
+      const parent = el.parentNode;
+      if (parent) {
+        while (el.firstChild) parent.insertBefore(el.firstChild, el);
+        el.remove();
+      }
+    }
+    selectedTrackedEl = null;
+    editorEl.normalize();
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
+  function acceptAllTrackedChanges() {
+    if (!editorEl) return;
+    Array.from(editorEl.querySelectorAll('.tc-ins, .tc-del')).forEach((n) => acceptTrackedElement(n as HTMLElement));
+    onNotify('Accepted all tracked changes.');
+  }
+
+  function rejectAllTrackedChanges() {
+    if (!editorEl) return;
+    Array.from(editorEl.querySelectorAll('.tc-ins, .tc-del')).forEach((n) => rejectTrackedElement(n as HTMLElement));
+    onNotify('Rejected all tracked changes.');
+  }
+
+  // Offline APA / MLA / IEEE Citations & Bibliography Formatter
+  function addCitationSource() {
+    const author = citAuthor.trim();
+    const title = citTitle.trim();
+    if (!author || !title) return;
+    const entry: CitationEntry = {
+      id: `cit_${Date.now().toString(36)}`,
+      author,
+      year: citYear.trim() || 'n.d.',
+      title,
+      source: citSource.trim() || 'Independent Publication'
+    };
+    citations = [...citations, entry];
+    citAuthor = '';
+    citTitle = '';
+    citSource = '';
+  }
+
+  function formatInTextCitation(entry: CitationEntry, idx: number, style: 'APA' | 'MLA' | 'IEEE'): string {
+    const surname = entry.author.split(',')[0].trim().split(/\s+/).slice(-1)[0] || entry.author;
+    if (style === 'IEEE') return `[${idx + 1}]`;
+    if (style === 'MLA') return `(${surname})`;
+    return `(${surname}, ${entry.year})`;
+  }
+
+  function insertInTextCitation(entry: CitationEntry, idx: number) {
+    const token = formatInTextCitation(entry, idx, citationStyle);
+    insertHtmlAtCaret(`<span class="doc-citation">${escapeHtml(token)}</span> `);
+  }
+
+  function insertBibliographyBlock() {
+    if (citations.length === 0) {
+      onNotify('Add at least one citation source first.');
+      return;
+    }
+    const ordered =
+      citationStyle === 'IEEE'
+        ? citations
+        : [...citations].sort((a, b) => a.author.localeCompare(b.author));
+    const heading = citationStyle === 'MLA' ? 'Works Cited' : 'References';
+    const items = ordered
+      .map((c, idx) => {
+        const a = escapeHtml(c.author);
+        const y = escapeHtml(c.year);
+        const t = escapeHtml(c.title);
+        const s = escapeHtml(c.source);
+        if (citationStyle === 'IEEE') {
+          return `<p class="doc-bib-item">[${idx + 1}] ${a}, “${t},” <em>${s}</em>, ${y}.</p>`;
+        }
+        if (citationStyle === 'MLA') {
+          return `<p class="doc-bib-item">${a}. <em>${t}</em>. ${s}, ${y}.</p>`;
+        }
+        return `<p class="doc-bib-item">${a} (${y}). <em>${t}</em>. ${s}.</p>`;
+      })
+      .join('');
+    insertHtmlAtCaret(`<h2>${heading}</h2>${items}<p><br></p>`);
+    onNotify(`Inserted ${citationStyle} bibliography (${ordered.length} sources).`);
+  }
+
+  // Storyboard -> Word Margin Comment
+  function handleStoryboardSendToComment(node: StoryboardNode) {
+    const typeLabel = (NODE_TYPE_META[node.node_type] ?? NODE_TYPE_META.scene).label;
+    const rawAnchor = node.section_anchor.trim();
+    const matchedHeading =
+      outlineItems.find((h) => h.id === rawAnchor) ||
+      outlineItems.find((h) => h.text.trim().toLowerCase() === rawAnchor.toLowerCase());
+    const anchorLabel = matchedHeading?.text || rawAnchor;
+    const quote = anchorLabel || node.title.trim() || 'Storyboard Note';
+    const detail = node.summary.trim() || `Linked from Storyboard (${typeLabel}).`;
+    comments = [
+      {
+        id: `c_sb_${Date.now().toString(36)}`,
+        quote,
+        text: `[${typeLabel}: ${node.title.trim() || 'Untitled'}] ${detail}`,
+        resolved: false,
+        created_at: new Date().toISOString()
+      },
+      ...comments
+    ];
+    scheduleSave();
+    rightInspectorOpen = true;
+    sidebarTab = 'comments';
+    onNotify(anchorLabel ? `Attached Word comment linked to "${anchorLabel}".` : `Sent "${node.title}" to Word Comments.`);
   }
 
   function confirmAddComment() {
@@ -986,6 +2088,105 @@
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
       insertHtmlAtCaret('<hr class="juno-page-break" data-page-break="true" /><p><br></p>');
+      return;
+    }
+
+    // Track Changes interception (wraps typed chars in `.tc-ins` and deletions in `.tc-del`)
+    if (trackChangesOn && editorEl && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!editorEl.contains(range.commonAncestorContainer)) return;
+
+      if (e.key.length === 1) {
+        e.preventDefault();
+        if (!range.collapsed) {
+          const delText = range.toString();
+          range.deleteContents();
+          if (delText) {
+            const delEl = document.createElement('del');
+            delEl.className = 'tc-del';
+            delEl.textContent = delText;
+            range.insertNode(delEl);
+            range.setStartAfter(delEl);
+            range.collapse(true);
+          }
+        }
+        const anchorEl =
+          range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as HTMLElement)
+            : range.startContainer.parentElement;
+        const existingIns = anchorEl?.closest('.tc-ins') as HTMLElement | null;
+        if (existingIns && editorEl.contains(existingIns)) {
+          const tNode = document.createTextNode(e.key);
+          range.insertNode(tNode);
+          range.setStartAfter(tNode);
+          range.collapse(true);
+        } else {
+          const ins = document.createElement('span');
+          ins.className = 'tc-ins';
+          ins.textContent = e.key;
+          range.insertNode(ins);
+          range.setStart(ins.firstChild!, 1);
+          range.collapse(true);
+        }
+        sel.removeAllRanges();
+        sel.addRange(range);
+        refreshOutlineAndCounts();
+        scheduleSave();
+        return;
+      }
+
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        const anchorEl =
+          range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as HTMLElement)
+            : range.startContainer.parentElement;
+        // Let normal deletion work inside user's own uncommitted `.tc-ins`
+        if (anchorEl?.closest('.tc-ins')) return;
+
+        if (!range.collapsed) {
+          e.preventDefault();
+          const delText = range.toString();
+          range.deleteContents();
+          if (delText) {
+            const delEl = document.createElement('del');
+            delEl.className = 'tc-del';
+            delEl.textContent = delText;
+            range.insertNode(delEl);
+            range.setStartAfter(delEl);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            refreshOutlineAndCounts();
+            scheduleSave();
+          }
+          return;
+        }
+
+        // Single-character Backspace inside text node -> mark as `.tc-del`
+        if (e.key === 'Backspace' && range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+          e.preventDefault();
+          const tn = range.startContainer as Text;
+          const pos = range.startOffset;
+          const ch = tn.data[pos - 1];
+          const before = tn.data.slice(0, pos - 1);
+          const after = tn.data.slice(pos);
+          tn.data = before;
+          const delEl = document.createElement('del');
+          delEl.className = 'tc-del';
+          delEl.textContent = ch;
+          const afterNode = document.createTextNode(after);
+          tn.after(delEl, afterNode);
+          const nextRange = document.createRange();
+          nextRange.setStart(tn, before.length);
+          nextRange.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+          refreshOutlineAndCounts();
+          scheduleSave();
+        }
+      }
     }
   }
 
@@ -998,6 +2199,31 @@
       scheduleSave();
       return;
     }
+    const xrefHit = target?.closest('a.doc-xref') as HTMLAnchorElement | null;
+    if (xrefHit && editorEl?.contains(xrefHit)) {
+      e?.preventDefault();
+      jumpToCrossRef(xrefHit.getAttribute('href') || '');
+      return;
+    }
+    const bmHit = target?.closest('a.doc-bookmark') as HTMLAnchorElement | null;
+    if (bmHit && editorEl?.contains(bmHit)) {
+      e?.preventDefault();
+      jumpToBookmark(bmHit.getAttribute('href') || '');
+      return;
+    }
+    const trackedHit = target?.closest('.tc-ins, .tc-del') as HTMLElement | null;
+    if (trackedHit && editorEl?.contains(trackedHit)) {
+      const rect = trackedHit.getBoundingClientRect();
+      selectedTrackedEl = {
+        el: trackedHit,
+        kind: trackedHit.classList.contains('tc-del') ? 'del' : 'ins',
+        x: Math.max(16, Math.min(window.innerWidth - 220, rect.left)),
+        y: Math.max(68, rect.top - 40)
+      };
+      return;
+    }
+    selectedTrackedEl = null;
+
     if (target && target.tagName === 'IMG') {
       const img = target as HTMLImageElement;
       const figure = (img.closest('figure') as HTMLElement) || img;
@@ -1030,6 +2256,11 @@
   }
 
   function handleStudioKeydown(e: KeyboardEvent) {
+    if (readMode && e.key === 'Escape') {
+      e.preventDefault();
+      readMode = false;
+      return;
+    }
     if (wordMode === 'songwriting') return;
     if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) {
       e.preventDefault();
@@ -1428,6 +2659,13 @@
             {headerText}
             {footerText}
             {showPageNumbers}
+            {showFormattingMarks}
+            {pageBorder}
+            {showLineNumbers}
+            {readMode}
+            {autoHyphenation}
+            {trackChangesOn}
+            {trackedChangeCount}
             {dialect}
             {showRuler}
             {viewLayout}
@@ -1481,6 +2719,22 @@
             onTableDelete={() => mutateCurrentTable('delTable')}
             onUploadImage={() => mediaInputEl?.click()}
             onOpenGallery={openGalleryModal}
+            onOpenShapeBar={() => (showShapeBar = !showShapeBar)}
+            onOpenChartBar={openChartBuilder}
+            onOpenEquationBar={() => (showEquationBar = !showEquationBar)}
+            onToggleDropCap={toggleDropCapOnCaret}
+            onOpenBookmarkBar={() => (showBookmarkBar = !showBookmarkBar)}
+            onOpenCrossRefBar={() => {
+              refreshOutlineAndCounts();
+              showCrossRefBar = !showCrossRefBar;
+            }}
+            onOpenCoverPageBar={() => (showCoverPageBar = !showCoverPageBar)}
+            onOpenDateTimeBar={() => (showDateTimeBar = !showDateTimeBar)}
+            onInsertTextBox={insertFloatingTextBox}
+            onToggleFormattingMarks={() => (showFormattingMarks = !showFormattingMarks)}
+            onPageBorder={(b) => (pageBorder = b)}
+            onToggleLineNumbers={() => (showLineNumbers = !showLineNumbers)}
+            onToggleReadMode={toggleReadMode}
             onOpenLink={() => (showLinkBar = !showLinkBar)}
             onInsertPageBreak={() => insertHtmlAtCaret('<hr class="juno-page-break" data-page-break="true" /><p><br></p>')}
             onInsertChecklist={() => insertHtmlAtCaret('<ul class="doc-checklist"><li><input type="checkbox" /> Task item</li></ul><p><br></p>')}
@@ -1519,6 +2773,7 @@
               scheduleSave();
             }}
             onColumns={(c) => (columns = c)}
+            onToggleHyphenation={() => (autoHyphenation = !autoHyphenation)}
             onLineSpacing={(ls) => {
               lineSpacing = ls;
               scheduleSave();
@@ -1535,6 +2790,8 @@
             onTogglePageNumbers={() => (showPageNumbers = !showPageNumbers)}
             onInsertToc={insertTableOfContents}
             onOpenFootnote={() => (showFootnoteBar = !showFootnoteBar)}
+            onOpenEndnote={() => (showEndnoteBar = !showEndnoteBar)}
+            onOpenCitations={() => (showCitationsBar = !showCitationsBar)}
             onDialect={(d) => {
               dialect = d;
               scheduleSave();
@@ -1545,6 +2802,12 @@
               sidebarTab = 'grammar';
               void runGrammarAnalysis();
             }}
+            onToggleTrackChanges={() => {
+              trackChangesOn = !trackChangesOn;
+              onNotify(trackChangesOn ? 'Track Changes ON — edits are marked inline.' : 'Track Changes OFF.');
+            }}
+            onAcceptAllChanges={acceptAllTrackedChanges}
+            onRejectAllChanges={rejectAllTrackedChanges}
             onOpenComment={() => {
               commentDraftQuote = window.getSelection()?.toString().trim().slice(0, 140) || '';
               showCommentBar = !showCommentBar;
@@ -1611,6 +2874,162 @@
             <button type="button" class="mb-btn inner-fill" onclick={() => (showFootnoteBar = false)}>×</button>
           </div>
         {/if}
+        {#if showEndnoteBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print">
+            <input type="text" class="mb-inp inner-fill" bind:value={endnoteDraftText} placeholder="Endnote text (Roman numeral)…" />
+            <button type="button" class="mb-btn inner-fill" onclick={confirmInsertEndnote}>Insert Endnote</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showEndnoteBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showBookmarkBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <input type="text" class="mb-inp inner-fill" bind:value={bookmarkDraftName} placeholder="New bookmark name…" />
+            <button type="button" class="mb-btn inner-fill" onclick={confirmInsertBookmark}>+ Bookmark</button>
+            {#if bookmarksList.length > 0}
+              <div class="bm-chips">
+                {#each bookmarksList as bm (bm.href)}
+                  <button type="button" class="bm-chip inner-fill" onclick={() => jumpToBookmark(bm.href)}>🔖 {bm.label}</button>
+                {/each}
+              </div>
+            {/if}
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showBookmarkBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showCoverPageBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <input type="text" class="mb-inp inner-fill cit-sm" bind:value={coverAuthor} placeholder="Author name (optional)…" />
+            <button type="button" class="mb-btn inner-fill" onclick={() => insertCoverPage('minimal')}>Minimal Cover</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => insertCoverPage('executive')}>Executive Cover</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => insertCoverPage('academic')}>Academic Cover</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showCoverPageBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showDateTimeBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            {#each getDateTimePresets() as dt (dt.label)}
+              <button
+                type="button"
+                class="bm-chip inner-fill"
+                onclick={() => {
+                  insertHtmlAtCaret(escapeHtml(dt.value));
+                  showDateTimeBar = false;
+                }}
+              >
+                {dt.label}: <strong>{dt.value}</strong>
+              </button>
+            {/each}
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showDateTimeBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showCrossRefBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <span class="tc-lbl">Cross-Reference:</span>
+            {#if outlineItems.length === 0 && figureItems.length === 0}
+              <span class="tc-lbl">Add Headings (H1–H3) or Images first to link cross-references.</span>
+            {:else}
+              <div class="bm-chips">
+                {#each outlineItems as h (h.id)}
+                  <button type="button" class="bm-chip inner-fill" onclick={() => insertCrossReference('heading', h.id, h.text)}>
+                    H{h.level}: {h.text.slice(0, 28)}
+                  </button>
+                {/each}
+                {#each figureItems as fg (fg.id)}
+                  <button type="button" class="bm-chip inner-fill" onclick={() => insertCrossReference('figure', fg.id, fg.label)}>
+                    🖼 {fg.label}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showCrossRefBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showShapeBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <select class="mb-sel inner-fill" bind:value={shapeKind} aria-label="Shape type">
+              <option value="rect">Rectangle</option>
+              <option value="rounded">Rounded Box</option>
+              <option value="arrow">Arrow</option>
+              <option value="line">Arrow Line</option>
+              <option value="callout">Callout</option>
+            </select>
+            <input type="text" class="mb-inp inner-fill" bind:value={shapeLabel} placeholder="Shape label (optional)…" />
+            <ColorPalettePicker value={shapeColor} variant="swatch" title="Shape accent color" onChange={(hex) => (shapeColor = hex)} />
+            <button type="button" class="orange-pop-cta mb-cta" onclick={() => void confirmInsertShape()}>Insert Shape</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showShapeBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showChartBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar chart-bar">
+            <select class="mb-sel inner-fill" bind:value={chartType} aria-label="Chart type">
+              <option value="bar">Bar Chart</option>
+              <option value="line">Line Chart</option>
+            </select>
+            <input type="text" class="mb-inp inner-fill" bind:value={chartTitle} placeholder="Chart title…" />
+            <div class="chart-rows-inline">
+              {#each chartRows as row, idx (idx)}
+                <div class="ch-pair inner-fill">
+                  <input type="text" class="ch-lbl" bind:value={row.label} placeholder="Label" />
+                  <input type="number" class="ch-val" bind:value={row.value} />
+                  {#if chartRows.length > 2}
+                    <button type="button" class="ch-rm" onclick={() => (chartRows = chartRows.filter((_, i) => i !== idx))}>×</button>
+                  {/if}
+                </div>
+              {/each}
+              <button
+                type="button"
+                class="mb-btn inner-fill"
+                onclick={() => (chartRows = [...chartRows, { label: `Item ${chartRows.length + 1}`, value: 50 }])}
+              >+ Row</button>
+            </div>
+            <button type="button" class="orange-pop-cta mb-cta" onclick={() => void confirmInsertChart()}>Insert Chart</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showChartBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showEquationBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <input type="text" class="mb-inp inner-fill eq-inp" bind:value={equationDraft} placeholder="Type equation (e.g. a^2 + b^2 = c^2, sqrt(x), pi, <=)…" />
+            <div class="eq-syms">
+              {#each EQ_SYMBOLS as sym}
+                <button type="button" class="eq-sym inner-fill" onclick={() => (equationDraft += sym)}>{sym}</button>
+              {/each}
+              {#each EQ_PRESETS as pr}
+                <button type="button" class="bm-chip inner-fill" onclick={() => (equationDraft = pr.expr)}>{pr.label}</button>
+              {/each}
+            </div>
+            <button type="button" class="orange-pop-cta mb-cta" onclick={confirmInsertEquation}>Insert Equation</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showEquationBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showCitationsBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar cit-bar">
+            <select class="mb-sel inner-fill" bind:value={citationStyle} aria-label="Citation style">
+              <option value="APA">APA 7th</option>
+              <option value="MLA">MLA 9th</option>
+              <option value="IEEE">IEEE</option>
+            </select>
+            <input type="text" class="mb-inp inner-fill cit-sm" bind:value={citAuthor} placeholder="Author (e.g. Reyes, M.)" />
+            <input type="text" class="mb-inp inner-fill cit-yr" bind:value={citYear} placeholder="Year" />
+            <input type="text" class="mb-inp inner-fill cit-sm" bind:value={citTitle} placeholder="Title" />
+            <input type="text" class="mb-inp inner-fill cit-sm" bind:value={citSource} placeholder="Publisher / Journal" />
+            <button type="button" class="mb-btn inner-fill" onclick={addCitationSource}>+ Source</button>
+            <button type="button" class="orange-pop-cta mb-cta" onclick={insertBibliographyBlock}>Insert Bibliography</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showCitationsBar = false)}>×</button>
+            {#if citations.length > 0}
+              <div class="bm-chips" style="width:100%;">
+                {#each citations as c, idx (c.id)}
+                  <button
+                    type="button"
+                    class="bm-chip inner-fill"
+                    title="Click to insert in-text citation at cursor"
+                    onclick={() => insertInTextCitation(c, idx)}
+                  >
+                    + {formatInTextCitation(c, idx, citationStyle)} {c.title.slice(0, 26)}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
         {#if showCommentBar && wordMode !== 'storyboard'}
           <div class="micro-bar hairline-b no-print">
             <input type="text" class="mb-inp inner-fill" bind:value={commentDraftText} placeholder="Comment note…" />
@@ -1653,7 +3072,8 @@
           {/if}
 
           <!-- Safe Block-Scroll Desk: margin: 0 auto + exact scaled bounding box (ZERO left-edge clipping!) -->
-          <div class="paper-scroll" bind:this={paperScrollEl} onscroll={handlePaperScroll}>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="paper-scroll" bind:this={paperScrollEl} onscroll={handlePaperScroll} oncontextmenu={handleWordContextMenu}>
             <div
               class="paper-zoom-frame"
               style="width: {scaledFrameWidthPx}px; min-height: {scaledFrameHeightPx}px;"
@@ -1667,7 +3087,7 @@
                 <div class="page-sheets-backdrop" aria-hidden="true">
                   {#each Array.from({ length: pageCount }, (_, i) => i) as pIdx}
                     <div
-                      class="paper-sheet page-card"
+                      class="paper-sheet page-card border-{pageBorder}"
                       class:paper-white={paperStyle === 'print_white'}
                       class:paper-sepia={paperStyle === 'sepia'}
                       class:paper-dark={paperStyle === 'dark'}
@@ -1704,9 +3124,23 @@
                   class:tbl-executive={tableStyle === 'executive'}
                   style="width: {paperWidthPx}px; min-height: {totalSheetsHeightPx}px;"
                 >
+                  {#if showLineNumbers}
+                    <div
+                      class="line-num-gutter"
+                      aria-hidden="true"
+                      style="top: {paperMarginPx.top}px; width: {Math.max(28, paperMarginPx.left - 14)}px; line-height: {lineSpacing};"
+                    >
+                      {#each lineNumberList as ln (ln)}
+                        <div>{ln}</div>
+                      {/each}
+                    </div>
+                  {/if}
                   <div
                     bind:this={editorEl}
                     class="word-paper"
+                    class:auto-hyphen={autoHyphenation}
+                    class:show-marks={showFormattingMarks}
+                    lang={dialect === 'en-GB' ? 'en-GB' : 'en-US'}
                     style="padding: {paperMarginPx.top}px {paperMarginPx.right}px {paperMarginPx.bottom}px {paperMarginPx.left}px; line-height: {lineSpacing}; column-count: {columns}; column-gap: 32px; {paperIndentStyle}"
                     contenteditable="true"
                     role="textbox"
@@ -1722,6 +3156,7 @@
                     onkeyup={() => handleEditorClick()}
                     onmousemove={handleEditorMouseMove}
                     onmouseleave={handleEditorMouseLeave}
+                    oncontextmenu={handleWordContextMenu}
                   ></div>
 
                   {#if footnotesList.length > 0}
@@ -1729,6 +3164,15 @@
                       <div class="fn-rule"></div>
                       {#each footnotesList as fn (fn.num)}
                         <div class="fn-row"><sup>{fn.num}</sup> <span>{fn.text}</span></div>
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if endnotesList.length > 0}
+                    <div class="paper-footnotes paper-endnotes" style="padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px;">
+                      <div class="fn-rule"></div>
+                      <div class="en-heading">Endnotes</div>
+                      {#each endnotesList as en (en.num)}
+                        <div class="fn-row"><sup>{en.roman}</sup> <span>{en.text}</span></div>
                       {/each}
                     </div>
                   {/if}
@@ -1748,6 +3192,7 @@
               scheduleSave();
             }}
             onJumpAnchor={jumpToStoryboardAnchor}
+            onSendToComment={handleStoryboardSendToComment}
             {onNotify}
             onClose={() => (wordMode = 'document')}
           />
@@ -1877,13 +3322,62 @@
 </div>
 
 <!-- Shared 3D Gallery Image Picker Modal -->
+<!-- Floating Track Changes Accept/Reject Popover -->
+{#if selectedTrackedEl}
+  <div class="tc-float aerogel-rain no-print" style="left:{selectedTrackedEl.x}px; top:{selectedTrackedEl.y}px;">
+    <span class="tc-lbl">{selectedTrackedEl.kind === 'del' ? 'Deletion' : 'Insertion'}</span>
+    <button type="button" class="tc-act acc" onclick={() => selectedTrackedEl && acceptTrackedElement(selectedTrackedEl.el)}>✓ Accept</button>
+    <button type="button" class="tc-act rej" onclick={() => selectedTrackedEl && rejectTrackedElement(selectedTrackedEl.el)}>× Reject</button>
+  </div>
+{/if}
+
 <GalleryImagePickerModal
   open={showGalleryModal}
   items={galleryItems}
   subtitle="Pull local artworks from gallery/ directly into your document"
   onSelect={insertGalleryArtwork}
-  onClose={() => (showGalleryModal = false)}
+  onClose={() => {
+    showGalleryModal = false;
+    pendingReplaceImg = null;
+  }}
 />
+
+<ContextMenu
+  open={ctxMenu.open}
+  x={ctxMenu.x}
+  y={ctxMenu.y}
+  items={ctxMenu.items}
+  onClose={() => (ctxMenu = { ...ctxMenu, open: false })}
+/>
+
+<!-- Distraction-Free Full-Screen Read Mode Overlay -->
+{#if readMode}
+  <div class="read-mode-overlay no-print">
+    <div class="rm-hud hairline-b">
+      <div class="rm-left">
+        <span class="rm-badge">READ MODE</span>
+        <strong class="font-juno-serif">{docTitle || 'Untitled Document'}</strong>
+        <span class="rm-meta">{liveWordCount} words · ~{Math.max(1, Math.round(liveWordCount / 220))} min read</span>
+      </div>
+      <div class="rm-right">
+        <button type="button" class="mb-btn inner-fill" onclick={() => (readFontPx = Math.max(13, readFontPx - 2))} title="Smaller text">A−</button>
+        <span class="rm-meta">{readFontPx}px</span>
+        <button type="button" class="mb-btn inner-fill" onclick={() => (readFontPx = Math.min(28, readFontPx + 2))} title="Larger text">A+</button>
+        <button type="button" class="mb-btn inner-fill" onclick={() => (readWide = !readWide)}>{readWide ? 'Narrow Column' : 'Wide Column'}</button>
+        <button type="button" class="orange-pop-cta mb-cta" onclick={() => (readMode = false)}>Exit Read Mode (Esc)</button>
+      </div>
+    </div>
+    <div class="rm-scroll">
+      <article
+        class="rm-article"
+        class:is-wide={readWide}
+        style="font-size: {readFontPx}px; line-height: {lineSpacing};"
+      >
+        {@html readHtmlSnapshot}
+      </article>
+    </div>
+  </div>
+{/if}
 
 <!-- Document Statistics Modal -->
 {#if showStatsModal}
@@ -2253,6 +3747,314 @@
   }
   .hidden-for-storyboard {
     display: none !important;
+  }
+  .wrap-bar {
+    flex-wrap: wrap;
+  }
+  .mb-sel {
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    color: var(--ink);
+  }
+  .mb-cta {
+    padding: 4px 11px;
+    font-size: 11.5px;
+    border-radius: 8px;
+  }
+  .bm-chips,
+  .eq-syms,
+  .chart-rows-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .bm-chip,
+  .eq-sym {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--ink);
+  }
+  .eq-inp {
+    min-width: 240px;
+    font-family: 'Cambria Math', Georgia, serif;
+  }
+  .ch-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 6px;
+    border-radius: 8px;
+  }
+  .ch-lbl {
+    width: 62px;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font-size: 11px;
+    outline: none;
+  }
+  .ch-val {
+    width: 48px;
+    background: transparent;
+    border: none;
+    color: var(--accent);
+    font-size: 11px;
+    outline: none;
+  }
+  .ch-rm {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .cit-sm {
+    max-width: 155px;
+  }
+  .cit-yr {
+    max-width: 66px;
+  }
+  .tc-float {
+    position: fixed;
+    z-index: 155;
+    padding: 5px 8px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(var(--panel-rgb), 0.96);
+    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  }
+  .tc-lbl {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .tc-act {
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .tc-act.acc {
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+  }
+  .tc-act.rej {
+    background: rgba(239, 68, 68, 0.16);
+    color: #ef4444;
+  }
+  .en-heading {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+    opacity: 0.75;
+  }
+  .word-paper.auto-hyphen {
+    hyphens: auto;
+    -webkit-hyphens: auto;
+    overflow-wrap: break-word;
+  }
+  /* Formatting Marks (¶), Floating Text Box, Cover Page, Cross-Refs, Page Borders, Line Numbers & Read Mode */
+  :global(.word-paper.show-marks p::after),
+  :global(.word-paper.show-marks h1::after),
+  :global(.word-paper.show-marks h2::after),
+  :global(.word-paper.show-marks h3::after),
+  :global(.word-paper.show-marks li::after),
+  :global(.word-paper.show-marks blockquote::after) {
+    content: ' ¶';
+    color: rgba(59, 130, 246, 0.58);
+    font-weight: 400;
+    font-style: normal;
+    font-size: 0.82em;
+    user-select: none;
+    pointer-events: none;
+  }
+  :global(.word-paper.show-marks hr.juno-page-break) {
+    position: relative;
+    overflow: visible;
+    border-top: 1.5px dashed rgba(59, 130, 246, 0.65);
+  }
+  :global(.word-paper.show-marks hr.juno-page-break::after) {
+    content: 'Page Break ↵';
+    position: absolute;
+    left: 50%;
+    top: -10px;
+    transform: translateX(-50%);
+    font-size: 9.5px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: rgba(59, 130, 246, 0.16);
+    color: #2563eb;
+  }
+  :global(.word-paper .doc-textbox) {
+    margin: 12px 0;
+    padding: 12px 16px;
+    border-radius: 10px;
+    border: 1.5px solid rgba(59, 130, 246, 0.45);
+    background: rgba(59, 130, 246, 0.06);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+    max-width: 82%;
+  }
+  :global(.word-paper .doc-cover) {
+    padding: 44px 28px;
+    margin: 8px 0 20px;
+    border-radius: 12px;
+  }
+  :global(.word-paper .doc-cover.cover-executive) {
+    border-left: 6px solid #2563eb;
+    background: rgba(37, 99, 235, 0.07);
+  }
+  :global(.word-paper .doc-cover.cover-academic) {
+    border-top: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+  }
+  :global(.word-paper a.doc-xref) {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: rgba(16, 185, 129, 0.14);
+    color: #059669;
+    text-decoration: underline dotted;
+    cursor: pointer;
+  }
+  .paper-sheet.page-card.border-box::after {
+    content: '';
+    position: absolute;
+    inset: 28px;
+    border: 2px solid rgba(100, 116, 139, 0.55);
+    pointer-events: none;
+  }
+  .paper-sheet.page-card.border-shadow::after {
+    content: '';
+    position: absolute;
+    inset: 28px;
+    border: 1.5px solid rgba(100, 116, 139, 0.6);
+    box-shadow: 5px 5px 0 rgba(100, 116, 139, 0.28);
+    pointer-events: none;
+  }
+  .paper-sheet.page-card.border-hairline::after {
+    content: '';
+    position: absolute;
+    inset: 24px;
+    border: 1px solid rgba(100, 116, 139, 0.35);
+    pointer-events: none;
+  }
+  .line-num-gutter {
+    position: absolute;
+    left: 6px;
+    text-align: right;
+    padding-right: 8px;
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    color: rgba(100, 116, 139, 0.62);
+    user-select: none;
+    pointer-events: none;
+    z-index: 4;
+  }
+  .read-mode-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 260;
+    background: var(--bg);
+    color: var(--ink);
+    display: flex;
+    flex-direction: column;
+  }
+  .rm-hud {
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--panel);
+  }
+  .rm-left,
+  .rm-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .rm-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--brand);
+    color: var(--brand-ink);
+  }
+  .rm-meta {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .rm-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 36px 24px 72px;
+  }
+  .rm-article {
+    max-width: 720px;
+    margin: 0 auto;
+    color: var(--ink);
+  }
+  .rm-article.is-wide {
+    max-width: 980px;
+  }
+  .rm-article :global(img) {
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+  }
+  :global(.word-paper p.doc-dropcap::first-letter) {
+    float: left;
+    font-size: 3.35em;
+    line-height: 0.85;
+    padding: 4px 10px 0 0;
+    font-weight: 700;
+    font-family: Georgia, 'Times New Roman', serif;
+  }
+  :global(.word-paper .doc-equation) {
+    margin: 12px 0;
+    padding: 12px 18px;
+    border-radius: 10px;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    text-align: center;
+    font-family: 'Cambria Math', Georgia, serif;
+    font-size: 1.12em;
+    letter-spacing: 0.02em;
+  }
+  :global(.word-paper a.doc-bookmark) {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 0.85em;
+    background: rgba(59, 130, 246, 0.14);
+    color: #2563eb;
+    text-decoration: none;
+  }
+  :global(.word-paper .tc-ins) {
+    background: rgba(16, 185, 129, 0.16);
+    text-decoration: underline;
+    text-decoration-color: #10b981;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  :global(.word-paper .tc-del) {
+    background: rgba(239, 68, 68, 0.14);
+    color: #dc2626;
+    text-decoration: line-through;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  :global(.word-paper .doc-bib-item) {
+    padding-left: 28px;
+    text-indent: -28px;
   }
   :global(.word-paper .juno-heading-flash) {
     border-radius: 6px;

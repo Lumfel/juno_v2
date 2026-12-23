@@ -45,6 +45,13 @@
     headerText: string;
     footerText: string;
     showPageNumbers: boolean;
+    showFormattingMarks: boolean;
+    pageBorder: 'none' | 'box' | 'shadow' | 'hairline';
+    showLineNumbers: boolean;
+    readMode: boolean;
+    autoHyphenation: boolean;
+    trackChangesOn: boolean;
+    trackedChangeCount: number;
     dialect: DialectCode;
     showRuler: boolean;
     viewLayout: 'single' | 'side_by_side';
@@ -75,6 +82,19 @@
     onTableDelete: () => void;
     onUploadImage: () => void;
     onOpenGallery: () => void;
+    onOpenShapeBar: () => void;
+    onOpenChartBar: () => void;
+    onOpenEquationBar: () => void;
+    onToggleDropCap: () => void;
+    onOpenBookmarkBar: () => void;
+    onOpenCrossRefBar: () => void;
+    onOpenCoverPageBar: () => void;
+    onOpenDateTimeBar: () => void;
+    onInsertTextBox: () => void;
+    onToggleFormattingMarks: () => void;
+    onPageBorder: (b: 'none' | 'box' | 'shadow' | 'hairline') => void;
+    onToggleLineNumbers: () => void;
+    onToggleReadMode: () => void;
     onOpenLink: () => void;
     onInsertPageBreak: () => void;
     onInsertChecklist: () => void;
@@ -89,6 +109,7 @@
     onMargins: (m: DocMargins) => void;
     onCustomMargins: (cm: DocCustomMargins) => void;
     onColumns: (c: 1 | 2 | 3) => void;
+    onToggleHyphenation: () => void;
     onLineSpacing: (ls: DocLineSpacing) => void;
     onParaSpaceAfter: (px: number) => void;
     onHeaderText: (t: string) => void;
@@ -96,8 +117,13 @@
     onTogglePageNumbers: () => void;
     onInsertToc: () => void;
     onOpenFootnote: () => void;
+    onOpenEndnote: () => void;
+    onOpenCitations: () => void;
     onDialect: (d: DialectCode) => void;
     onRunProofread: () => void;
+    onToggleTrackChanges: () => void;
+    onAcceptAllChanges: () => void;
+    onRejectAllChanges: () => void;
     onOpenComment: () => void;
     onOpenDictionary: () => void;
     onOpenTranslate: () => void;
@@ -132,6 +158,13 @@
     headerText,
     footerText,
     showPageNumbers,
+    showFormattingMarks,
+    pageBorder,
+    showLineNumbers,
+    readMode,
+    autoHyphenation,
+    trackChangesOn,
+    trackedChangeCount,
     dialect,
     showRuler,
     viewLayout,
@@ -162,6 +195,19 @@
     onTableDelete,
     onUploadImage,
     onOpenGallery,
+    onOpenShapeBar,
+    onOpenChartBar,
+    onOpenEquationBar,
+    onToggleDropCap,
+    onOpenBookmarkBar,
+    onOpenCrossRefBar,
+    onOpenCoverPageBar,
+    onOpenDateTimeBar,
+    onInsertTextBox,
+    onToggleFormattingMarks,
+    onPageBorder,
+    onToggleLineNumbers,
+    onToggleReadMode,
     onOpenLink,
     onInsertPageBreak,
     onInsertChecklist,
@@ -176,6 +222,7 @@
     onMargins,
     onCustomMargins,
     onColumns,
+    onToggleHyphenation,
     onLineSpacing,
     onParaSpaceAfter,
     onHeaderText,
@@ -183,8 +230,13 @@
     onTogglePageNumbers,
     onInsertToc,
     onOpenFootnote,
+    onOpenEndnote,
+    onOpenCitations,
     onDialect,
     onRunProofread,
+    onToggleTrackChanges,
+    onAcceptAllChanges,
+    onRejectAllChanges,
     onOpenComment,
     onOpenDictionary,
     onOpenTranslate,
@@ -283,6 +335,8 @@
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('italic')} title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('underline')} title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('strikeThrough')} title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+        <button type="button" class="rb ic inner-fill" onclick={() => onExec('subscript')} title="Subscript" aria-label="Subscript">x<sub>2</sub></button>
+        <button type="button" class="rb ic inner-fill" onclick={() => onExec('superscript')} title="Superscript" aria-label="Superscript">x<sup>2</sup></button>
         <ColorPalettePicker
           value={textColor}
           variant="text"
@@ -320,6 +374,14 @@
           <option value="1.5">1.5×</option>
           <option value="2.0">2.0×</option>
         </select>
+        <button
+          type="button"
+          class="rb ic inner-fill"
+          class:active={showFormattingMarks}
+          onclick={onToggleFormattingMarks}
+          title="Show/Hide Formatting Marks (¶)"
+          aria-label="Show or hide formatting marks"
+        >¶</button>
       </div>
       <span class="rib-div"></span>
 
@@ -353,13 +415,24 @@
 
     {:else if ribbonTab === 'insert'}
       <div class="rib-grp">
+        <button type="button" class="rb inner-fill" onclick={onOpenCoverPageBar} title="Insert Cover Page preset (Minimal, Executive, Academic)">Cover Page ▾</button>
         <button type="button" class="rb inner-fill" onclick={onInsertPageBreak} title="Insert manual page break (Ctrl+Enter)">Page Break</button>
+        <button type="button" class="rb inner-fill" onclick={onInsertTextBox} title="Insert Floating Text Box">Text Box</button>
         <button type="button" class="rb inner-fill" onclick={onOpenTablePicker} title="Insert table">Table ▾</button>
         <button type="button" class="rb inner-fill" onclick={onUploadImage} title="Upload local image">Image</button>
         <button type="button" class="rb inner-fill" onclick={onOpenGallery} title="Insert from 3D Gallery">Gallery</button>
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
+        <button type="button" class="rb inner-fill" onclick={onOpenShapeBar} title="Insert SVG vector shape (Rect, Rounded, Arrow, Line, Callout)">Shape ▾</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenChartBar} title="Insert inline Bar or Line chart from table data">Chart ▾</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenEquationBar} title="Insert math / Unicode equation block">Equation</button>
+        <button type="button" class="rb inner-fill" onclick={onToggleDropCap} title="Toggle Drop Cap on current paragraph">Drop Cap</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenDateTimeBar} title="Insert current Date & Time">Date &amp; Time</button>
+      </div>
+      <span class="rib-div"></span>
+      <div class="rib-grp">
+        <button type="button" class="rb ic inner-fill" onclick={onOpenBookmarkBar} title="Insert or jump to internal Bookmark" aria-label="Bookmarks">🔖</button>
         <button type="button" class="rb ic inner-fill" onclick={onOpenLink} title="Insert hyperlink (Ctrl+K)" aria-label="Insert hyperlink">🔗</button>
         <button type="button" class="rb ic inner-fill" onclick={onInsertChecklist} title="Insert checklist" aria-label="Insert checklist">☑</button>
         <button type="button" class="rb ic inner-fill" onclick={onInsertCallout} title="Insert callout box" aria-label="Insert callout box">❝</button>
@@ -419,6 +492,18 @@
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
+        <select
+          class="rsel inner-fill"
+          value={pageBorder}
+          onchange={(e) => onPageBorder((e.currentTarget as HTMLSelectElement).value as 'none' | 'box' | 'shadow' | 'hairline')}
+          title="Page Border style"
+          aria-label="Page Border style"
+        >
+          <option value="none">Border: None</option>
+          <option value="box">Border: Box</option>
+          <option value="shadow">Border: Shadow</option>
+          <option value="hairline">Border: Hairline</option>
+        </select>
         <select
           class="rsel inner-fill"
           value={tableStyle}
@@ -499,12 +584,34 @@
           <option value="14">10pt</option>
           <option value="22">16pt</option>
         </select>
+        <button
+          type="button"
+          class="rb inner-fill"
+          class:active={autoHyphenation}
+          onclick={onToggleHyphenation}
+          title="Toggle automatic word hyphenation across lines"
+        >
+          Hyphenate
+        </button>
+        <button
+          type="button"
+          class="rb inner-fill"
+          class:active={showLineNumbers}
+          onclick={onToggleLineNumbers}
+          title="Toggle margin Line Numbers"
+        >
+          Line #
+        </button>
       </div>
 
     {:else if ribbonTab === 'references'}
       <div class="rib-grp">
         <button type="button" class="rb inner-fill" onclick={onInsertToc} title="Insert Table of Contents from headings">TOC</button>
         <button type="button" class="rb inner-fill" onclick={onOpenFootnote} title="Insert footnote">Footnote</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenEndnote} title="Insert endnote (Roman numeral)">Endnote</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenBookmarkBar} title="Insert or jump to internal Bookmark">Bookmark</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenCrossRefBar} title="Insert jumpable Cross-Reference to a heading or figure">Cross-Ref</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenCitations} title="Offline APA / MLA / IEEE Citations & Bibliography">Citations</button>
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
@@ -556,6 +663,22 @@
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
+        <button
+          type="button"
+          class="rb inner-fill"
+          class:active={trackChangesOn}
+          onclick={onToggleTrackChanges}
+          title="Track inline insertions and deletions with Accept/Reject"
+        >
+          Track Changes{trackedChangeCount > 0 ? ` (${trackedChangeCount})` : ''}
+        </button>
+        {#if trackedChangeCount > 0}
+          <button type="button" class="rb inner-fill" onclick={onAcceptAllChanges} title="Accept all tracked insertions and deletions">✓ Accept All</button>
+          <button type="button" class="rb inner-fill del" onclick={onRejectAllChanges} title="Reject all tracked insertions and deletions">× Reject All</button>
+        {/if}
+      </div>
+      <span class="rib-div"></span>
+      <div class="rib-grp">
         <button type="button" class="rb ic inner-fill" onclick={onOpenComment} title="Add comment on selection" aria-label="Add comment">💬</button>
         <button type="button" class="rb ic inner-fill" onclick={onOpenFindReplace} title="Find & Replace (Ctrl+H)" aria-label="Find and Replace">⌕</button>
         <button type="button" class="rb inner-fill" onclick={onAskAi} title="Optional: send excerpt to Juno Chat">Ask AI →</button>
@@ -564,6 +687,7 @@
     {:else}
       <!-- View -->
       <div class="rib-grp">
+        <button type="button" class="rb inner-fill" class:active={readMode} onclick={onToggleReadMode} title="Distraction-free full-screen Read Mode">📖 Read Mode</button>
         <button type="button" class="rb ic inner-fill" class:active={viewLayout === 'single'} onclick={() => onViewLayout('single')} title="Print Layout (Single Page)" aria-label="Single Page">▭</button>
         <button type="button" class="rb ic inner-fill" class:active={viewLayout === 'side_by_side'} onclick={() => onViewLayout('side_by_side')} title="Side-by-Side (2-Page Spread)" aria-label="Side by Side">▯▯</button>
         <button type="button" class="rb ic inner-fill" class:active={focusMode} onclick={onToggleFocus} title="Focus Mode" aria-label="Focus Mode">⛶</button>

@@ -7,7 +7,28 @@ from typing import Any, Literal
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from backend.core.documents import DocumentsService
+from backend.core.documents import DocumentsService, MAX_IMPORT_BYTES, MAX_MEDIA_BYTES
+
+_UPLOAD_CHUNK_BYTES = 64 * 1024  # 64 KB streaming chunks
+
+
+async def _read_upload_limited(upload: UploadFile, max_bytes: int, label: str) -> bytes:
+    """Read an uploaded file in 64 KB chunks and abort immediately with 413 on overflow."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            mb = max(1, max_bytes // (1024 * 1024))
+            raise HTTPException(
+                status_code=413,
+                detail=f"{label} exceeds maximum size limit ({mb} MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 PageSizeSchema = Literal["a4", "letter", "legal", "a5", "b5"]
 MarginsSchema = Literal["normal", "narrow", "wide", "custom"]
@@ -83,7 +104,7 @@ def build_documents_router(docs: DocumentsService) -> APIRouter:
 
     @router.post("/media", status_code=201)
     async def upload_media(file: UploadFile = File(...)) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await _read_upload_limited(file, MAX_MEDIA_BYTES, "Uploaded media")
         try:
             saved = docs.save_media_bytes(raw, file.filename or "image.png")
         except ValueError as exc:
@@ -116,7 +137,7 @@ def build_documents_router(docs: DocumentsService) -> APIRouter:
         file: UploadFile = File(...),
         dialect: Literal["en-US", "en-GB"] = Form(default="en-US"),
     ) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await _read_upload_limited(file, MAX_IMPORT_BYTES, "Imported document")
         try:
             doc = docs.import_file_bytes(
                 raw,

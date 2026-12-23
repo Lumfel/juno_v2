@@ -308,3 +308,135 @@ def test_phase4_ppmi_sense_disambiguation_and_direct_tl_hil_transfer(tmp_path: P
     assert r_check.json()["translated_text"].lower() == "pantalan"
 
 
+def test_translator_five_bug_fixes_and_nested_relative_clauses(tmp_path: Path):
+    from backend.core.translator import decompose_austronesian_matrix
+    from backend.core.translator.clause_tree import segment_clauses
+
+    db = JunoDatabase(tmp_path / "tr_5fixes.db")
+    tr = OfflineTranslator(db)
+
+    # 1. English auxiliaries & modals map to TL/HIL aspect/modality markers with ZERO `[?]` leakage
+    aux_cases = [
+        ("She was working", "tl"),
+        ("They were eating rice", "hil"),
+        ("The road is wet", "hil"),
+        ("The bags are heavy", "tl"),
+        ("He kept working", "tl"),
+        ("He kept working", "hil"),
+        ("We could go to school", "hil"),
+        ("I would eat rice", "tl"),
+        ("You should study", "tl"),
+        ("You should study", "hil"),
+        ("She can read the book", "hil"),
+    ]
+    for sent, dst in aux_cases:
+        res = tr.translate(sent, source_lang="en", target_lang=dst)
+        assert res.used_ai is False
+        assert "[?]" not in res.translated_text, f"Leaked [?] for {sent!r} -> {dst}: {res.translated_text}"
+
+    # Verify specific modality realizations
+    assert "dapat" in tr.translate("You should study", source_lang="en", target_lang="tl").translated_text.lower()
+    assert "pwede" in tr.translate("She can read the book", source_lang="en", target_lang="hil").translated_text.lower()
+    assert "patuloy na" in tr.translate("He kept working", source_lang="en", target_lang="tl").translated_text.lower()
+    assert "padayon nga" in tr.translate("He kept working", source_lang="en", target_lang="hil").translated_text.lower()
+
+    # 2. Consonant-cluster CV-reduplication (`trabaho` -> `nagtatrabaho` in TL, `nagatrabaho` in HIL — NEVER `nagtrtrabaho`)
+    tl_work = tr.translate("She is working", source_lang="en", target_lang="tl")
+    assert "nagtatrabaho" in tl_work.translated_text.lower()
+    assert "nagtrtrabaho" not in tl_work.translated_text.lower()
+
+    hil_work = tr.translate("She is working", source_lang="en", target_lang="hil")
+    assert "nagatrabaho" in hil_work.translated_text.lower() or "nagaobra" in hil_work.translated_text.lower()
+
+    # And reverse analysis of `nagtatrabaho` (TL) & `nagatrabaho` (HIL)
+    v_tl_tr = decompose_austronesian_matrix("nagtatrabaho", "tl", tr._lookup_exact)
+    assert v_tl_tr.root == "trabaho"
+    assert v_tl_tr.aspect_tense == "progressive"
+    v_hil_tr = decompose_austronesian_matrix("nagatrabaho", "hil", tr._lookup_exact)
+    assert v_hil_tr.root == "trabaho"
+    assert v_hil_tr.aspect_tense == "progressive"
+
+    # 3. POLYSEMY_PPMI_MATRIX: `basa` (predicate wet vs verbal read) & `bata` (`child` after agent marker `ng`/`sang`, never `robe`)
+    basa_wet = tr.translate("Basa ang papel", source_lang="tl", target_lang="en")
+    assert "wet" in basa_wet.translated_text.lower()
+    assert "read" not in basa_wet.translated_text.lower()
+
+    basa_read_tl = tr.translate("Binasa ng bata ang libro", source_lang="tl", target_lang="en")
+    assert "child" in basa_read_tl.translated_text.lower()
+    assert "robe" not in basa_read_tl.translated_text.lower()
+    assert "read" in basa_read_tl.translated_text.lower()
+
+    basa_read_hil = tr.translate("Ginbasa sang bata ang libro", source_lang="hil", target_lang="en")
+    assert "child" in basa_read_hil.translated_text.lower()
+    assert "robe" not in basa_read_hil.translated_text.lower()
+    assert "read" in basa_read_hil.translated_text.lower()
+
+    # 4. Everyday TL/HIL roots (`mabaskog`, `gihapon`, `merkado`, `bugas`, `trabaho`, causal `kay`) + post-head enclitic placement
+    hil_roots = tr.translate(
+        "Nagatrabaho gihapon siya sa merkado kay mabaskog ang ulan",
+        source_lang="hil",
+        target_lang="en",
+    )
+    assert "[?]" not in hil_roots.translated_text
+    assert "because" in hil_roots.translated_text.lower()
+    assert "market" in hil_roots.translated_text.lower()
+    assert "strong" in hil_roots.translated_text.lower()
+    assert "still" in hil_roots.translated_text.lower()
+
+    hil_bugas = tr.translate("Nagbakal ang bata sang bugas sa merkado", source_lang="hil", target_lang="en")
+    assert "[?]" not in hil_bugas.translated_text
+    assert "rice" in hil_bugas.translated_text.lower()
+    assert "market" in hil_bugas.translated_text.lower()
+
+    # Post-head enclitic enforcement: `mabug-at gid`, NEVER `gid mabug-at`
+    en_heavy_hil = tr.translate("The bag is really heavy", source_lang="en", target_lang="hil")
+    assert "mabug-at gid" in en_heavy_hil.translated_text.lower()
+    assert "gid mabug-at" not in en_heavy_hil.translated_text.lower()
+
+    # 5. Nested `na`/`nga` relative clauses + tense & polarity propagation across sub-clauses
+    nested_clauses = segment_clauses(
+        "nagbakal ang bata nga wala nagkaon sang kan-on sang bugas kay mabaskog ang ulan".split(),
+        "hil",
+    )
+    assert len(nested_clauses) == 2
+    assert len(nested_clauses[0].children) == 1
+    assert nested_clauses[0].children[0].relation == "relative"
+    assert nested_clauses[0].children[0].polarity == "negative"
+    assert nested_clauses[0].polarity == "affirmative"
+    assert nested_clauses[0].tense == "completed"
+    assert nested_clauses[1].inherited_tense == "completed"
+
+    # End-to-end nested `nga` relative clause (HIL -> EN)
+    r_nested_hil = tr.translate(
+        "Nagbakal ang bata nga naglakat sa merkado sang bugas",
+        source_lang="hil",
+        target_lang="en",
+    )
+    assert "[?]" not in r_nested_hil.translated_text
+    assert r_nested_hil.translated_text == "The child who walked to market bought rice"
+
+    # End-to-end nested `nga` relative with patient focus & post-head intensifier (HIL -> EN)
+    r_nested_pat = tr.translate(
+        "Mabug-at gid ang bugas nga ginbakal sang bata",
+        source_lang="hil",
+        target_lang="en",
+    )
+    assert "[?]" not in r_nested_pat.translated_text
+    low_np = r_nested_pat.translated_text.lower()
+    assert "rice that the child bought" in low_np
+    assert "heavy" in low_np
+    assert "robe" not in low_np
+
+    # End-to-end nested `na` relative clause with isolated negation + causal `dahil` (TL -> EN)
+    r_nested_tl = tr.translate(
+        "Naglakad ang bata na hindi kumain ng kanin dahil malakas ang ulan",
+        source_lang="tl",
+        target_lang="en",
+    )
+    assert "[?]" not in r_nested_tl.translated_text
+    low_nt = r_nested_tl.translated_text.lower()
+    assert "the child who did not eat rice walked" in low_nt
+    assert "because" in low_nt
+
+
+

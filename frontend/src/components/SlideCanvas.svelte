@@ -130,6 +130,19 @@
     return theme.ink;
   }
 
+  function sanitizeFontFamily(raw: string | undefined): string {
+    const str = String(raw || '').trim();
+    if (!str) return 'Segoe UI, sans-serif';
+    const cut = str.search(/[;{}<>\\]|url\s*\(|expression\s*\(|javascript:/i);
+    const base = cut >= 0 ? str.slice(0, cut) : str;
+    const cleaned = base.replace(/[^A-Za-z0-9 _,-]+/g, '');
+    const parts = cleaned
+      .split(',')
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join(', ').slice(0, 100) : 'Segoe UI, sans-serif';
+  }
+
   function formatDisplayLines(el: SlideElement): string[] {
     const raw = (el.text || '').split('\n');
     if (!el.bullets) return raw;
@@ -507,7 +520,7 @@
             class="el-textarea"
             value={el.text ?? ''}
             style="
-              font-family: {el.font_family || 'Segoe UI, sans-serif'};
+              font-family: {sanitizeFontFamily(el.font_family)};
               font-size: {Math.max(8, Math.round((el.font_size || 20) * scaleFactor))}px;
               line-height: {el.line_height || 1.28};
               font-weight: {el.bold ? 700 : 400};
@@ -529,7 +542,7 @@
           <div
             class="el-text-view"
             style="
-              font-family: {el.font_family || 'Segoe UI, sans-serif'};
+              font-family: {sanitizeFontFamily(el.font_family)};
               font-size: {Math.max(6, Math.round((el.font_size || 20) * scaleFactor))}px;
               line-height: {el.line_height || 1.28};
               font-weight: {el.bold ? 700 : 400};

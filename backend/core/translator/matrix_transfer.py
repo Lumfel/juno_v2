@@ -43,22 +43,23 @@ POLYSEMY_PPMI_MATRIX: dict[str, tuple[SenseProfile, ...]] = {
     "basa": (
         SenseProfile(
             en="read", tl="basa", hil="basa", pos="verb",
-            prior=0.55, affix_boost=3.2, noun_marker_boost=-1.2,
+            prior=0.55, affix_boost=3.5, noun_marker_boost=-1.2,
             context_ppmi={
                 "libro": 3.0, "aklat": 3.0, "sulat": 2.4, "liham": 2.5, "kwento": 2.4,
-                "sugilanon": 2.4, "balita": 2.3, "papel": 2.0, "dokumento": 2.2, "ulat": 2.2,
-                "aralin": 2.2, "leksyon": 2.2, "paaralan": 1.6, "eskwelahan": 1.6, "guro": 1.6,
+                "sugilanon": 2.4, "balita": 2.3, "dokumento": 2.2, "ulat": 2.2,
+                "aralin": 2.2, "leksyon": 2.2, "paaralan": 1.4, "eskwelahan": 1.4, "guro": 1.6,
                 "estudyante": 1.8, "book": 3.0, "letter": 2.5, "story": 2.4, "news": 2.2,
             },
         ),
         SenseProfile(
             en="wet", tl="basa", hil="basa", pos="adjective",
-            prior=0.45, affix_boost=-1.5, noun_marker_boost=0.4,
+            prior=0.45, affix_boost=-2.5, noun_marker_boost=0.4,
             context_ppmi={
                 "ulan": 3.2, "tubig": 3.0, "damit": 3.2, "bayo": 3.2, "sapatos": 2.8,
-                "daan": 2.6, "dalan": 2.6, "lupa": 2.4, "duta": 2.4, "buhangin": 2.2,
-                "kamay": 2.0, "kamot": 2.0, "sobra": 1.5, "gid": 1.5, "bagyo": 2.6,
-                "dagat": 2.2, "ilog": 2.2, "suba": 2.2, "rain": 3.2, "water": 3.0, "clothes": 3.2,
+                "daan": 2.8, "dalan": 2.8, "lupa": 2.4, "duta": 2.4, "buhangin": 2.2,
+                "kamay": 2.0, "kamot": 2.0, "sobra": 1.6, "gid": 1.8, "bagyo": 2.6,
+                "mabaskog": 2.2, "malakas": 1.8, "dagat": 2.2, "ilog": 2.2, "suba": 2.2,
+                "papel": 1.0, "bag": 1.6, "rain": 3.2, "water": 3.0, "clothes": 3.2,
             },
         ),
     ),
@@ -68,7 +69,7 @@ POLYSEMY_PPMI_MATRIX: dict[str, tuple[SenseProfile, ...]] = {
             prior=0.40, affix_boost=3.2, noun_marker_boost=-1.5,
             context_ppmi={
                 "mata": 2.8, "kaibigan": 2.2, "abyan": 2.2, "bukas": 2.0, "bwas": 2.0,
-                "doon": 1.8, "didto": 1.8, "palengke": 1.8, "tiangge": 1.8, "kahapon": 1.8,
+                "doon": 1.8, "didto": 1.8, "palengke": 1.8, "tiangge": 1.8, "merkado": 1.8, "kahapon": 1.8,
             },
         ),
         SenseProfile(
@@ -92,21 +93,22 @@ POLYSEMY_PPMI_MATRIX: dict[str, tuple[SenseProfile, ...]] = {
     "bata": (
         SenseProfile(
             en="child", tl="bata", hil="bata", pos="noun",
-            prior=0.75, affix_boost=-1.0, noun_marker_boost=0.8,
+            prior=1.80, affix_boost=-1.0, noun_marker_boost=1.0,
             context_ppmi={
                 "paaralan": 2.8, "eskwelahan": 2.8, "nanay": 2.8, "iloy": 2.8,
                 "tatay": 2.8, "amay": 2.8, "pamilya": 2.4, "laro": 2.6, "hampang": 2.6,
                 "guro": 2.4, "manunudlo": 2.4, "masaya": 1.8, "malipayon": 1.8,
-                "kain": 1.6, "kaon": 1.6, "lakad": 1.6, "lakat": 1.6, "aral": 2.0, "tuon": 2.0,
+                "kain": 1.8, "kaon": 1.8, "lakad": 1.8, "lakat": 1.8, "aral": 2.0, "tuon": 2.0,
+                "libro": 2.0, "basa": 1.6, "bugas": 1.6, "kanin": 1.6, "kan-on": 1.6,
+                "merkado": 1.6, "palengke": 1.6, "bili": 1.6, "bakal": 1.6,
             },
         ),
         SenseProfile(
             en="robe", tl="bata", hil="bata", pos="noun",
-            prior=0.25, affix_boost=-1.5, noun_marker_boost=0.8,
+            prior=-0.60, affix_boost=-1.5, noun_marker_boost=0.2,
             context_ppmi={
-                "suot": 3.4, "suksok": 3.4, "damit": 3.0, "bayo": 3.0, "puti": 2.4,
-                "silid": 2.2, "hulot": 2.2, "kama": 2.4, "higdaan": 2.4, "tulog": 2.4,
-                "bili": 2.0, "bakal": 2.0, "malinis": 2.0, "tinlo": 2.0, "basa": 1.8,
+                "suot": 4.0, "suksok": 4.0, "seda": 3.5, "tela": 3.2, "pajama": 3.4,
+                "banyo": 3.2, "tuwalya": 3.2, "laba": 3.0, "plantsa": 3.0, "puti": 1.8,
             },
         ),
     ),
@@ -214,9 +216,12 @@ def disambiguate_sense_ppmi(
     prev_surface: str,
     context_roots: set[str],
     is_clause_initial: bool = False,
+    next_surface: str = "",
+    has_clause_verb: bool = False,
 ) -> SenseProfile | None:
-    """Score candidate senses via Sparse PPMI Context Matrix `W` + affix/marker evidence."""
-    profiles = POLYSEMY_PPMI_MATRIX.get(root.lower())
+    """Score candidate senses via Sparse PPMI Context Matrix `W` + affix/marker/role evidence."""
+    r_low = root.lower()
+    profiles = POLYSEMY_PPMI_MATRIX.get(r_low)
     if not profiles:
         return None
 
@@ -224,23 +229,46 @@ def disambiguate_sense_ppmi(
         a.startswith(("nag", "mag", "gin", "<um>", "<in>", "naka", "maka", "ipa")) or a in ("-in", "-on", "-an", "-han")
         for a in affixes
     )
-    after_noun_marker = prev_surface.lower() in ("ang", "ng", "sang", "isang", "isa", "mga", "aking", "akon", "iyong", "imo", "kanyang", "iya")
+    prev_low = prev_surface.lower()
+    next_low = next_surface.lower()
+    after_noun_marker = prev_low in ("ang", "ng", "sang", "isang", "isa", "mga", "aking", "akon", "iyong", "imo", "kanyang", "iya")
+    after_agent_marker = prev_low in ("ng", "sang", "ni")
 
     best_prof: SenseProfile | None = None
     best_score = -1e9
     for prof in profiles:
-        # In Tagalog, `kita` as pronoun is only in `mahal kita` (handled by phrase trie) or verb-initial dual, whereas in Hiligaynon `kita` is standard "we"
-        if root.lower() == "kita" and prof.pos == "pronoun":
-            if source_lang == "tl" and prev_surface.lower() not in ("mahal", "gusto", "tulong"):
+        if r_low == "kita" and prof.pos == "pronoun":
+            if source_lang == "tl" and prev_low not in ("mahal", "gusto", "tulong"):
                 continue
         score = prof.prior
         if has_verbal_affix:
             score += prof.affix_boost
         if after_noun_marker:
             score += prof.noun_marker_boost
-        if is_clause_initial and prof.pos == "adjective" and not has_verbal_affix:
-            # Predicate-initial adjective (`Basa ang damit` -> `wet`, `Mahal ang presyo` -> `expensive`)
+
+        # `basa`: bare unaffixed predicate/modifier is `wet`; affixed form is `read`
+        if r_low == "basa" and not has_verbal_affix:
+            is_pred_wet_pos = (
+                is_clause_initial
+                or prev_low in ("hindi", "indi", "wala", "na", "nga", "sobra", "medyo")
+                or next_low in ("ang", "gid", "talaga", "na", "pa", "man", "din", "rin", "gihapon")
+            )
+            if is_pred_wet_pos and prev_low not in ("gusto", "nais", "luyag", "pwede", "dapat"):
+                if prof.en == "wet":
+                    score += 2.6
+                elif prof.en == "read":
+                    score -= 1.6
+        elif is_clause_initial and prof.pos == "adjective" and not has_verbal_affix:
             score += 0.6
+
+        # `bata`: animate agent after `ng`/`sang`/`ni` (or topic with a verb) is `child`, never `robe`
+        if r_low == "bata" and (after_agent_marker or (prev_low == "ang" and has_clause_verb)):
+            if context_roots.isdisjoint({"suot", "suksok", "laba", "plantsa", "tuwalya", "banyo"}):
+                if prof.en == "child":
+                    score += 3.0
+                elif prof.en == "robe":
+                    score -= 2.0
+
         for ctx in context_roots:
             if ctx in prof.context_ppmi:
                 score += prof.context_ppmi[ctx]
@@ -426,6 +454,11 @@ def _extract_np_chunk(tokens: list[Any], start: int, include_det: bool = False) 
             continue
         out.append(t)
         i += 1
+        # Attach immediately following nested relative placeholder (`__REL_0__`) to its head noun
+        if i < n and tokens[i].surface.startswith("__REL_"):
+            out.append(tokens[i])
+            i += 1
+            break
         # Stop after consuming head noun unless followed by a linker + modifier
         if t.pos == "noun" and (i >= n or tokens[i].surface.lower() not in ("na", "nga")):
             break
@@ -478,6 +511,7 @@ def permute_austronesian_to_english(
     is_patient_focus = False
     is_exist_neg = False
     agent_pron_tok: Any | None = None
+    agent_np: list[Any] = []
 
     i = 0
     while i < n:
@@ -524,14 +558,14 @@ def permute_austronesian_to_english(
             i += 1
             continue
 
-        if low in ENCLITIC_SET and (role == "ENCLITIC" or low in ("na", "pa", "lang", "lamang", "gid", "man", "gali", "pala", "kuno", "daw", "ba", "po", "ho", "anay", "muna")):
+        if low in ENCLITIC_SET and (role == "ENCLITIC" or low in ("na", "pa", "lang", "lamang", "gid", "man", "gihapon", "gali", "pala", "kuno", "daw", "ba", "po", "ho", "anay", "muna")):
             if low in ("ba", "po", "ho"):
                 i += 1
                 continue
             gloss = map_enclitic(low, "en")
             if gloss:
                 etok = _make_tok(token_cls, low, gloss, pos="adverb")
-                if low in ("na", "pa", "gid", "talaga", "lang", "lamang", "man", "din", "rin"):
+                if low in ("na", "pa", "gid", "talaga", "lang", "lamang", "man", "din", "rin", "gihapon"):
                     slots["ENCL_PRE"].append(etok)
                 else:
                     slots["ENCL_POST"].append(etok)
@@ -581,7 +615,13 @@ def permute_austronesian_to_english(
             for c_tok in chunk:
                 if c_tok.pos == "verb":
                     c_tok.pos = "noun"
-            if slots["ADJ_PRED"] and not slots["VERB"] and slots["SUBJ"]:
+            if is_patient_focus and not agent_np and agent_pron_tok is None and chunk:
+                # Ergative nominal agent in patient-focus clause (`Binasa ng bata ang libro` -> `The child read the book`)
+                if low != "ni":
+                    agent_np = [_make_tok(token_cls, "the", "the", pos="marker"), *chunk]
+                else:
+                    agent_np = list(chunk)
+            elif slots["ADJ_PRED"] and not slots["VERB"] and slots["SUBJ"]:
                 slots["GEN_MOD"].append(_make_tok(token_cls, low, "of", pos="marker"))
                 slots["GEN_MOD"].extend(chunk)
             else:
@@ -682,14 +722,23 @@ def permute_austronesian_to_english(
         elif neg_kind == "huwag":
             verb.aspect = "imperative_negative"
 
-        # Patient focus (`Ginbasa niya ang libro` -> `He read the book`)
-        if is_patient_focus and agent_pron_tok is not None and slots["SUBJ"]:
-            slots["OBJ"] = [agent_pron_tok]
-            order = PERMUTATION_MATRIX["austro_to_en_pat"]
-            rule = "P_patient_focus(VOS->SVO)"
+        # Patient focus (`Ginbasa niya ang libro` -> `He read the book`, `Binasa ng bata ang libro` -> `The child read the book`)
+        if is_patient_focus and (agent_pron_tok is not None or agent_np):
+            agent_tokens = [agent_pron_tok] if agent_pron_tok is not None else agent_np
+            if slots["SUBJ"]:
+                slots["OBJ"] = agent_tokens
+                order = PERMUTATION_MATRIX["austro_to_en_pat"]
+                rule = "P_patient_focus(VOS->SVO)"
+            else:
+                # Relative clause with elided patient head (`nga ginbakal sang bata` -> `that the child bought`)
+                slots["SUBJ"] = agent_tokens
+                order = PERMUTATION_MATRIX["austro_to_en_vso"]
+                rule = "P_patient_rel(VS->SV)"
         else:
             if agent_pron_tok is not None and not slots["SUBJ"]:
                 slots["SUBJ"] = [agent_pron_tok]
+            elif agent_np and not slots["SUBJ"]:
+                slots["SUBJ"] = agent_np
             order = PERMUTATION_MATRIX["austro_to_en_vso"]
             # Keep original exact Stage 5 rule label `"VSO->SVO"` for simple canonical actor-focus VSO
             if not slots["WH"] and not neg_kind and not slots["ENCL_PRE"] and not slots["ENCL_POST"]:
@@ -737,82 +786,190 @@ def permute_austronesian_to_english(
     return tokens, "linear"
 
 
+def _enforce_austronesian_post_head_enclitics(tokens: list[Any], target_lang: str) -> list[Any]:
+    """Guarantee post-head enclitic placement in TL/HIL (`mabug-at gid`, NEVER `gid mabug-at`)."""
+    enclitic_targets = set(ENCLITIC_SET) | {"pa rin"}
+    out: list[Any] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        t_low = (tok.target_lemma or tok.surface).lower()
+        # Collect consecutive pre-head enclitics (e.g. English `really heavy` -> `[gid, mabug-at]`)
+        if (
+            (t_low in enclitic_targets or tok.pos == "enclitic")
+            and not tok.is_punct
+            and i + 1 < n
+        ):
+            j = i
+            cluster: list[Any] = []
+            while j < n:
+                cj = tokens[j]
+                clow = (cj.target_lemma or cj.surface).lower()
+                if (clow in enclitic_targets or cj.pos == "enclitic") and not cj.is_punct:
+                    cluster.append(cj)
+                    j += 1
+                else:
+                    break
+            if j < n and tokens[j].pos in ("adjective", "verb") and not tokens[j].is_punct:
+                head = tokens[j]
+                ordered_keys = sort_enclitic_cluster([(c.target_lemma or c.surface).lower() for c in cluster])
+                ordered_toks: list[Any] = []
+                used: set[int] = set()
+                for key in ordered_keys:
+                    for c_idx, c in enumerate(cluster):
+                        if c_idx not in used and (c.target_lemma or c.surface).lower() == key:
+                            ordered_toks.append(c)
+                            used.add(c_idx)
+                            break
+                for c_idx, c in enumerate(cluster):
+                    if c_idx not in used:
+                        ordered_toks.append(c)
+                out.append(head)
+                out.extend(ordered_toks)
+                i = j + 1
+                continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def permute_english_to_austronesian(
     tokens: list[Any],
     target_lang: str,
     token_cls: type,
 ) -> tuple[list[Any], str]:
-    """Apply Permutation Matrix `P` from English SVO (incl. negations, NP subjects, existentials) to TL/HIL VSO."""
+    """Apply Permutation Matrix `P` from English SVO (auxiliaries, modals, negations, pred-adj, existentials) to TL/HIL VSO."""
     if not tokens:
         return [], "linear"
 
-    # Existential: `there is [no] X ...` -> `may / may ara / walang / wala sang X ...`
-    if len(tokens) >= 2 and tokens[0].root == "there" and tokens[1].surface.lower() in ("is", "are"):
+    # Existential: `there is/was [no] X ...` -> `may / may ara / walang / wala sang X ...`
+    if len(tokens) >= 2 and tokens[0].root == "there" and tokens[1].surface.lower() in ("is", "are", "was", "were"):
         rest = tokens[2:]
         if rest and rest[0].root == "no":
             ex_tok = _make_tok(token_cls, "there is no", "walang" if target_lang == "tl" else "wala sang", pos="phrase")
-            return [ex_tok, *rest[1:]], "P_exist(EN->VSO)"
+            return _enforce_austronesian_post_head_enclitics([ex_tok, *rest[1:]], target_lang), "P_exist(EN->VSO)"
         ex_tok = _make_tok(token_cls, "there is", "may" if target_lang == "tl" else "may ara", pos="phrase")
-        return [ex_tok, *rest], "P_exist(EN->VSO)"
+        return _enforce_austronesian_post_head_enclitics([ex_tok, *rest], target_lang), "P_exist(EN->VSO)"
 
-    # Detect subject (pronoun OR `the/a + [adj*] + noun`)
+    # Detect subject (pronoun OR `the/a + [adj*] + noun [+ __REL_k__]`)
     subj_end = 0
-    if tokens[0].root in {"i", "you", "he", "she", "we", "they"}:
+    if tokens[0].root in {"i", "you", "he", "she", "we", "they", "it"}:
         subj_end = 1
-    elif tokens[0].root in ("the", "a") and len(tokens) >= 3:
+        if subj_end < len(tokens) and tokens[subj_end].surface.startswith("__REL_"):
+            subj_end += 1
+    elif tokens[0].root in ("the", "a", "my", "your", "our", "his", "her", "their") and len(tokens) >= 2:
         j = 1
         while j < len(tokens) and tokens[j].pos == "adjective":
             j += 1
         if j < len(tokens) and tokens[j].pos == "noun":
             subj_end = j + 1
+            if subj_end < len(tokens) and tokens[subj_end].surface.startswith("__REL_"):
+                subj_end += 1
 
+    # Also handle subject-less English relative clauses (`who walked to market`, `that was really heavy`)
     if subj_end == 0:
-        return tokens, "linear"
+        if tokens[0].pos in ("aux", "modal", "verb", "adverb", "enclitic", "adjective"):
+            subj: list[Any] = []
+            rest = list(tokens)
+        else:
+            return _enforce_austronesian_post_head_enclitics(tokens, target_lang), "linear"
+    else:
+        subj = tokens[:subj_end]
+        rest = tokens[subj_end:]
 
-    subj = tokens[:subj_end]
-    rest = tokens[subj_end:]
-
-    # Detect negation (`do/does/did/will/am/is/are not + verb`)
+    # Parse English auxiliaries, modals (`was`, `were`, `is`, `are`, `kept`, `could`, `would`, `should`, `can`), and `not`
     is_neg = False
-    neg_aspect = ""
-    while rest and rest[0].pos == "aux":
+    aux_aspect = ""
+    modal_toks: list[Any] = []
+    pre_enclitics: list[Any] = []
+
+    while rest and rest[0].pos in ("aux", "modal"):
         aux_r = rest[0].root.lower()
         if aux_r == "did":
-            neg_aspect = "completed"
-        elif aux_r in ("will", "shall"):
-            neg_aspect = "contemplative"
+            aux_aspect = "completed"
+        elif aux_r in ("was", "were"):
+            aux_aspect = "completed"
+        elif aux_r in ("will", "shall", "would"):
+            aux_aspect = "contemplative"
         elif aux_r in ("am", "is", "are"):
-            neg_aspect = "progressive"
+            aux_aspect = "progressive"
+        elif aux_r == "kept":
+            aux_aspect = "progressive"
+            modal_toks.append(_make_tok(token_cls, "kept", "patuloy na" if target_lang == "tl" else "padayon nga", pos="adverb"))
+        elif aux_r == "should":
+            aux_aspect = "contemplative"
+            modal_toks.append(_make_tok(token_cls, "should", "dapat", pos="adverb"))
+        elif aux_r in ("can", "could"):
+            aux_aspect = "contemplative"
+            modal_toks.append(_make_tok(token_cls, aux_r, "pwede" if target_lang == "hil" else "maaari", pos="adverb"))
         rest = rest[1:]
+        if rest and rest[0].root == "not":
+            is_neg = True
+            rest = rest[1:]
+
     if rest and rest[0].root == "not":
         is_neg = True
         rest = rest[1:]
 
-    if not rest or rest[0].pos != "verb":
-        return tokens, "linear"
+    # Collect pre-predicate enclitics / intensifiers (`really`, `very`, `already`, `still`, `only`)
+    while rest and (rest[0].pos == "enclitic" or (rest[0].target_lemma or "").lower() in ENCLITIC_SET):
+        pre_enclitics.append(rest[0])
+        rest = rest[1:]
+
+    if not rest:
+        return _enforce_austronesian_post_head_enclitics(tokens, target_lang), "linear"
+
+    # Case A: Predicate-Adjective clause (`The bag is really heavy` -> `Mabug-at gid ang bag`, `The road was wet` -> `Basa ang dalan`)
+    if rest[0].pos == "adjective":
+        pred_adj = rest[0]
+        tail = rest[1:]
+        reordered_adj: list[Any] = []
+        if is_neg:
+            neg_w = "hindi" if target_lang == "tl" else "indi"
+            reordered_adj.append(_make_tok(token_cls, "not", neg_w, pos="adverb"))
+        reordered_adj.extend(modal_toks)
+        reordered_adj.append(pred_adj)
+        # Post-head enclitics right after predicate adjective (`mabug-at gid`, never `gid mabug-at`)
+        reordered_adj.extend(pre_enclitics)
+        reordered_adj.extend(subj)
+        reordered_adj.extend(tail)
+        return _enforce_austronesian_post_head_enclitics(reordered_adj, target_lang), "P_pred_adj(SV->VS)"
+
+    if rest[0].pos != "verb":
+        return _enforce_austronesian_post_head_enclitics([*modal_toks, *rest, *pre_enclitics, *subj], target_lang), "linear"
 
     verb = rest[0]
     obj = rest[1:]
-    if neg_aspect and verb.aspect == "base":
-        verb.aspect = neg_aspect
+    if aux_aspect:
+        # Keep `-ing` progressive for `was/were/kept + V-ing`, otherwise apply auxiliary aspect
+        if verb.aspect == "base" or (aux_aspect == "contemplative" and modal_toks):
+            verb.aspect = aux_aspect
 
     marker_word = "ng" if target_lang == "tl" else "sang"
     reordered: list[Any] = []
     if is_neg:
-        if target_lang == "hil" and verb.aspect == "completed":
+        if target_lang == "hil" and verb.aspect == "completed" and not modal_toks:
             neg_w = "wala"
         else:
             neg_w = "hindi" if target_lang == "tl" else "indi"
         reordered.append(_make_tok(token_cls, "not", neg_w, pos="adverb"))
+        if modal_toks:
+            reordered.extend(modal_toks)
         # Clitic pronoun fronts before verb in negation (`Hindi ako kumain ng kanin`)
         if len(subj) == 1 and subj[0].pos == "pronoun":
             reordered.extend(subj)
+            reordered.extend(pre_enclitics)
             reordered.append(verb)
         else:
             reordered.append(verb)
+            reordered.extend(pre_enclitics)
             reordered.extend(subj)
     else:
+        if modal_toks:
+            reordered.extend(modal_toks)
         reordered.append(verb)
+        reordered.extend(pre_enclitics)
         reordered.extend(subj)
 
     if obj:
@@ -820,7 +977,7 @@ def permute_english_to_austronesian(
             reordered.append(_make_tok(token_cls, marker_word, marker_word, pos="marker"))
         reordered.extend(obj)
 
-    return reordered, "SVO->VSO"
+    return _enforce_austronesian_post_head_enclitics(reordered, target_lang), "SVO->VSO"
 
 
 def transfer_direct_tl_hil(
@@ -890,4 +1047,4 @@ def transfer_direct_tl_hil(
         out.append(tok)
 
     _flush_enclitics()
-    return out, "VSO->VSO"
+    return _enforce_austronesian_post_head_enclitics(out, target_lang), "VSO->VSO"

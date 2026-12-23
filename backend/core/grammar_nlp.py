@@ -216,7 +216,7 @@ _RAW_TRANSITIONS: dict[str, dict[str, float]] = {
         "NOUN": 0.06, "NNS": 0.04, "PREP": 0.03,
     },
     "ADJ": {"NOUN": 0.48, "NNS": 0.26, "ADJ": 0.08, "PUNCT": 0.06, "CONJ": 0.05, "PREP": 0.05},
-    "ADV": {"VERB": 0.22, "VBD": 0.18, "ADJ": 0.18, "VBZ": 0.12, "AUX": 0.10, "PREP": 0.08, "PUNCT": 0.06, "PRON": 0.04},
+    "ADV": {"VERB": 0.20, "VBD": 0.16, "ADJ": 0.18, "VBZ": 0.10, "AUX": 0.10, "PREP": 0.08, "PUNCT": 0.06, "NOUN": 0.06, "NNS": 0.04, "PRON": 0.02},
     "PREP": {"DET": 0.40, "NOUN": 0.24, "NNS": 0.14, "PRON": 0.10, "ADJ": 0.07, "NUM": 0.03, "VERB": 0.02},
     "CONJ": {"DET": 0.20, "PRON": 0.20, "NOUN": 0.14, "NNS": 0.10, "VBD": 0.10, "VBZ": 0.09, "VERB": 0.08, "ADJ": 0.05, "ADV": 0.04},
     "NUM": {"NNS": 0.45, "NOUN": 0.25, "PREP": 0.10, "PUNCT": 0.10, "ADJ": 0.08},
@@ -539,7 +539,24 @@ _VBZ_TO_PAST: dict[str, str] = {
 }
 
 _PAST_ANCHORS = {"yesterday", "ago", "earlier", "previously"}
-_SUBORDINATORS = {"if", "when", "whenever", "while", "although", "though", "because", "since", "unless", "until", "before", "after", "as", "whereas", "even"}
+_SUBORDINATORS = {
+    "if", "when", "whenever", "while", "although", "though", "because", "since",
+    "unless", "until", "before", "after", "as", "whereas", "even", "once",
+    "where", "wherever", "whether", "provided", "given", "assuming", "considering",
+    "regarding", "concerning",
+}
+_INTRO_PREPOSITIONS = _PREPS | {"during", "amid", "amidst", "throughout", "following", "including", "excluding"}
+_NON_POSSESSIVE_THERE_FOLLOWERS = _ADVS | _PREPS | _CONJS | _AUXS | _DETS | _PRONS | {
+    "is", "are", "was", "were", "be", "been", "being", "seems", "seemed", "appears", "appeared",
+    "exists", "existed", "remains", "remained", "comes", "came", "goes", "went",
+}
+_LOCATIVE_ONLY_VERBS = {
+    "be", "is", "are", "was", "were", "go", "went", "live", "lived", "stay", "stayed",
+    "wait", "waited", "stand", "stood", "sit", "sat", "arrive", "arrived", "work", "worked",
+    "walk", "walked", "move", "moved", "come", "came", "get", "got", "put", "stop", "stopped",
+    "look", "looked", "remain", "remained", "sleep", "slept", "eat", "ate", "meet", "met",
+    "head", "headed", "return", "returned", "travel", "traveled", "travelled", "born",
+}
 _NOMINATIVE_SUBJECTS = {"i", "he", "she", "we", "they", "it", "you"}
 _ITS_CONTRACTION_FOLLOWERS = {
     "a", "an", "the", "not", "been", "being", "very", "too", "so", "really", "quite",
@@ -779,11 +796,19 @@ def analyze_pos_grammar(src: str, tagger: ViterbiPOSTagger) -> list[PosGrammarHi
                 )
 
         # --------------------------------------------------------------
-        # D. Comma Splice Detection
-        #    e.g., "She finished the report, he reviewed it." -> "; he" / ". He"
+        # D. Comma Splice Detection (refined: ignores introductory prepositional,
+        #    participial/gerund, infinitive, and subordinating phrases)
         # --------------------------------------------------------------
-        first_word = toks[0].lower
-        if first_word not in _SUBORDINATORS:
+        first_tok = toks[0]
+        first_word = first_tok.lower
+        is_intro_non_clause = (
+            first_word in _SUBORDINATORS
+            or first_word in _INTRO_PREPOSITIONS
+            or first_tok.tag == "PREP"
+            or first_word == "to"
+            or (first_word.endswith(("ing", "ed")) and len(first_word) > 4)
+        )
+        if not is_intro_non_clause:
             for idx in range(2, n - 2):
                 if toks[idx].text != ",":
                     continue
@@ -793,12 +818,46 @@ def analyze_pos_grammar(src: str, tagger: ViterbiPOSTagger) -> list[PosGrammarHi
                     continue
                 if after.tag not in ("VBD", "VBZ", "VERB", "AUX"):
                     continue
-                # Ensure left clause actually has a finite verb (not a prepositional opener or appositive)
                 left_slice = toks[:idx]
-                left_has_verb = any(t.tag in ("VBD", "VBZ", "VERB", "AUX") for t in left_slice)
-                # Guard against tags/quotes/lists ("Yes, I agree", "However, she left", "Well, he tried")
-                left_has_subject = any(t.tag in ("PRON", "NOUN", "NNS") for t in left_slice)
-                if left_has_verb and left_has_subject:
+                # Skip if the immediate phrase before the comma is a prepositional/participial/subordinating phrase
+                prev_comma = -1
+                for j in range(idx - 1, -1, -1):
+                    if toks[j].text == ",":
+                        prev_comma = j
+                        break
+                seg = left_slice[prev_comma + 1 :]
+                if not seg:
+                    continue
+                if (
+                    seg[0].lower in _SUBORDINATORS
+                    or seg[0].lower in _INTRO_PREPOSITIONS
+                    or seg[0].tag == "PREP"
+                    or seg[0].lower == "to"
+                    or (seg[0].lower.endswith(("ing", "ed")) and len(seg[0].lower) > 4)
+                ):
+                    continue
+                # Require a genuine subject followed by a finite verb inside `left_slice`
+                # (excluding nouns after DET/PREP, bare `to + VERB`, and standalone `-ing` participles)
+                subj_pos = -1
+                finite_verb_pos = -1
+                for j, lt in enumerate(left_slice):
+                    prev_lt = left_slice[j - 1] if j > 0 else None
+                    if subj_pos == -1 and lt.tag in ("PRON", "NOUN", "NNS"):
+                        if prev_lt is None or prev_lt.tag != "PREP":
+                            subj_pos = j
+                    if subj_pos != -1 and j > subj_pos:
+                        is_finite = (
+                            lt.tag in ("VBD", "VBZ", "AUX")
+                            or (
+                                lt.tag == "VERB"
+                                and not lt.lower.endswith("ing")
+                                and (prev_lt is None or prev_lt.lower not in ("to",) and prev_lt.tag not in ("DET", "PREP"))
+                            )
+                        )
+                        if is_finite:
+                            finite_verb_pos = j
+                            break
+                if subj_pos != -1 and finite_verb_pos != -1:
                     hits.append(
                         PosGrammarHit(
                             rule_id="pos_comma_splice",
@@ -813,6 +872,28 @@ def analyze_pos_grammar(src: str, tagger: ViterbiPOSTagger) -> list[PosGrammarHi
                             severity="warning",
                         )
                     )
+
+        # --------------------------------------------------------------
+        # D2. Standalone `Which <verb>` Declarative Sentence Fragment
+        #     e.g., "Which helped the team grow." -> "This helped..." / ", which..."
+        # --------------------------------------------------------------
+        sent_stripped = chunk.rstrip()
+        if (
+            n >= 2
+            and toks[0].lower == "which"
+            and not sent_stripped.endswith("?")
+            and toks[1].tag in ("VBD", "VBZ", "VERB", "AUX")
+        ):
+            hits.append(
+                PosGrammarHit(
+                    rule_id="pos_which_fragment",
+                    message="Sentence fragment starting with 'Which' — attach to the previous sentence with a comma or start with 'This'.",
+                    start=toks[0].start,
+                    end=toks[0].end,
+                    replacements=("This", "It"),
+                    severity="warning",
+                )
+            )
 
         # --------------------------------------------------------------
         # E. Contextual POS-Disambiguated Homophones
@@ -882,13 +963,38 @@ def analyze_pos_grammar(src: str, tagger: ViterbiPOSTagger) -> list[PosGrammarHi
                             replacements=(repl,),
                         )
                     )
-            elif low == "there" and prev is not None and nxt is not None:
-                if (
-                    prev.tag in ("VERB", "VBD", "VBZ")
-                    and prev.lower not in ("be", "is", "are", "was", "were", "go", "went", "live", "lived", "stay", "stayed", "wait", "waited", "stand", "stood", "sit", "sat", "arrive", "arrived", "work", "worked", "walk", "walked", "move", "moved", "come", "came", "get", "got", "put", "stop", "stopped", "look", "looked")
-                    and nxt.tag in ("NOUN", "NNS")
-                    and nxt.lower not in _ADVS
-                ):
+            elif low == "there" and nxt is not None:
+                # Possessive `their <noun>` mistaken as `there <noun>`
+                # Covers sentence-initial ("There portfolio grew"), after prepositions ("in there workspace"),
+                # after conjunctions ("and there team"), and after transitive verbs ("shared there ideas").
+                prev_ok = (
+                    prev is None
+                    or prev.tag in ("PREP", "CONJ")
+                    or (prev.tag in ("VERB", "VBD", "VBZ") and prev.lower not in _LOCATIVE_ONLY_VERBS)
+                )
+                nxt_is_noun_phrase = (
+                    nxt.lower not in _NON_POSSESSIVE_THERE_FOLLOWERS
+                    and nxt.text[0].isalpha()
+                    and (
+                        (
+                            nxt.tag in ("NOUN", "NNS")
+                            and nxt.lower not in _COMMON_VERBS_BASE
+                            and nxt.lower not in _COMMON_3SG_VBZ
+                        )
+                        or (
+                            nxt.tag == "VERB"
+                            and nxt.lower not in _COMMON_VERBS_BASE
+                            and nxt.lower not in _IRREGULAR_PAST_VBD
+                            and not nxt.lower.endswith(("ed", "ing"))
+                        )
+                        or (nxt.tag == "ADJ" and nxt2 is not None and nxt2.tag in ("NOUN", "NNS"))
+                    )
+                )
+                # Guard against existential / locative idioms ("over there", "from there", "up there", "out there")
+                locative_prep_guard = prev is not None and prev.lower in ("over", "from", "up", "down", "out") and (
+                    nxt2 is None or nxt.tag not in ("NOUN", "NNS")
+                )
+                if prev_ok and nxt_is_noun_phrase and not locative_prep_guard:
                     repl = _match_case(tok.text, "their")
                     hits.append(
                         PosGrammarHit(

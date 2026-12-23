@@ -460,6 +460,11 @@ def build_english_frequency_dict() -> dict[str, int]:
         "foreshadowing", "protagonist", "antagonist", "denouement", "soliloquy", "allegory", "metaphor",
         "simile", "alliteration", "assonance", "consonance", "onomatopoeia", "juxtaposition", "paradox",
         "wag", "wagged", "wagging", "bark", "barked", "barking",
+        # Everyday & modern tech/project roots (+ common inflections)
+        "portfolio", "portfolios", "startup", "startups", "diversify", "diversifies", "diversified",
+        "diversifying", "gist", "workspace", "workspaces", "hosting", "hosted", "hackathon", "hackathons",
+        "capstone", "capstones", "frontend", "frontends", "backend", "backends", "offline",
+        "workflow", "workflows", "dataset", "datasets", "prototype", "prototypes", "roadmap", "roadmaps",
     )
     for extra in extra_academic:
         freq.setdefault(extra, 350)

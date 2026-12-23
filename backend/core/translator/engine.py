@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 from ..db import JunoDatabase
 from .clause_tree import ClauseNode, segment_clauses
+from .deep_offline import DeepOfflineTranslator
 from .japanese import (
     JA_PARTICLES,
     JA_PUNCT,
@@ -69,7 +70,15 @@ _EN_CONTRACTIONS: dict[str, str] = {
     "don't": "do not",
     "doesn't": "does not",
     "didn't": "did not",
-    "can't": "cannot",
+    "isn't": "is not",
+    "aren't": "are not",
+    "wasn't": "was not",
+    "weren't": "were not",
+    "can't": "can not",
+    "cannot": "can not",
+    "couldn't": "could not",
+    "wouldn't": "would not",
+    "shouldn't": "should not",
     "won't": "will not",
     "let's": "let us",
     "what's": "what is",
@@ -140,11 +149,21 @@ _EN_AUX_ASPECT: dict[str, str] = {
     "am": "progressive",
     "is": "progressive",
     "are": "progressive",
+    "was": "completed",
+    "were": "completed",
     "will": "contemplative",
     "shall": "contemplative",
     "did": "completed",
     "do": "base",
     "does": "base",
+}
+_EN_MODALS: dict[str, tuple[str, dict[str, str]]] = {
+    # modal -> (aspect_hint, fallback target lemmas if standalone)
+    "kept": ("progressive", {"tl": "patuloy na", "hil": "padayon nga", "en": "kept", "fr": "continuait", "es": "seguía", "ja": "続けました"}),
+    "can": ("contemplative", {"tl": "maaari", "hil": "pwede", "en": "can", "fr": "peut", "es": "puede", "ja": "できます"}),
+    "could": ("contemplative", {"tl": "maaari", "hil": "pwede", "en": "could", "fr": "pouvait", "es": "podía", "ja": "できました"}),
+    "would": ("contemplative", {"tl": "sana", "hil": "tani", "en": "would", "fr": "voudrait", "es": "querría", "ja": "でしょう"}),
+    "should": ("contemplative", {"tl": "dapat", "hil": "dapat", "en": "should", "fr": "devrait", "es": "debería", "ja": "べきです"}),
 }
 
 _TOKEN_RE = re.compile(
@@ -243,12 +262,17 @@ class _PhraseTrieNode:
 
 
 class OfflineTranslator:
-    """Pure-Python 6-language RBMT translator backed by SQLite FTS5 `lexicon`."""
+    """Pure-Python 6-language RBMT translator backed by SQLite FTS5 `lexicon`, with optional Deep Offline mode."""
 
-    def __init__(self, db: JunoDatabase) -> None:
+    def __init__(self, db: JunoDatabase, *, deep_model_dir: Path | str | None = None) -> None:
         self.db = db
         self.role_tagger = AustronesianRoleTagger()
+        self.deep_engine = DeepOfflineTranslator(model_dir=deep_model_dir)
         self.ensure_seed_lexicon()
+
+    def get_deep_status(self) -> dict[str, Any]:
+        """Report local MADLAD-400 CTranslate2 int8 CPU availability without loading or downloading weights."""
+        return self.deep_engine.get_status()
 
     def ensure_seed_lexicon(self) -> int:
         """Bulk-seed 6-language lexicon rows idempotently into SQLite `lexicon` in one transaction."""
@@ -533,6 +557,19 @@ class OfflineTranslator:
                 analyzed.append(item)
                 continue
 
+            # Preserve nested relative clause anchors (`__REL_0__`) untouched
+            if item.startswith("__REL_") and item.endswith("__"):
+                analyzed.append(
+                    MorphemeToken(
+                        surface=item,
+                        root=item,
+                        pos="rel_anchor",
+                        target_lemma=item,
+                        unknown=False,
+                    )
+                )
+                continue
+
             # Preserve already-tagged unknown tokens when pivoting
             if item.endswith("[?]"):
                 clean = item[:-3]
@@ -609,7 +646,7 @@ class OfflineTranslator:
                 )
                 continue
 
-            # English auxiliaries
+            # English auxiliaries & modals (`was`, `were`, `is`, `are`, `kept`, `could`, `would`, `should`, `can`)
             if source_lang == "en" and item in _EN_AUX_ASPECT:
                 pending_aspect = _EN_AUX_ASPECT[item]
                 analyzed.append(
@@ -619,6 +656,20 @@ class OfflineTranslator:
                         aspect=pending_aspect,
                         pos="aux",
                         target_lemma="",
+                    )
+                )
+                continue
+
+            if source_lang == "en" and item in _EN_MODALS:
+                mod_aspect, mod_map = _EN_MODALS[item]
+                pending_aspect = mod_aspect
+                analyzed.append(
+                    MorphemeToken(
+                        surface=item,
+                        root=item,
+                        aspect=mod_aspect,
+                        pos="modal",
+                        target_lemma=mod_map.get(target_lang, ""),
                     )
                 )
                 continue
@@ -744,11 +795,17 @@ class OfflineTranslator:
 
         # Stage 4b: Sparse PPMI Context Sense Disambiguation for polysemous Austronesian roots
         if source_lang in ("tl", "hil") and target_lang in ("en", "tl", "hil"):
-            ctx_roots = {t.root.lower() for t in analyzed if not t.is_punct and not t.is_phrase}
+            ctx_roots = {t.root.lower() for t in analyzed if not t.is_punct and not t.is_phrase and t.pos != "rel_anchor"}
+            has_clause_verb = any(
+                t.pos == "verb" and bool(t.affixes)
+                for t in analyzed
+                if not t.is_punct and not t.is_phrase
+            )
             for idx, tok in enumerate(analyzed):
-                if tok.is_punct or tok.is_phrase or tok.unknown:
+                if tok.is_punct or tok.is_phrase or tok.unknown or tok.pos == "rel_anchor":
                     continue
                 prev_surf = analyzed[idx - 1].surface if idx > 0 else ""
+                next_surf = analyzed[idx + 1].surface if idx + 1 < len(analyzed) else ""
                 prof = disambiguate_sense_ppmi(
                     tok.root,
                     source_lang=source_lang,
@@ -756,6 +813,8 @@ class OfflineTranslator:
                     prev_surface=prev_surf,
                     context_roots=ctx_roots - {tok.root.lower()},
                     is_clause_initial=(idx == 0),
+                    next_surface=next_surf,
+                    has_clause_verb=has_clause_verb,
                 )
                 if prof is not None:
                     tok.pos = prof.pos
@@ -843,10 +902,10 @@ class OfflineTranslator:
         while active and active[-1].is_punct:
             trailing_punct.insert(0, active.pop())
 
-        # 1. English SVO -> Austronesian VSO (Matrix Permutation: negations, existentials, NP subjects)
+        # 1. English SVO -> Austronesian VSO (Matrix Permutation: auxiliaries, modals, negations, pred-adj, existentials)
         if source_lang == "en" and target_lang in ("tl", "hil"):
             reordered_a, rule_a = permute_english_to_austronesian(active, target_lang, MorphemeToken)
-            cleaned_a = [t for t in reordered_a if t.pos != "aux"]
+            cleaned_a = [t for t in reordered_a if t.pos not in ("aux", "modal")]
             return cleaned_a + trailing_punct, rule_a
 
         # 2. Austronesian VSO/VOS -> English SVO (Viterbi Role Tagging + Matrix Permutation)
@@ -1033,6 +1092,22 @@ class OfflineTranslator:
         return lemma
 
     @staticmethod
+    def _first_cv_redup(lemma: str) -> str:
+        """Compute Tagalog CV-reduplicant, handling consonant clusters (`trabaho -> ta`, `plano -> pa`, `ngiti -> ngi`)."""
+        low = lemma.lower()
+        if not low:
+            return ""
+        vowels = "aeiou"
+        if low[0] in vowels:
+            return low[0]
+        if low.startswith("ng") and len(low) >= 3 and low[2] in vowels:
+            return low[:3]
+        for ch in low[1:]:
+            if ch in vowels:
+                return low[0] + ch
+        return low[:2]
+
+    @staticmethod
     def _inflect_austronesian_verb(
         lemma: str,
         aspect: str,
@@ -1046,6 +1121,7 @@ class OfflineTranslator:
         if aspect == "base" and low in _AUSTRO_STATIVE_VERBS:
             return lemma
         starts_vowel = low[0] in "aeiou"
+        first_cv = OfflineTranslator._first_cv_redup(lemma)
 
         # Patient-focus direct realization (`gin-` / `gina-` / `-on` in HIL; `<in>` / `-in` in TL)
         if focus_role == "patient":
@@ -1059,8 +1135,7 @@ class OfflineTranslator:
                 return f"gina{lemma}"
             if target_lang == "tl":
                 if aspect == "progressive":
-                    cv = lemma[:2] if len(lemma) >= 2 else lemma
-                    return f"{lemma[0]}in{cv[1:]}{lemma}" if not starts_vowel else f"ini{lemma}"
+                    return f"{lemma[0]}in{first_cv[1:]}{lemma}" if not starts_vowel else f"ini{lemma}"
                 if aspect == "completed":
                     return f"{lemma[0]}in{lemma[1:]}" if not starts_vowel else f"in{lemma}"
                 if aspect == "contemplative":
@@ -1074,7 +1149,6 @@ class OfflineTranslator:
                 if aspect == "contemplative":
                     return f"mag-{lemma[0]}{lemma}"
                 return f"nag-{lemma[0]}{lemma}"
-            first_cv = lemma[:2] if len(lemma) >= 2 else lemma
             if aspect == "progressive":
                 return f"nag{first_cv}{lemma}"
             if aspect == "completed":
@@ -1216,6 +1290,62 @@ class OfflineTranslator:
         realized, romaji = self._stage6_realize(transferred, target_lang, capitalize)
         return realized, romaji, morpheme_tokens, matched_phrases, transfer_rule
 
+    def _translate_clause_node(
+        self,
+        clause: ClauseNode,
+        *,
+        source_lang: LangCode,
+        target_lang: LangCode,
+    ) -> tuple[str, list[MorphemeToken], list[str], list[str]]:
+        """Recursively translate a ClauseNode and splice any nested `na`/`nga` relative child clauses."""
+        c_text, _c_rom, c_morphs, c_phrases, c_rule = self._translate_clause_tokens(
+            clause.tokens,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            capitalize=False,
+        )
+        all_morphs: list[MorphemeToken] = [m for m in c_morphs if m.pos != "rel_anchor"]
+        all_phrases = list(c_phrases)
+        rules = [c_rule]
+
+        # If a relative predicate-adjective clause has no copula yet (`nga mabug-at gid` -> `that is really heavy`),
+        # insert an English copula respecting inherited tense cleanly (`was` if parent is past, else `is`)
+        if (
+            clause.relation == "relative"
+            and target_lang == "en"
+            and c_text
+            and all_morphs
+            and not any(m.pos in ("verb", "aux", "pronoun") for m in all_morphs)
+            and any(m.pos == "adjective" for m in all_morphs)
+        ):
+            cop = "was" if clause.inherited_tense == "completed" else "is"
+            if clause.polarity == "negative" and not c_text.startswith("not "):
+                c_text = f"{cop} not {c_text}"
+            else:
+                c_text = f"{cop} {c_text}"
+
+        # Recursively translate and splice nested child relative clauses at their exact `__REL_k__` anchor
+        for child_idx, child in enumerate(clause.children):
+            ch_text, ch_morphs, ch_phrases, ch_rules = self._translate_clause_node(
+                child,
+                source_lang=source_lang,
+                target_lang=target_lang,
+            )
+            all_morphs.extend(ch_morphs)
+            all_phrases.extend(ch_phrases)
+            for r in ch_rules:
+                if r not in rules:
+                    rules.append(r)
+            rel_conn = child.connector_map.get(target_lang, child.relative_linker)
+            spliced = f"{rel_conn} {ch_text}".strip() if rel_conn else ch_text
+            anchor = f"__REL_{child_idx}__"
+            if anchor in c_text:
+                c_text = c_text.replace(anchor, spliced)
+            elif spliced:
+                c_text = f"{c_text} {spliced}".strip()
+
+        return c_text, all_morphs, all_phrases, rules
+
     def _translate_single_sentence(
         self,
         text: str,
@@ -1228,25 +1358,26 @@ class OfflineTranslator:
 
         norm_tokens = self._stage1_normalize(stripped, source_lang)
 
-        # Clause Segmentation Tree for complex multi-clause Austronesian <-> English & TL <-> HIL sentences
+        # Clause Segmentation Tree for complex multi-clause & nested relative sentences (EN <-> TL <-> HIL)
         if source_lang in ("en", "tl", "hil") and target_lang in ("en", "tl", "hil") and source_lang != target_lang:
             clauses: list[ClauseNode] = segment_clauses(norm_tokens, source_lang)
-            if len(clauses) > 1 or (clauses and clauses[0].connector_tokens):
+            has_nested = any(bool(c.children) for c in clauses)
+            if len(clauses) > 1 or has_nested or (clauses and clauses[0].connector_tokens):
                 out_parts: list[str] = []
                 all_morphs: list[MorphemeToken] = []
                 all_phrases: list[str] = []
                 rules: list[str] = []
-                for c_idx, clause in enumerate(clauses):
-                    c_text, _c_rom, c_morphs, c_phrases, c_rule = self._translate_clause_tokens(
-                        clause.tokens,
+                for clause in clauses:
+                    c_text, c_morphs, c_phrases, c_rules = self._translate_clause_node(
+                        clause,
                         source_lang=source_lang,
                         target_lang=target_lang,
-                        capitalize=False,
                     )
                     all_morphs.extend(c_morphs)
                     all_phrases.extend(c_phrases)
-                    if c_rule not in rules:
-                        rules.append(c_rule)
+                    for r in c_rules:
+                        if r not in rules:
+                            rules.append(r)
 
                     conn_out = clause.connector_map.get(target_lang, " ".join(clause.connector_tokens))
                     piece = f"{conn_out} {c_text}".strip() if conn_out else c_text
@@ -1359,10 +1490,13 @@ class OfflineTranslator:
         *,
         source_lang: LangCode,
         target_lang: LangCode,
+        mode: Literal["matrix", "deep"] = "matrix",
     ) -> TranslationResult:
-        """Run the deterministic 6-language RBMT pipeline (0 AI calls)."""
+        """Run the deterministic 6-language RBMT pipeline (default `matrix`), or opt-in `deep` offline MADLAD-400."""
         if source_lang not in SUPPORTED_LANGUAGES or target_lang not in SUPPORTED_LANGUAGES:
             raise ValueError(f"Languages must be one of {SUPPORTED_LANGUAGES}.")
+        if mode not in ("matrix", "deep"):
+            raise ValueError("Translation mode must be 'matrix' or 'deep'.")
 
         stripped = (text or "").strip()
         if not stripped:
@@ -1373,20 +1507,62 @@ class OfflineTranslator:
                 translated_text="",
                 morphemes=[],
                 unknown_words=[],
-                stages={"normalized": [], "phrases": [], "transfer": "empty"},
+                stages={"normalized": [], "phrases": [], "transfer": "empty", "mode": mode},
                 romaji="",
                 used_ai=False,
             )
 
+        # Opt-in Deep Offline mode (`ctranslate2` int8 CPU, 0 GB VRAM, MADLAD-400 from `models/translator/`)
+        deep_fallback_hint: str | None = None
+        if mode == "deep" and source_lang != target_lang:
+            deep_out = self.deep_engine.translate(
+                stripped,
+                source_lang=source_lang,
+                target_lang=target_lang,
+            )
+            if deep_out is not None and deep_out.get("translated_text"):
+                out_text = str(deep_out["translated_text"])
+                return TranslationResult(
+                    source_lang=source_lang,
+                    target_lang=target_lang,
+                    source_text=text,
+                    translated_text=out_text,
+                    morphemes=[],
+                    unknown_words=[],
+                    stages={
+                        "mode": "deep",
+                        "engine": "ctranslate2-madlad400-int8-cpu",
+                        "model": str(deep_out.get("model_name") or "madlad400"),
+                        "device": "cpu",
+                        "compute_type": "int8",
+                        "vram_gb": 0,
+                        "5_transfer_rule": f"DeepOffline({deep_out.get('model_name') or 'MADLAD-400'} int8 CPU)",
+                        "6_realized": out_text,
+                    },
+                    romaji=str(deep_out.get("romaji") or ""),
+                    used_ai=False,
+                )
+            deep_fallback_hint = str(self.deep_engine.get_status().get("setup_hint") or "")
+
+        def _attach_mode_meta(res: TranslationResult) -> TranslationResult:
+            if deep_fallback_hint is not None:
+                res.stages["mode"] = "matrix_fallback"
+                res.stages["requested_mode"] = "deep"
+                res.stages["deep_available"] = False
+                res.stages["deep_fallback_hint"] = deep_fallback_hint
+            else:
+                res.stages["mode"] = "matrix"
+            return res
+
         if source_lang == target_lang or (source_lang, target_lang) in _DIRECT_PAIRS:
-            return self._translate_direct(text, source_lang=source_lang, target_lang=target_lang)
+            return _attach_mode_meta(self._translate_direct(text, source_lang=source_lang, target_lang=target_lang))
 
         # Cross-family pair: try direct Stage 2 full-phrase match first (e.g. `Maayong aga` -> `おはようございます`)
         norm_tokens = self._stage1_normalize(stripped, source_lang)
         after_phrases, matched_phrases = self._stage2_phrase_match(norm_tokens, source_lang, target_lang)
         non_punct = [x for x in after_phrases if not (isinstance(x, str) and (x in ".,!?;:" or x in JA_PUNCT))]
         if matched_phrases and non_punct and all(isinstance(x, MorphemeToken) for x in non_punct):
-            return self._translate_direct(text, source_lang=source_lang, target_lang=target_lang)
+            return _attach_mode_meta(self._translate_direct(text, source_lang=source_lang, target_lang=target_lang))
 
         # Otherwise pivot cleanly through English: source -> en -> target
         step1 = self._translate_direct(text, source_lang=source_lang, target_lang="en")
@@ -1397,24 +1573,26 @@ class OfflineTranslator:
         rule1 = step1.stages.get("5_transfer_rule", "linear")
         rule2 = step2.stages.get("5_transfer_rule", "linear")
 
-        return TranslationResult(
-            source_lang=source_lang,
-            target_lang=target_lang,
-            source_text=text,
-            translated_text=step2.translated_text,
-            morphemes=step1.morphemes,
-            unknown_words=all_unknowns,
-            stages={
-                "1_normalized": step1.stages.get("1_normalized", []),
-                "2_matched_phrases": list(
-                    dict.fromkeys([*step1.stages.get("2_matched_phrases", []), *step2.stages.get("2_matched_phrases", [])])
-                ),
-                "3_affix_count": int(step1.stages.get("3_affix_count", 0)) + int(step2.stages.get("3_affix_count", 0)),
-                "4_unknown_count": len(all_unknowns),
-                "5_transfer_rule": f"pivot({rule1} -> en -> {rule2})",
-                "pivot_en": step1.translated_text,
-                "6_realized": step2.translated_text,
-            },
-            romaji=step2.romaji,
-            used_ai=False,
+        return _attach_mode_meta(
+            TranslationResult(
+                source_lang=source_lang,
+                target_lang=target_lang,
+                source_text=text,
+                translated_text=step2.translated_text,
+                morphemes=step1.morphemes,
+                unknown_words=all_unknowns,
+                stages={
+                    "1_normalized": step1.stages.get("1_normalized", []),
+                    "2_matched_phrases": list(
+                        dict.fromkeys([*step1.stages.get("2_matched_phrases", []), *step2.stages.get("2_matched_phrases", [])])
+                    ),
+                    "3_affix_count": int(step1.stages.get("3_affix_count", 0)) + int(step2.stages.get("3_affix_count", 0)),
+                    "4_unknown_count": len(all_unknowns),
+                    "5_transfer_rule": f"pivot({rule1} -> en -> {rule2})",
+                    "pivot_en": step1.translated_text,
+                    "6_realized": step2.translated_text,
+                },
+                romaji=step2.romaji,
+                used_ai=False,
+            )
         )

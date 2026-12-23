@@ -33,6 +33,7 @@ EXPANDED_LEXICON: list[tuple[str, str, str, str, str, str, str, str, str]] = [
     # Subordinating & Coordinating Conjunctions, Linkers, Enclitics
     # ------------------------------------------------------------------
     ("because", "sapagkat", "bangod", "car", "porque", "なぜなら", "nazenara", "conjunction", ""),
+    ("because", "dahil", "kay", "parce que", "porque", "なぜなら", "nazenara", "conjunction", ""),
     ("although", "kahit", "bisan", "quoique", "aunque", "けれども", "keredomo", "conjunction", ""),
     ("when", "kapag", "kon", "quand", "cuando", "とき", "toki", "conjunction", ""),
     ("while", "habang", "samtang", "pendant que", "mientras", "間", "aida", "conjunction", ""),
@@ -47,6 +48,7 @@ EXPANDED_LEXICON: list[tuple[str, str, str, str, str, str, str, str, str]] = [
     ("that", "na", "nga", "que", "que", "", "", "linker", ""),
     ("already", "na", "na", "déjà", "ya", "もう", "mou", "enclitic", ""),
     ("still", "pa", "pa", "encore", "todavía", "まだ", "mada", "enclitic", ""),
+    ("still", "pa rin", "gihapon", "toujours", "todavía", "まだ", "mada", "enclitic", ""),
     ("only", "lang", "lang", "seulement", "solo", "だけ", "dake", "enclitic", ""),
     ("just", "lamang", "lang", "juste", "solamente", "ただ", "tada", "enclitic", ""),
     ("really", "talaga", "gid", "vraiment", "realmente", "本当に", "hontou ni", "enclitic", ""),
@@ -176,6 +178,7 @@ EXPANDED_LEXICON: list[tuple[str, str, str, str, str, str, str, str, str]] = [
     ("fall", "hulog", "hulog", "tomber", "caer", "落ちる", "ochiru", "verb", ""),
     ("rise", "bangon", "bangon", "se lever", "levantarse", "起きる", "okiru", "verb", ""),
     ("rain", "ulan", "ulan", "pleuvoir", "llover", "降る", "furu", "verb", ""),
+    ("work", "trabaho", "trabaho", "travailler", "trabajar", "働く", "hataraku", "verb", ""),
     # ------------------------------------------------------------------
     # Rich Nouns (People, Home, Nature, Academic, Work, Food, Objects)
     # ------------------------------------------------------------------
@@ -244,6 +247,8 @@ EXPANDED_LEXICON: list[tuple[str, str, str, str, str, str, str, str, str]] = [
     ("project", "proyekto", "proyekto", "projet", "proyecto", "計画", "keikaku", "noun", "m"),
     ("office", "opisina", "opisina", "bureau", "oficina", "事務所", "jimusho", "noun", "m"),
     ("store", "tindahan", "tindahan", "magasin", "tienda", "店", "mise", "noun", "m"),
+    ("market", "merkado", "merkado", "marché", "mercado", "市場", "ichiba", "noun", "m"),
+    ("rice", "bigas", "bugas", "riz", "arroz", "米", "kome", "noun", "m"),
     ("hospital", "ospital", "ospital", "hôpital", "hospital", "病院", "byouin", "noun", "m"),
     ("church", "simbahan", "simbahan", "église", "iglesia", "教会", "kyoukai", "noun", "f"),
     ("bridge", "tulay", "taytay", "pont", "puente", "橋", "hashi", "noun", "m"),
@@ -288,6 +293,7 @@ EXPANDED_LEXICON: list[tuple[str, str, str, str, str, str, str, str, str]] = [
     ("heavy", "mabigat", "mabug-at", "lourd", "pesado", "重い", "omoi", "adjective", ""),
     ("light", "magaan", "mamag-an", "léger", "ligero", "軽い", "karui", "adjective", ""),
     ("strong", "malakas", "mabakod", "fort", "fuerte", "強い", "tsuyoi", "adjective", ""),
+    ("strong", "malakas", "mabaskog", "fort", "fuerte", "強い", "tsuyoi", "adjective", ""),
     ("weak", "mahina", "maluya", "faible", "débil", "弱い", "yowai", "adjective", ""),
     ("kind", "mabait", "mabuot", "gentil", "amable", "親切", "shinsetsu", "adjective", ""),
     ("wise", "matalino", "maalam", "sage", "sabio", "賢い", "kashikoi", "adjective", ""),

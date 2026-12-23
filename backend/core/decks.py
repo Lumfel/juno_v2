@@ -19,6 +19,7 @@ import re
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from PIL import Image
 
@@ -39,7 +40,13 @@ VALID_SLIDE_LAYOUTS = (
 # Extended layout kinds supported by the Pro Studio (includes blank + kpi_metrics)
 ALL_SLIDE_LAYOUTS = VALID_SLIDE_LAYOUTS + ("blank", "kpi_metrics")
 
-VALID_TRANSITIONS = ("none", "fade", "slide", "zoom")
+VALID_TRANSITIONS = ("none", "fade", "slide", "zoom", "morph")
+VALID_TRANSITION_EASINGS = (
+    "cubic-bezier(0.22, 1, 0.36, 1)",
+    "ease-in-out",
+    "ease-out",
+    "linear",
+)
 VALID_ELEMENT_ANIMS = ("none", "fade_in", "fly_up", "zoom_in")
 VALID_SHAPE_KINDS = ("rect", "rounded", "circle", "line", "arrow", "callout", "triangle", "star", "diamond", "badge")
 
@@ -138,6 +145,25 @@ CREATE INDEX IF NOT EXISTS idx_decks_updated ON decks(updated_at DESC, id DESC);
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{6})$")
+_FONT_FAMILY_DISALLOWED_RE = re.compile(r"[^A-Za-z0-9 _,-]+")
+_FONT_CSS_BREAK_RE = re.compile(r"[;{}<>\\]|url\s*\(|expression\s*\(|javascript:", re.IGNORECASE)
+
+
+def _sanitize_font_family(raw: Any, default: str = "Segoe UI") -> str:
+    """Strictly allowlist font family characters to prevent CSS property injection."""
+    text = str(raw or "").strip()
+    if not text:
+        return default
+    # Truncate at any CSS injection delimiter/token before allowlist filtering
+    m = _FONT_CSS_BREAK_RE.search(text)
+    if m:
+        text = text[: m.start()]
+    cleaned = _FONT_FAMILY_DISALLOWED_RE.sub("", text)
+    parts = [" ".join(seg.split()) for seg in cleaned.split(",")]
+    parts = [p for p in parts if p]
+    if not parts:
+        return default
+    return ", ".join(parts)[:100]
 
 
 def safe_pptx_filename(title: str) -> str:
@@ -173,14 +199,35 @@ def _hex_to_rgb_tuple(color: str, fallback: tuple[int, int, int] = (241, 245, 24
     return int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
 
 
+def _sanitize_web_embed_url(raw: str) -> str:
+    """Allow only http:// and https:// URLs with a valid host (reject javascript:/file:/data:)."""
+    cleaned = (raw or "").strip()
+    if not cleaned or len(cleaned) > 2048:
+        return ""
+    try:
+        parsed = urlparse(cleaned)
+    except Exception:
+        return ""
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return cleaned
+
+
 def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
-    """Normalize a positioned freeform slide object (`text|image|shape|table|chart`)."""
+    """Normalize a positioned freeform slide object (`text|image|shape|table|chart|web_embed`)."""
     kind = str(raw.get("kind", "text")).strip().lower()
-    if kind not in ("text", "image", "shape", "table", "chart"):
+    if kind not in ("text", "image", "shape", "table", "chart", "web_embed"):
         kind = "text"
 
+    el_id = str(raw.get("id") or f"el_{index + 1}_{uuid.uuid4().hex[:6]}")
+    morph_id = str(raw.get("morph_id") or el_id).strip()[:64] or el_id
+    label = str(raw.get("label") or "").strip()[:80]
+
     base: dict[str, Any] = {
-        "id": str(raw.get("id") or f"el_{index + 1}_{uuid.uuid4().hex[:6]}"),
+        "id": el_id,
+        "morph_id": morph_id,
+        "label": label,
         "kind": kind,
         "x": _clamp(raw.get("x"), -10.0, 98.0, 8.0),
         "y": _clamp(raw.get("y"), -10.0, 98.0, 12.0),
@@ -202,7 +249,7 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         base.update(
             {
                 "text": str(raw.get("text", "")),
-                "font_family": str(raw.get("font_family", "Segoe UI")),
+                "font_family": _sanitize_font_family(raw.get("font_family", "Segoe UI")),
                 "font_size": int(_clamp(raw.get("font_size"), 8, 96, 20)),
                 "line_height": _clamp(raw.get("line_height"), 1.0, 2.2, 1.28),
                 "bold": bool(raw.get("bold", False)),
@@ -286,6 +333,16 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "labels": norm_labels,
                 "values": norm_values[: len(norm_labels)],
                 "color": str(raw.get("color", "#FF7A3D")),
+            }
+        )
+    elif kind == "web_embed":
+        safe_url = _sanitize_web_embed_url(str(raw.get("url", "")))
+        base.update(
+            {
+                "url": safe_url,
+                "title": str(raw.get("title", "")).strip()[:120] or (urlparse(safe_url).netloc if safe_url else "Live Web Embed"),
+                "zoom": _clamp(raw.get("zoom"), 0.5, 1.25, 1.0),
+                "interactive": bool(raw.get("interactive", False)),
             }
         )
 
@@ -707,7 +764,10 @@ def normalize_slide(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
     transition = str(raw.get("transition", "fade")).strip().lower()
     if transition not in VALID_TRANSITIONS:
         transition = "fade"
-    transition_ms = int(_clamp(raw.get("transition_ms"), 150, 1500, 420))
+    transition_ms = int(_clamp(raw.get("transition_ms"), 150, 2000, 420))
+    transition_easing = str(raw.get("transition_easing", "cubic-bezier(0.22, 1, 0.36, 1)")).strip()
+    if transition_easing not in VALID_TRANSITION_EASINGS:
+        transition_easing = "cubic-bezier(0.22, 1, 0.36, 1)"
 
     raw_bg = raw.get("background")
     if isinstance(raw_bg, dict):
@@ -731,6 +791,7 @@ def normalize_slide(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         "background": background,
         "transition": transition,
         "transition_ms": transition_ms,
+        "transition_easing": transition_easing,
         "hidden": bool(raw.get("hidden", False)),
         "show_slide_number": bool(raw.get("show_slide_number", False)),
         "footer_text": str(raw.get("footer_text", "")),
@@ -1194,6 +1255,56 @@ class DecksService:
                     if chart_title:
                         chart_obj.has_title = True
                         chart_obj.chart_title.text_frame.text = chart_title
+
+                elif kind == "web_embed":
+                    safe_url = _sanitize_web_embed_url(str(el.get("url") or ""))
+                    card_title = str(el.get("title") or "").strip() or (urlparse(safe_url).netloc if safe_url else "Live Web Embed")
+                    card = slide.shapes.add_shape(
+                        MSO_SHAPE.ROUNDED_RECTANGLE,
+                        Inches(left),
+                        Inches(top),
+                        Inches(width),
+                        Inches(height),
+                    )
+                    if rotation:
+                        card.rotation = rotation
+                    card.fill.solid()
+                    card.fill.fore_color.rgb = RGBColor(*_hex_to_rgb_tuple(theme["surface"], (17, 34, 66)))
+                    card.line.color.rgb = default_accent_rgb
+                    card.line.width = Pt(2)
+                    tf = card.text_frame
+                    tf.word_wrap = True
+                    p0 = tf.paragraphs[0]
+                    p0.alignment = PP_ALIGN.CENTER
+                    r_badge = p0.add_run()
+                    r_badge.text = "LIVE WEB EMBED"
+                    r_badge.font.size = Pt(10)
+                    r_badge.font.bold = True
+                    r_badge.font.color.rgb = default_accent_rgb
+
+                    p1 = tf.add_paragraph()
+                    p1.alignment = PP_ALIGN.CENTER
+                    p1.space_before = Pt(6)
+                    r_title = p1.add_run()
+                    r_title.text = card_title
+                    r_title.font.size = Pt(18)
+                    r_title.font.bold = True
+                    r_title.font.color.rgb = default_ink_rgb
+
+                    p2 = tf.add_paragraph()
+                    p2.alignment = PP_ALIGN.CENTER
+                    p2.space_before = Pt(8)
+                    r_link = p2.add_run()
+                    r_link.text = safe_url or "No URL configured"
+                    r_link.font.size = Pt(12)
+                    r_link.font.underline = bool(safe_url)
+                    r_link.font.color.rgb = default_accent_rgb
+                    if safe_url:
+                        r_link.hyperlink.address = safe_url
+                        try:
+                            card.click_action.hyperlink.address = safe_url
+                        except Exception:
+                            pass
 
             # Slide Footer & Slide Number (Phase D3)
             ftr_txt = str(slide_data.get("footer_text") or "").strip()

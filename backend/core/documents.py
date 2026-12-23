@@ -29,6 +29,7 @@ from .gallery import DEFAULT_GALLERY_DIR
 DEFAULT_MEDIA_DIR = ROOT_DIR / "media"
 ALLOWED_MEDIA_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 MAX_MEDIA_BYTES = 15 * 1024 * 1024  # 15 MB
+MAX_IMPORT_BYTES = 25 * 1024 * 1024  # 25 MB for .docx/.md/.html/.txt imports
 
 VALID_PAGE_SIZES = ("a4", "letter", "legal", "a5", "b5")
 VALID_MARGINS = ("normal", "narrow", "wide", "custom")
@@ -84,6 +85,7 @@ def _normalize_indents(raw: Any) -> dict[str, float]:
 
 
 _HEX6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+VALID_STORYBOARD_NODE_TYPES = ("scene", "character", "note", "plot_beat")
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
@@ -96,9 +98,19 @@ def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
     return round(max(lo, min(hi, f)), 2)
 
 
+_MEDIA_HTML_REF_RE = re.compile(r"/media/([A-Za-z0-9._-]+)")
+_STORYBOARD_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._ -]+$")
+
+
 def _sanitize_storyboard_image_filename(val: Any) -> str:
-    raw = str(val or "").strip()
+    raw_full = str(val or "")
+    # Reject NUL bytes and any ASCII control characters before trimming (RED_TEAM_AUDIT_V3 #8)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_full):
+        return ""
+    raw = raw_full.strip()
     if not raw or "/" in raw or "\\" in raw or ".." in raw:
+        return ""
+    if not _STORYBOARD_SAFE_NAME_RE.match(raw):
         return ""
     name = Path(raw).name
     if name != raw or len(name) > 180:
@@ -106,6 +118,24 @@ def _sanitize_storyboard_image_filename(val: Any) -> str:
     if Path(name).suffix.lower() not in ALLOWED_MEDIA_EXTS:
         return ""
     return name
+
+
+def _extract_media_filenames_from_doc(doc_html: str, storyboard: Any) -> set[str]:
+    """Extract all `media/` filenames referenced by a document's HTML or storyboard nodes."""
+    names: set[str] = set()
+    for m in _MEDIA_HTML_REF_RE.finditer(doc_html or ""):
+        clean = _sanitize_storyboard_image_filename(m.group(1))
+        if clean:
+            names.add(clean)
+    if isinstance(storyboard, dict):
+        for sc in storyboard.get("scenes") or []:
+            if not isinstance(sc, dict):
+                continue
+            if str(sc.get("image_src_kind") or "").lower() == "media":
+                clean = _sanitize_storyboard_image_filename(sc.get("image_filename", ""))
+                if clean:
+                    names.add(clean)
+    return names
 
 
 def _normalize_storyboard(raw: Any) -> dict[str, Any]:
@@ -160,6 +190,8 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
 
             raw_fit = str(item.get("image_fit") or "cover").strip().lower()
             img_fit = "contain" if raw_fit == "contain" else "cover"
+            raw_type = str(item.get("node_type") or "scene").strip().lower()
+            node_type = raw_type if raw_type in VALID_STORYBOARD_NODE_TYPES else "scene"
 
             scenes.append(
                 {
@@ -175,6 +207,7 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
                     "x": _clamp_float(item.get("x"), -4000.0, 8000.0, default_x),
                     "y": _clamp_float(item.get("y"), -4000.0, 8000.0, default_y),
                     "color": color,
+                    "node_type": node_type,
                     "image_filename": img_file,
                     "image_src_kind": img_kind,
                     "image_fit": img_fit,
@@ -601,6 +634,10 @@ class _StrictHtmlSanitizer(HTMLParser):
             safe_attrs.append('type="checkbox"')
             if "checked" in amap:
                 safe_attrs.append('checked="checked"')
+        elif t in ("h1", "h2", "h3"):
+            anc = amap.get("data-juno-anchor", "").strip()
+            if anc and re.match(r"^[A-Za-z0-9_-]{2,48}$", anc):
+                safe_attrs.append(f'data-juno-anchor="{anc}"')
         elif t == "font":
             col = amap.get("color", "").strip()
             if re.match(r"^#[0-9a-fA-F]{3,6}$", col):
@@ -762,6 +799,7 @@ class _RichHtmlToBlocks(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.blocks: list[dict[str, Any]] = []
         self.footnotes: list[str] = []
+        self.endnotes: list[str] = []
         self._block_kind: str = "p"
         self._block_align: str = ""
         self._figure_align: str = "center"
@@ -902,7 +940,10 @@ class _RichHtmlToBlocks(HTMLParser):
             self._sup += 1
             fn_note = attr_map.get("data-fn", "").strip()
             if fn_note:
-                self.footnotes.append(fn_note)
+                if "doc-en" in cls:
+                    self.endnotes.append(fn_note)
+                else:
+                    self.footnotes.append(fn_note)
         elif t in ("span", "font"):
             col = _parse_css_color(style)
             if col is None and t == "font" and attr_map.get("color"):
@@ -1409,6 +1450,12 @@ class DocumentsService:
         next_cm = _normalize_custom_margins(custom_margins) if custom_margins is not None else current.get("custom_margins", dict(DEFAULT_CUSTOM_MARGINS))
         next_ind = _normalize_indents(indents) if indents is not None else current.get("indents", dict(DEFAULT_INDENTS))
         next_sb = _normalize_storyboard(storyboard) if storyboard is not None else current.get("storyboard", {"scenes": []})
+        prev_media = _extract_media_filenames_from_doc(
+            str(current.get("content_html") or ""),
+            current.get("storyboard"),
+        )
+        next_media = _extract_media_filenames_from_doc(next_html, next_sb)
+        removed_media = prev_media - next_media
         wc = count_words(next_plain)
         now = utc_now_iso()
 
@@ -1447,7 +1494,10 @@ class DocumentsService:
                 ),
             )
             row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
-            return _row_to_doc(row)
+            updated_doc = _row_to_doc(row)
+        if removed_media:
+            self._cleanup_unreferenced_media(removed_media)
+        return updated_doc
 
     def get_storyboard(self, doc_id: int) -> dict[str, Any] | None:
         doc = self.get_document(doc_id)
@@ -1498,10 +1548,63 @@ class DocumentsService:
             card_row = conn.execute("SELECT * FROM study_cards WHERE id = ?", (cur_c.lastrowid,)).fetchone()
             return {"card": dict(card_row), "deck_name": dname}
 
+    def _cleanup_unreferenced_media(self, candidate_filenames: set[str]) -> int:
+        """Delete orphaned `media/` files no longer referenced by any remaining document, version, or deck."""
+        clean_candidates = {
+            c for c in (_sanitize_storyboard_image_filename(n) for n in candidate_filenames) if c
+        }
+        if not clean_candidates:
+            return 0
+        referenced: set[str] = set()
+        with self.db.transaction() as conn:
+            for r in conn.execute("SELECT content_html, storyboard_json FROM documents").fetchall():
+                c_html = str(r["content_html"] or "")
+                try:
+                    sb_obj = json.loads(str(r["storyboard_json"] or "{}"))
+                except Exception:
+                    sb_obj = {}
+                referenced.update(_extract_media_filenames_from_doc(c_html, sb_obj))
+            for r in conn.execute("SELECT content_html FROM document_versions").fetchall():
+                referenced.update(_extract_media_filenames_from_doc(str(r["content_html"] or ""), {}))
+            # Also protect any media images referenced by Juno Slides decks
+            has_decks = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='decks'"
+            ).fetchone()
+            if has_decks is not None:
+                for r in conn.execute("SELECT slides_json FROM decks").fetchall():
+                    raw_s = str(r["slides_json"] or "")
+                    for cand in clean_candidates:
+                        if cand in raw_s:
+                            referenced.add(cand)
+
+        removed = 0
+        media_root = self.media_dir.resolve()
+        for fname in clean_candidates - referenced:
+            try:
+                target = (media_root / fname).resolve()
+                if media_root in target.parents and target.is_file():
+                    target.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
+        return removed
+
     def delete_document(self, doc_id: int) -> bool:
+        existing = self.get_document(doc_id)
+        candidates = (
+            _extract_media_filenames_from_doc(
+                str(existing.get("content_html") or ""),
+                existing.get("storyboard"),
+            )
+            if existing is not None
+            else set()
+        )
         with self.db.transaction() as conn:
             cur = conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        if deleted and candidates:
+            self._cleanup_unreferenced_media(candidates)
+        return deleted
 
     def list_versions(self, doc_id: int) -> list[dict[str, Any]]:
         with self.db.transaction() as conn:
@@ -1565,6 +1668,8 @@ class DocumentsService:
         filename: str = "Imported.docx",
         dialect: str = "en-US",
     ) -> dict[str, Any]:
+        if len(raw_bytes) > MAX_IMPORT_BYTES:
+            raise ValueError(f"Imported document exceeds {MAX_IMPORT_BYTES // (1024 * 1024)} MB limit.")
         ext = Path(filename or "").suffix.lower()
         if ext in (".md", ".markdown"):
             text = raw_bytes.decode("utf-8", errors="replace")
@@ -1931,6 +2036,7 @@ class DocumentsService:
         else:
             blocks = self._parse_record_blocks(record)
         footnotes = parser_obj.footnotes
+        endnotes = parser_obj.endnotes
         if not blocks:
             docx_obj.add_paragraph("")
 
@@ -2050,6 +2156,29 @@ class DocumentsService:
                 pf = docx_obj.add_paragraph()
                 rf = pf.add_run(f"{idx}. {fn_text}")
                 rf.font.size = Pt(9.5)
+
+        if endnotes:
+            roman_vals = ((10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"))
+
+            def _to_roman(num: int) -> str:
+                out_r: list[str] = []
+                rem = num
+                for val, sym in roman_vals:
+                    while rem >= val:
+                        out_r.append(sym)
+                        rem -= val
+                return "".join(out_r) or str(num)
+
+            p_ediv = docx_obj.add_paragraph("─" * 32)
+            p_ediv.paragraph_format.space_before = Pt(14)
+            h_en = docx_obj.add_paragraph()
+            r_en = h_en.add_run("Endnotes")
+            r_en.bold = True
+            r_en.font.size = Pt(10)
+            for idx, en_text in enumerate(endnotes, start=1):
+                pe = docx_obj.add_paragraph()
+                re_run = pe.add_run(f"{_to_roman(idx)}. {en_text}")
+                re_run.font.size = Pt(9.5)
 
         out = io.BytesIO()
         docx_obj.save(out)

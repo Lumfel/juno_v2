@@ -23,6 +23,7 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import uvicorn
 import webview
@@ -238,6 +239,7 @@ class DesktopWindowBridge:
         self._close_to_tray = bool(close_to_tray)
         self._on_quit = on_quit
         self._tray = tray_ref
+        self._overlay_windows: list[Any] = []
 
     def attach(self, window: webview.Window) -> None:
         self._window = window
@@ -296,6 +298,42 @@ class DesktopWindowBridge:
             self._window.set_title(title.strip())
         return {"ok": True}
 
+    def open_web_overlay(self, url: str, title: str = "Live Web Demo") -> dict[str, Any]:
+        """Open a safe native pywebview overlay window for sites that block iframe embedding."""
+        clean_url = str(url or "").strip()
+        if not clean_url or len(clean_url) > 2048:
+            return {"ok": False, "error": "URL is empty or too long."}
+        try:
+            parsed = urlparse(clean_url)
+        except Exception:
+            return {"ok": False, "error": "Invalid URL."}
+        if (parsed.scheme or "").lower() not in ("http", "https") or not parsed.netloc:
+            return {"ok": False, "error": "Only http:// and https:// URLs are allowed."}
+
+        safe_title = (str(title or "").strip() or parsed.netloc)[:80]
+        try:
+            overlay = webview.create_window(
+                title=f"Juno Live Web — {safe_title}",
+                url=clean_url,
+                width=1240,
+                height=780,
+                resizable=True,
+                on_top=True,
+            )
+            self._overlay_windows.append(overlay)
+            return {"ok": True, "url": clean_url, "title": safe_title}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def close_web_overlays(self) -> None:
+        overlays = list(self._overlay_windows)
+        self._overlay_windows.clear()
+        for win in overlays:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
     def close(self) -> dict[str, Any]:
         """Exit completely by default; only hide to tray when `close_to_tray` is explicitly enabled."""
         if self._close_to_tray and self._tray and self._tray.active:
@@ -303,6 +341,7 @@ class DesktopWindowBridge:
         return self.quit_app()
 
     def quit_app(self) -> dict[str, Any]:
+        self.close_web_overlays()
         if self._on_quit is not None:
             self._on_quit()
         elif self._window is not None:

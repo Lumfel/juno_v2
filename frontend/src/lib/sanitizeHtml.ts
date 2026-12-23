@@ -218,6 +218,11 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
   } else if (tag === 'INPUT') {
     outEl.setAttribute('type', 'checkbox');
     if (el.hasAttribute('checked')) outEl.setAttribute('checked', 'checked');
+  } else if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
+    const anc = (el.getAttribute('data-juno-anchor') || '').trim();
+    if (anc && /^[A-Za-z0-9_-]{2,48}$/.test(anc)) {
+      outEl.setAttribute('data-juno-anchor', anc);
+    }
   } else if (tag === 'FONT') {
     const col = (el.getAttribute('color') || '').trim();
     if (/^#[0-9a-fA-F]{3,6}$/.test(col)) outEl.setAttribute('color', col);
