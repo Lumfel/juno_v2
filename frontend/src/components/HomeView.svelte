@@ -1,14 +1,32 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
+  import CommandPanel from './CommandPanel.svelte';
   import PoemBox from './PoemBox.svelte';
+  import type { CommandPanelSettings } from '../lib/commandPanelSettings';
   import type { PageId } from '../lib/particleEngine';
+  import type { ThemeKey } from '../lib/themes';
 
   interface Props {
     assistantName: string;
+    themeKey: ThemeKey;
+    commandPanelSettings: CommandPanelSettings;
+    desktopMode?: boolean;
     poemLoop?: boolean;
+    settingsContent?: Snippet;
+    onOpenSettings?: () => void;
     onNavigate: (page: PageId) => void;
   }
 
-  let { assistantName, poemLoop = true, onNavigate }: Props = $props();
+  let {
+    assistantName,
+    themeKey,
+    commandPanelSettings,
+    desktopMode = false,
+    poemLoop = true,
+    settingsContent,
+    onOpenSettings,
+    onNavigate
+  }: Props = $props();
 
   type SpecimenKey = 'chat' | 'workspace' | 'accounting';
   let activeSpecimen = $state<SpecimenKey>('chat');
@@ -49,65 +67,77 @@
       </div>
     </div>
 
-    <!-- Bottom-Right: Tagline + CTAs directly ABOVE Compact Chat / Workspace / Ledger Preview Card -->
-    <div class="hero-right">
-      <div class="hero-copy">
-        <p class="tagline">
-          A calm shell around a quiet pearl—your private companion, workspace, and ledger suspended in local space.
-        </p>
+    <!-- Bottom-Right: Tagline + CTAs (Web only) directly ABOVE Command Panel (or classic Preview Card fallback) -->
+    <div class="hero-right" class:has-cmd={commandPanelSettings.enabled}>
+      {#if !desktopMode}
+        <div class="hero-copy">
+          <p class="tagline">
+            A calm shell around a quiet pearl—your private companion, workspace, and ledger suspended in local space.
+          </p>
 
-        <div class="cta-row">
-          <button type="button" class="orange-pop-cta cta-primary" onclick={() => onNavigate('chat')}>
-            Start chatting
-          </button>
-          <button type="button" class="aerogel-rain cta-secondary" onclick={() => onNavigate('workspace')}>
-            Open Workspace →
-          </button>
-        </div>
-
-        <div class="meta-row">
-          <span>Runs locally through Ollama.</span>
-          <button type="button" class="about-link" onclick={() => onNavigate('about')}>About Juno →</button>
-        </div>
-      </div>
-
-      <aside class="specimen-wrap">
-        <div class="aerogel-rain specimen-card">
-          <div class="specimen-tabs">
-            <button
-              type="button"
-              class="specimen-tab font-juno-serif"
-              class:is-active={activeSpecimen === 'chat'}
-              onclick={() => (activeSpecimen = 'chat')}
-            >
-              Chat
+          <div class="cta-row">
+            <button type="button" class="orange-pop-cta cta-primary" onclick={() => onNavigate('chat')}>
+              Start chatting
             </button>
-            <button
-              type="button"
-              class="specimen-tab font-juno-serif"
-              class:is-active={activeSpecimen === 'workspace'}
-              onclick={() => (activeSpecimen = 'workspace')}
-            >
-              Workspace
-            </button>
-            <button
-              type="button"
-              class="specimen-tab font-juno-serif"
-              class:is-active={activeSpecimen === 'accounting'}
-              onclick={() => (activeSpecimen = 'accounting')}
-            >
-              Ledger
+            <button type="button" class="aerogel-rain cta-secondary" onclick={() => onNavigate('workspace')}>
+              Open Workspace →
             </button>
           </div>
-          <div class="specimen-body hairline-t">
-            <p class="spec-prompt">{SPECIMENS[activeSpecimen].prompt}</p>
-            <p class="spec-reply hairline-t">
-              <span class="spec-name font-juno-serif">{assistantName}</span>
-              <span>{SPECIMENS[activeSpecimen].reply}</span>
-            </p>
+
+          <div class="meta-row">
+            <span>Runs locally through Ollama.</span>
+            <button type="button" class="about-link" onclick={() => onNavigate('about')}>About Juno →</button>
           </div>
         </div>
-      </aside>
+      {/if}
+
+      {#if commandPanelSettings.enabled}
+        <CommandPanel
+          {themeKey}
+          {assistantName}
+          settings={commandPanelSettings}
+          {settingsContent}
+          {onOpenSettings}
+        />
+      {:else}
+        <aside class="specimen-wrap">
+          <div class="aerogel-rain specimen-card">
+            <div class="specimen-tabs">
+              <button
+                type="button"
+                class="specimen-tab font-juno-serif"
+                class:is-active={activeSpecimen === 'chat'}
+                onclick={() => (activeSpecimen = 'chat')}
+              >
+                Chat
+              </button>
+              <button
+                type="button"
+                class="specimen-tab font-juno-serif"
+                class:is-active={activeSpecimen === 'workspace'}
+                onclick={() => (activeSpecimen = 'workspace')}
+              >
+                Workspace
+              </button>
+              <button
+                type="button"
+                class="specimen-tab font-juno-serif"
+                class:is-active={activeSpecimen === 'accounting'}
+                onclick={() => (activeSpecimen = 'accounting')}
+              >
+                Ledger
+              </button>
+            </div>
+            <div class="specimen-body hairline-t">
+              <p class="spec-prompt">{SPECIMENS[activeSpecimen].prompt}</p>
+              <p class="spec-reply hairline-t">
+                <span class="spec-name font-juno-serif">{assistantName}</span>
+                <span>{SPECIMENS[activeSpecimen].reply}</span>
+              </p>
+            </div>
+          </div>
+        </aside>
+      {/if}
     </div>
   </div>
 </section>
@@ -179,6 +209,9 @@
     display: flex;
     flex-direction: column;
     gap: 20px;
+  }
+  .hero-right.has-cmd {
+    max-width: 472px;
   }
   .hero-copy {
     display: flex;

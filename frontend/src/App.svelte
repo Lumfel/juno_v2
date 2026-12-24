@@ -18,6 +18,13 @@
     createJellyPhysics,
     type AmbientController
   } from './lib/ambientEngine';
+  import {
+    loadCommandPanelSettings,
+    saveCommandPanelSettings,
+    type CommandPanelSettings,
+    type CommandPanelStyle,
+    type CommandPanelTransition
+  } from './lib/commandPanelSettings';
   import { engineScheduler } from './lib/engineScheduler';
   import { JunoMusicPlayer, type MusicSnapshot } from './lib/musicPlayer';
   import {
@@ -143,7 +150,13 @@
   let forceMode = $state<ForceMode>('repel');
   let forceRadius = $state(115);
   let autoMorph = $state(false);
+  let commandPanelSettings = $state<CommandPanelSettings>(loadCommandPanelSettings());
   const settingSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function updateCommandPanelSettings(patch: Partial<CommandPanelSettings>) {
+    commandPanelSettings = { ...commandPanelSettings, ...patch };
+    saveCommandPanelSettings(commandPanelSettings);
+  }
 
   function persistSettingDebounced(key: string, value: unknown, delayMs = 240) {
     const prev = settingSaveTimers.get(key);
@@ -874,57 +887,59 @@
   </div>
 
   <div class="tb-right pywebview-no-drag">
-    <button
-      type="button"
-      class="tb-pill hairline-all"
-      onclick={() => {
-        themeDrawerOpen = !themeDrawerOpen;
-        settingsDrawerOpen = false;
-      }}
-      title="Switch Juno theme"
-    >
-      <span class="swatch-dot" style="background: {activeTheme.brand};"></span>
-      <span class="swatch-name">{activeTheme.name}</span>
-    </button>
+    {#if !(page === 'landing' && commandPanelSettings.enabled)}
+      <button
+        type="button"
+        class="tb-pill hairline-all"
+        onclick={() => {
+          themeDrawerOpen = !themeDrawerOpen;
+          settingsDrawerOpen = false;
+        }}
+        title="Switch Juno theme"
+      >
+        <span class="swatch-dot" style="background: {activeTheme.brand};"></span>
+        <span class="swatch-name">{activeTheme.name}</span>
+      </button>
 
-    <button
-      type="button"
-      class="tb-icon hairline-all"
-      class:orb-active={voiceOrbOpen}
-      onclick={() => (voiceOrbOpen ? (voiceOrbOpen = false) : openVoiceOrb({ mode: 'dictate' }))}
-      title="Juno Orb · Speak & Write / Offline TTS (Ctrl+Shift+M)"
-      aria-label="Open Juno Orb Voice and TTS Modal"
-    >
-      🎙
-    </button>
+      <button
+        type="button"
+        class="tb-icon hairline-all"
+        class:orb-active={voiceOrbOpen}
+        onclick={() => (voiceOrbOpen ? (voiceOrbOpen = false) : openVoiceOrb({ mode: 'dictate' }))}
+        title="Juno Orb · Speak & Write / Offline TTS (Ctrl+Shift+M)"
+        aria-label="Open Juno Orb Voice and TTS Modal"
+      >
+        🎙
+      </button>
 
-    <button
-      type="button"
-      data-music-toggle
-      class="tb-icon hairline-all"
-      class:music-playing={musicSnap.playing}
-      onclick={toggleMusic}
-      title={musicSnap.on ? `${musicSnap.statusNote} (click to turn off)` : 'Music is off (click to turn on)'}
-      aria-label="Toggle background music"
-    >
-      ♪
-    </button>
+      <button
+        type="button"
+        data-music-toggle
+        class="tb-icon hairline-all"
+        class:music-playing={musicSnap.playing}
+        onclick={toggleMusic}
+        title={musicSnap.on ? `${musicSnap.statusNote} (click to turn off)` : 'Music is off (click to turn on)'}
+        aria-label="Toggle background music"
+      >
+        ♪
+      </button>
 
-    <button
-      type="button"
-      class="tb-icon hairline-all"
-      onclick={() => {
-        settingsDrawerOpen = !settingsDrawerOpen;
-        themeDrawerOpen = false;
-        if (settingsDrawerOpen) {
-          void getVoiceStatus().then((vs) => (voiceStatus = vs)).catch(() => {});
-        }
-      }}
-      title="Settings"
-      aria-label="Settings"
-    >
-      ⚙
-    </button>
+      <button
+        type="button"
+        class="tb-icon hairline-all"
+        onclick={() => {
+          settingsDrawerOpen = !settingsDrawerOpen;
+          themeDrawerOpen = false;
+          if (settingsDrawerOpen) {
+            void getVoiceStatus().then((vs) => (voiceStatus = vs)).catch(() => {});
+          }
+        }}
+        title="Settings"
+        aria-label="Settings"
+      >
+        ⚙
+      </button>
+    {/if}
 
     {#if desktopMode}
       <div class="win-controls">
@@ -973,7 +988,385 @@
   </div>
 {/if}
 
-<!-- Settings Drawer -->
+<!-- Reusable Liquid Glass Settings Sections (used in both Command Panel Hero Menu and non-Landing Settings Drawer) -->
+{#snippet allSettingsSections()}
+  <!-- Section 1: General & Model / Ollama -->
+  <section class="cmd-set-card">
+    <span class="cmd-set-title font-juno-serif">General &amp; Model</span>
+    <label class="set-field">
+      <span>Assistant name</span>
+      <input
+        type="text"
+        bind:value={assistantName}
+        onchange={() => updateSetting('name', assistantName.trim() || 'Juno')}
+        class="set-input inner-fill"
+      />
+    </label>
+    <label class="set-field">
+      <span>Ollama model</span>
+      <input
+        type="text"
+        list="ollamaModelList"
+        bind:value={activeModel}
+        onchange={() => updateSetting('model', activeModel.trim() || 'qwen3:4b')}
+        class="set-input inner-fill"
+      />
+      <datalist id="ollamaModelList">
+        {#each ollamaModels as m}
+          <option value={m}></option>
+        {/each}
+      </datalist>
+    </label>
+    <label class="set-row">
+      <span>Jelly spring physics</span>
+      <input
+        type="checkbox"
+        checked={jellyOn}
+        onchange={(e) => changeJelly((e.currentTarget as HTMLInputElement).checked)}
+      />
+    </label>
+    {#if desktopMode && trayActive}
+      <label class="set-row">
+        <span>Offer Minimize to Tray on exit</span>
+        <input
+          type="checkbox"
+          checked={closeToTray}
+          onchange={(e) => changeCloseToTray((e.currentTarget as HTMLInputElement).checked)}
+        />
+      </label>
+    {/if}
+    <label class="set-field">
+      <span>MuseScore 4 Path (Optional)</span>
+      <input
+        type="text"
+        bind:value={musescoreExePath}
+        onchange={() => {
+          void updateSetting('musescore_exe_path', musescoreExePath.trim()).catch((err) => {
+            showToast(err instanceof Error ? err.message : 'Invalid MuseScore executable path.');
+            void syncSettingsFromBackend();
+          });
+        }}
+        placeholder="Optional path to MuseScore4.exe"
+        class="set-input inner-fill"
+      />
+    </label>
+  </section>
+
+  <!-- Section 2: Command Panel -->
+  <section class="cmd-set-card">
+    <span class="cmd-set-title font-juno-serif">Command Panel</span>
+    <label class="set-row">
+      <span>Show Command Panel</span>
+      <input
+        type="checkbox"
+        checked={commandPanelSettings.enabled}
+        onchange={(e) => updateCommandPanelSettings({ enabled: (e.currentTarget as HTMLInputElement).checked })}
+      />
+    </label>
+    <label class="set-row">
+      <span>Panel Style</span>
+      <select
+        value={commandPanelSettings.panelStyle}
+        disabled={!commandPanelSettings.enabled}
+        onchange={(e) =>
+          updateCommandPanelSettings({
+            panelStyle: (e.currentTarget as HTMLSelectElement).value as CommandPanelStyle
+          })}
+        class="set-sel inner-fill"
+      >
+        <option value="liquid_waves">Liquid Waves</option>
+        <option value="empty_glass">Empty Glass</option>
+      </select>
+    </label>
+    <label class="set-row">
+      <span>Tile Gap ({commandPanelSettings.tileGap}px)</span>
+      <input
+        type="range"
+        min="4"
+        max="18"
+        step="1"
+        disabled={!commandPanelSettings.enabled}
+        value={commandPanelSettings.tileGap}
+        oninput={(e) =>
+          updateCommandPanelSettings({ tileGap: Number((e.currentTarget as HTMLInputElement).value) })}
+        class="juno-slider vol-slider"
+      />
+    </label>
+    <label class="set-row">
+      <span>Transition Style</span>
+      <select
+        value={commandPanelSettings.transitionStyle}
+        disabled={!commandPanelSettings.enabled}
+        onchange={(e) =>
+          updateCommandPanelSettings({
+            transitionStyle: (e.currentTarget as HTMLSelectElement).value as CommandPanelTransition
+          })}
+        class="set-sel inner-fill"
+      >
+        <option value="panes">Glass Panes</option>
+        <option value="ease">Ease In-Out</option>
+      </select>
+    </label>
+    <label class="set-row">
+      <span>Live Waves</span>
+      <input
+        type="checkbox"
+        disabled={!commandPanelSettings.enabled}
+        checked={commandPanelSettings.liveWaves}
+        onchange={(e) => updateCommandPanelSettings({ liveWaves: (e.currentTarget as HTMLInputElement).checked })}
+      />
+    </label>
+    <label class="set-row">
+      <span>Pane Transitions</span>
+      <input
+        type="checkbox"
+        disabled={!commandPanelSettings.enabled}
+        checked={commandPanelSettings.paneTransitions}
+        onchange={(e) =>
+          updateCommandPanelSettings({ paneTransitions: (e.currentTarget as HTMLInputElement).checked })}
+      />
+    </label>
+    <label class="set-row">
+      <span>Tile Reactions &amp; Hover Sheen</span>
+      <input
+        type="checkbox"
+        disabled={!commandPanelSettings.enabled}
+        checked={commandPanelSettings.tileReactions}
+        onchange={(e) =>
+          updateCommandPanelSettings({ tileReactions: (e.currentTarget as HTMLInputElement).checked })}
+      />
+    </label>
+    <label class="set-row">
+      <span>Liquid Theme Flow</span>
+      <input
+        type="checkbox"
+        disabled={!commandPanelSettings.enabled}
+        checked={commandPanelSettings.liquidThemeFlow}
+        onchange={(e) =>
+          updateCommandPanelSettings({ liquidThemeFlow: (e.currentTarget as HTMLInputElement).checked })}
+      />
+    </label>
+  </section>
+
+  <!-- Section 3: Appearance & Themes -->
+  <section class="cmd-set-card">
+    <span class="cmd-set-title font-juno-serif">Appearance &amp; Themes</span>
+    <div class="cmd-theme-grid">
+      {#each THEME_ORDER as key}
+        {@const t = THEMES[key]}
+        <button
+          type="button"
+          class="cmd-theme-btn"
+          class:active={themeKey === key}
+          onclick={() => selectTheme(key, true)}
+        >
+          <span
+            class="cmd-theme-dot"
+            style="background: radial-gradient(circle at 35% 35%, {t.accent}, {t.brand} 60%, {t.bg} 100%);"
+          ></span>
+          <span class="cmd-theme-lbl">{t.name}</span>
+        </button>
+      {/each}
+    </div>
+    <label class="set-row">
+      <span>Film grain</span>
+      <select
+        value={grainPref}
+        onchange={(e) => changeGrain((e.currentTarget as HTMLSelectElement).value as typeof grainPref)}
+        class="set-sel inner-fill"
+      >
+        <option value="auto">Theme default</option>
+        <option value="off">Off</option>
+        <option value="soft">Soft</option>
+        <option value="strong">Strong</option>
+      </select>
+    </label>
+    <label class="set-row">
+      <span>Background motion</span>
+      <select
+        value={bgModePref}
+        onchange={(e) => changeBgMode((e.currentTarget as HTMLSelectElement).value as typeof bgModePref)}
+        class="set-sel inner-fill"
+      >
+        <option value="follow">Follow theme</option>
+        <option value="waves">Drifting waves</option>
+        <option value="aurora">Aurora ribbons</option>
+        <option value="stars">Twinkling starfield</option>
+        <option value="rain">Raining Paris</option>
+        <option value="lanterns">Lantern embers</option>
+        <option value="petals">Cherry petals</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+  </section>
+
+  <!-- Section 4: Background 3D -->
+  <section class="cmd-set-card">
+    <MorphView
+      mode={bg3dMode}
+      shape={morphShape}
+      scale={bg3dScale}
+      spread={bg3dSpread}
+      opacity={bg3dOpacity}
+      {forceMode}
+      {forceRadius}
+      {autoMorph}
+      onMode={(m) => changeBg3dMode(m, true)}
+      onShape={(s) => changeBg3dShape(s, true)}
+      onScale={(v) => changeBg3dScale(v, true)}
+      onSpread={(v) => changeBg3dSpread(v, true)}
+      onOpacity={(v) => changeBg3dOpacity(v, true)}
+      onForceMode={(m) => changeBg3dForceMode(m, true)}
+      onForceRadius={(r) => changeBg3dForceRadius(r, true)}
+      onToggleAuto={() => toggleBg3dAutoMorph(true)}
+      onReset={resetBg3dDefaults}
+    />
+  </section>
+
+  <!-- Section 5: Poem & Background Music -->
+  <section class="cmd-set-card">
+    <span class="cmd-set-title font-juno-serif">Poem &amp; Audio</span>
+    <label class="set-row">
+      <span>Play poem in a loop</span>
+      <input
+        type="checkbox"
+        checked={poemLoop}
+        onchange={(e) => changePoemLoop((e.currentTarget as HTMLInputElement).checked)}
+      />
+    </label>
+    <label class="set-row">
+      <span>Background music</span>
+      <input
+        type="checkbox"
+        checked={musicSnap.on}
+        onchange={(e) => setMusicEnabled((e.currentTarget as HTMLInputElement).checked)}
+      />
+    </label>
+    <label class="set-row">
+      <span>Shuffle tracks</span>
+      <input
+        type="checkbox"
+        checked={musicSnap.shuffle}
+        onchange={(e) => setMusicShuffle((e.currentTarget as HTMLInputElement).checked)}
+      />
+    </label>
+    <label class="set-row">
+      <span>Volume ({Math.round(musicSnap.volume * 100)}%)</span>
+      <input
+        type="range"
+        min="0"
+        max="1"
+        step="0.01"
+        value={musicSnap.volume}
+        oninput={(e) => setMusicVolume(Number((e.currentTarget as HTMLInputElement).value))}
+        class="juno-slider vol-slider"
+      />
+    </label>
+    <p class="music-status">{musicSnap.statusNote}</p>
+    <div class="music-btns">
+      <button
+        type="button"
+        class="close-pill hairline-all"
+        disabled={musicSnap.tracks.length < 2 || !musicSnap.on}
+        onclick={() => musicPlayer?.next()}
+      >
+        Next song
+      </button>
+      <button type="button" class="close-pill hairline-all" onclick={rescanMusic}>
+        Rescan ({musicSnap.tracks.length})
+      </button>
+    </div>
+  </section>
+
+  <!-- Section 6: Voice & Offline TTS -->
+  <section class="cmd-set-card">
+    <span class="cmd-set-title font-juno-serif">Voice &amp; Offline TTS</span>
+    <label class="set-row">
+      <span>Voice compute mode</span>
+      <select
+        value={voiceDevicePref}
+        onchange={(e) => void changeVoiceDevice((e.currentTarget as HTMLSelectElement).value as VoiceDevicePreference)}
+        class="set-sel inner-fill"
+      >
+        <option value="auto">Auto (GPU if available)</option>
+        <option value="cuda">GPU (CUDA)</option>
+        <option value="cpu">CPU Only</option>
+      </select>
+    </label>
+    <div class="set-row voice-compute-row">
+      <span class="voice-status-pill hairline-all">
+        {(voiceStatus?.active_device ?? voiceStatus?.device ?? 'cpu').toUpperCase()} · {voiceStatus?.model_warm ? 'Warm' : 'Idle'}
+      </span>
+      <button
+        type="button"
+        class="close-pill hairline-all"
+        disabled={!voiceStatus?.model_warm || voiceUnloading}
+        onclick={() => void handleUnloadVoiceModels()}
+        title="Immediately unload warm Whisper/Piper models to free VRAM/RAM"
+      >
+        {voiceUnloading ? 'Unloading…' : 'Unload Model'}
+      </button>
+    </div>
+    <label class="set-row">
+      <span>Read-aloud speed ({ttsRate.toFixed(2)}×)</span>
+      <input
+        type="range"
+        min="0.6"
+        max="1.6"
+        step="0.05"
+        value={ttsRate}
+        oninput={(e) => changeTtsRate(Number((e.currentTarget as HTMLInputElement).value), true)}
+        class="juno-slider vol-slider"
+      />
+    </label>
+    {#if desktopMode}
+      <label class="set-row">
+        <span>Cross-App Dictation (opt-in)</span>
+        <input
+          type="checkbox"
+          checked={crossAppDictationEnabled}
+          onchange={(e) => void changeCrossAppDictation((e.currentTarget as HTMLInputElement).checked)}
+        />
+      </label>
+      <label class="set-row">
+        <span>Global hotkey</span>
+        <select
+          value={crossAppDictationHotkey}
+          disabled={!crossAppDictationEnabled}
+          onchange={(e) =>
+            void changeCrossAppDictation(
+              crossAppDictationEnabled,
+              (e.currentTarget as HTMLSelectElement).value
+            )}
+          class="set-sel inner-fill"
+        >
+          <option value="ctrl+alt+space">Ctrl + Alt + Space</option>
+          <option value="ctrl+shift+space">Ctrl + Shift + Space</option>
+          <option value="alt+shift+space">Alt + Shift + Space</option>
+          <option value="ctrl+alt+j">Ctrl + Alt + J</option>
+          <option value="ctrl+shift+d">Ctrl + Shift + D</option>
+        </select>
+      </label>
+    {/if}
+    <button
+      type="button"
+      class="close-pill hairline-all"
+      onclick={() => openVoiceOrb({ mode: 'dictate' })}
+    >
+      Open Juno Voice Orb (Ctrl+Shift+M)
+    </button>
+  </section>
+
+  <!-- Section 7: System & Drive Safety -->
+  <section class="cmd-set-card">
+    <span class="cmd-set-title font-juno-serif">System &amp; Drive Safety</span>
+    <button type="button" class="exit-settings-btn hairline-all" onclick={openExitModal}>
+      ⏻ Exit Juno &amp; Release Drive
+    </button>
+  </section>
+{/snippet}
+
+<!-- Settings Drawer (non-Landing views or when Command Panel is toggled Off) -->
 {#if settingsDrawerOpen}
   <aside class="drawer-pos settings-drawer-pos">
     <div class="aerogel-rain drawer-card">
@@ -983,264 +1376,7 @@
       </div>
 
       <div class="settings-body">
-        <label class="set-field">
-          <span>Assistant name</span>
-          <input
-            type="text"
-            bind:value={assistantName}
-            onchange={() => updateSetting('name', assistantName.trim() || 'Juno')}
-            class="set-input inner-fill"
-          />
-        </label>
-
-        <label class="set-field">
-          <span>Ollama model</span>
-          <input
-            type="text"
-            list="ollamaModelList"
-            bind:value={activeModel}
-            onchange={() => updateSetting('model', activeModel.trim() || 'qwen3:4b')}
-            class="set-input inner-fill"
-          />
-          <datalist id="ollamaModelList">
-            {#each ollamaModels as m}
-              <option value={m}></option>
-            {/each}
-          </datalist>
-        </label>
-
-        <label class="set-row">
-          <span>Film grain</span>
-          <select
-            value={grainPref}
-            onchange={(e) => changeGrain((e.currentTarget as HTMLSelectElement).value as typeof grainPref)}
-            class="set-sel inner-fill"
-          >
-            <option value="auto">Theme default</option>
-            <option value="off">Off</option>
-            <option value="soft">Soft</option>
-            <option value="strong">Strong</option>
-          </select>
-        </label>
-
-        <label class="set-row">
-          <span>Background motion</span>
-          <select
-            value={bgModePref}
-            onchange={(e) => changeBgMode((e.currentTarget as HTMLSelectElement).value as typeof bgModePref)}
-            class="set-sel inner-fill"
-          >
-            <option value="follow">Follow theme</option>
-            <option value="waves">Drifting waves</option>
-            <option value="aurora">Aurora ribbons</option>
-            <option value="stars">Twinkling starfield</option>
-            <option value="rain">Raining Paris</option>
-            <option value="lanterns">Lantern embers</option>
-            <option value="petals">Cherry petals</option>
-            <option value="off">Off</option>
-          </select>
-        </label>
-
-        <div class="set-divider hairline-t">
-          <MorphView
-            mode={bg3dMode}
-            shape={morphShape}
-            scale={bg3dScale}
-            spread={bg3dSpread}
-            opacity={bg3dOpacity}
-            {forceMode}
-            {forceRadius}
-            {autoMorph}
-            onMode={(m) => changeBg3dMode(m, true)}
-            onShape={(s) => changeBg3dShape(s, true)}
-            onScale={(v) => changeBg3dScale(v, true)}
-            onSpread={(v) => changeBg3dSpread(v, true)}
-            onOpacity={(v) => changeBg3dOpacity(v, true)}
-            onForceMode={(m) => changeBg3dForceMode(m, true)}
-            onForceRadius={(r) => changeBg3dForceRadius(r, true)}
-            onToggleAuto={() => toggleBg3dAutoMorph(true)}
-            onReset={resetBg3dDefaults}
-          />
-        </div>
-
-        <label class="set-row">
-          <span>Jelly spring physics</span>
-          <input
-            type="checkbox"
-            checked={jellyOn}
-            onchange={(e) => changeJelly((e.currentTarget as HTMLInputElement).checked)}
-          />
-        </label>
-
-        {#if desktopMode && trayActive}
-          <label class="set-row">
-            <span>Offer Minimize to Tray on exit</span>
-            <input
-              type="checkbox"
-              checked={closeToTray}
-              onchange={(e) => changeCloseToTray((e.currentTarget as HTMLInputElement).checked)}
-            />
-          </label>
-        {/if}
-
-        <label class="set-field">
-          <span>MuseScore 4 Path (Optional)</span>
-          <input
-            type="text"
-            bind:value={musescoreExePath}
-            onchange={() => {
-              void updateSetting('musescore_exe_path', musescoreExePath.trim()).catch((err) => {
-                showToast(err instanceof Error ? err.message : 'Invalid MuseScore executable path.');
-                void syncSettingsFromBackend();
-              });
-            }}
-            placeholder="Optional path to MuseScore4.exe"
-            class="set-input inner-fill"
-          />
-        </label>
-
-        <div class="set-divider hairline-t">
-          <span class="set-subhead font-juno-serif">Poem (Home)</span>
-          <label class="set-row">
-            <span>Play poem in a loop</span>
-            <input
-              type="checkbox"
-              checked={poemLoop}
-              onchange={(e) => changePoemLoop((e.currentTarget as HTMLInputElement).checked)}
-            />
-          </label>
-        </div>
-
-        <div class="set-divider hairline-t">
-          <span class="set-subhead font-juno-serif">Background Music</span>
-          <label class="set-row">
-            <span>Music on</span>
-            <input
-              type="checkbox"
-              checked={musicSnap.on}
-              onchange={(e) => setMusicEnabled((e.currentTarget as HTMLInputElement).checked)}
-            />
-          </label>
-          <label class="set-row">
-            <span>Shuffle</span>
-            <input
-              type="checkbox"
-              checked={musicSnap.shuffle}
-              onchange={(e) => setMusicShuffle((e.currentTarget as HTMLInputElement).checked)}
-            />
-          </label>
-          <label class="set-row">
-            <span>Volume ({Math.round(musicSnap.volume * 100)}%)</span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={musicSnap.volume}
-              oninput={(e) => setMusicVolume(Number((e.currentTarget as HTMLInputElement).value))}
-              class="juno-slider vol-slider"
-            />
-          </label>
-          <p class="music-status">{musicSnap.statusNote}</p>
-          <div class="music-btns">
-            <button
-              type="button"
-              class="close-pill hairline-all"
-              disabled={musicSnap.tracks.length < 2 || !musicSnap.on}
-              onclick={() => musicPlayer?.next()}
-            >
-              Next song
-            </button>
-            <button type="button" class="close-pill hairline-all" onclick={rescanMusic}>
-              Rescan ({musicSnap.tracks.length})
-            </button>
-          </div>
-        </div>
-
-        <div class="set-divider hairline-t">
-          <span class="set-subhead font-juno-serif">Voice Orb &amp; Offline TTS</span>
-          <label class="set-row">
-            <span>Voice compute mode</span>
-            <select
-              value={voiceDevicePref}
-              onchange={(e) => void changeVoiceDevice((e.currentTarget as HTMLSelectElement).value as VoiceDevicePreference)}
-              class="set-sel inner-fill"
-            >
-              <option value="auto">Auto (GPU if available)</option>
-              <option value="cuda">GPU (CUDA)</option>
-              <option value="cpu">CPU Only</option>
-            </select>
-          </label>
-          <div class="set-row voice-compute-row">
-            <span class="voice-status-pill hairline-all">
-              {(voiceStatus?.active_device ?? voiceStatus?.device ?? 'cpu').toUpperCase()} · {voiceStatus?.model_warm ? 'Warm' : 'Idle'}
-            </span>
-            <button
-              type="button"
-              class="close-pill hairline-all"
-              disabled={!voiceStatus?.model_warm || voiceUnloading}
-              onclick={() => void handleUnloadVoiceModels()}
-              title="Immediately unload warm Whisper/Piper models to free VRAM/RAM"
-            >
-              {voiceUnloading ? 'Unloading…' : 'Unload Model'}
-            </button>
-          </div>
-          <label class="set-row">
-            <span>Read-aloud speed ({ttsRate.toFixed(2)}×)</span>
-            <input
-              type="range"
-              min="0.6"
-              max="1.6"
-              step="0.05"
-              value={ttsRate}
-              oninput={(e) => changeTtsRate(Number((e.currentTarget as HTMLInputElement).value), true)}
-              class="juno-slider vol-slider"
-            />
-          </label>
-          {#if desktopMode}
-            <label class="set-row">
-              <span>Cross-App Dictation (opt-in)</span>
-              <input
-                type="checkbox"
-                checked={crossAppDictationEnabled}
-                onchange={(e) => void changeCrossAppDictation((e.currentTarget as HTMLInputElement).checked)}
-              />
-            </label>
-            <label class="set-row">
-              <span>Global hotkey</span>
-              <select
-                value={crossAppDictationHotkey}
-                disabled={!crossAppDictationEnabled}
-                onchange={(e) =>
-                  void changeCrossAppDictation(
-                    crossAppDictationEnabled,
-                    (e.currentTarget as HTMLSelectElement).value
-                  )}
-                class="set-sel inner-fill"
-              >
-                <option value="ctrl+alt+space">Ctrl + Alt + Space</option>
-                <option value="ctrl+shift+space">Ctrl + Shift + Space</option>
-                <option value="alt+shift+space">Alt + Shift + Space</option>
-                <option value="ctrl+alt+j">Ctrl + Alt + J</option>
-                <option value="ctrl+shift+d">Ctrl + Shift + D</option>
-              </select>
-            </label>
-          {/if}
-          <button
-            type="button"
-            class="close-pill hairline-all"
-            onclick={() => openVoiceOrb({ mode: 'dictate' })}
-          >
-            Open Juno Voice Orb (Ctrl+Shift+M)
-          </button>
-        </div>
-
-        <div class="set-divider hairline-t">
-          <span class="set-subhead font-juno-serif">System &amp; Drive Safety</span>
-          <button type="button" class="exit-settings-btn hairline-all" onclick={openExitModal}>
-            ⏻ Exit Juno &amp; Release Drive
-          </button>
-        </div>
+        {@render allSettingsSections()}
       </div>
     </div>
   </aside>
@@ -1319,7 +1455,19 @@
 <!-- 5. Main Active View -->
 <main class="pc-shell-main">
   {#if page === 'landing'}
-    <HomeView {assistantName} {poemLoop} onNavigate={navigate} />
+    <HomeView
+      {assistantName}
+      {themeKey}
+      {commandPanelSettings}
+      {desktopMode}
+      {poemLoop}
+      settingsContent={allSettingsSections}
+      onOpenSettings={() => {
+        themeDrawerOpen = false;
+        void getVoiceStatus().then((vs) => (voiceStatus = vs)).catch(() => {});
+      }}
+      onNavigate={navigate}
+    />
   {:else if page === 'chat'}
     <ChatView
       {assistantName}
@@ -1798,17 +1946,66 @@
     gap: 10px;
     color: var(--muted);
   }
-  .set-divider {
-    padding-top: 10px;
+  .cmd-set-card {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    border-radius: 14px;
+    padding: 10px 11px;
+    background: rgba(var(--panel-rgb), 0.36);
+    border: 0.8px solid rgba(var(--accent-rgb), 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
-  .set-subhead {
+  :global(html[data-scheme='light']) .cmd-set-card {
+    background: rgba(255, 255, 255, 0.62);
+    border-color: rgba(var(--accent-rgb), 0.38);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+  .cmd-set-title {
     font-size: 10.5px;
-    letter-spacing: 0.16em;
+    letter-spacing: 0.14em;
     text-transform: uppercase;
     color: var(--accent);
+  }
+  .cmd-theme-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .cmd-theme-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 7px;
+    border-radius: 9px;
+    font-size: 11px;
+    color: var(--ink);
+    background: rgba(var(--bg-rgb), 0.24);
+    border: 0.8px solid rgba(var(--accent-rgb), 0.22);
+    text-align: left;
+  }
+  :global(html[data-scheme='light']) .cmd-theme-btn {
+    background: rgba(255, 255, 255, 0.72);
+  }
+  .cmd-theme-btn.active {
+    border-color: var(--brand);
+    background: rgba(var(--brand-rgb), 0.26);
+    font-weight: 600;
+  }
+  .cmd-theme-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .cmd-theme-lbl {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .vol-slider {
     width: 112px;

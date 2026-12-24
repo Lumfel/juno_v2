@@ -1,0 +1,74 @@
+/**
+ * Persistent settings & offline local data types for the Landing Page Command Panel widget.
+ * 100% offline (`localStorage` persistence, zero network calls).
+ */
+
+export type CommandPanelStyle = 'liquid_waves' | 'empty_glass';
+export type CommandPanelTransition = 'panes' | 'ease';
+
+export interface CommandPanelSettings {
+  enabled: boolean;
+  panelStyle: CommandPanelStyle;
+  tileGap: number;
+  transitionStyle: CommandPanelTransition;
+  liveWaves: boolean;
+  paneTransitions: boolean;
+  tileReactions: boolean;
+  liquidThemeFlow: boolean;
+}
+
+export const DEFAULT_COMMAND_PANEL_SETTINGS: CommandPanelSettings = {
+  enabled: true,
+  panelStyle: 'liquid_waves',
+  tileGap: 10,
+  transitionStyle: 'panes',
+  liveWaves: true,
+  paneTransitions: true,
+  tileReactions: true,
+  liquidThemeFlow: true
+};
+
+const SETTINGS_STORAGE_KEY = 'juno_command_panel_settings_v1';
+
+export function clampTileGap(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return DEFAULT_COMMAND_PANEL_SETTINGS.tileGap;
+  return Math.max(4, Math.min(18, Math.round(n)));
+}
+
+export function normalizeCommandPanelSettings(raw: unknown): CommandPanelSettings {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_COMMAND_PANEL_SETTINGS.enabled,
+    panelStyle: obj.panelStyle === 'empty_glass' ? 'empty_glass' : 'liquid_waves',
+    tileGap: clampTileGap(obj.tileGap),
+    transitionStyle: obj.transitionStyle === 'ease' ? 'ease' : 'panes',
+    liveWaves: typeof obj.liveWaves === 'boolean' ? obj.liveWaves : DEFAULT_COMMAND_PANEL_SETTINGS.liveWaves,
+    paneTransitions:
+      typeof obj.paneTransitions === 'boolean' ? obj.paneTransitions : DEFAULT_COMMAND_PANEL_SETTINGS.paneTransitions,
+    tileReactions:
+      typeof obj.tileReactions === 'boolean' ? obj.tileReactions : DEFAULT_COMMAND_PANEL_SETTINGS.tileReactions,
+    liquidThemeFlow:
+      typeof obj.liquidThemeFlow === 'boolean' ? obj.liquidThemeFlow : DEFAULT_COMMAND_PANEL_SETTINGS.liquidThemeFlow
+  };
+}
+
+export function loadCommandPanelSettings(): CommandPanelSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_COMMAND_PANEL_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_COMMAND_PANEL_SETTINGS };
+    return normalizeCommandPanelSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_COMMAND_PANEL_SETTINGS };
+  }
+}
+
+export function saveCommandPanelSettings(settings: CommandPanelSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalizeCommandPanelSettings(settings)));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
