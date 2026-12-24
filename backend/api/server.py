@@ -26,6 +26,7 @@ from backend.core import (
     DEFAULT_GALLERY_DIR,
     DEFAULT_MEDIA_DIR,
     DEFAULT_RECEIPTS_DIR,
+    DEFAULT_TTS_DIR,
     DEFAULT_WHISPER_DIR,
     DecksService,
     DocumentsService,
@@ -36,6 +37,7 @@ from backend.core import (
     LocalVoiceTranscriber,
     MusicStudioService,
     OfflineDictionary,
+    OfflineTTSEngine,
     OfflineTranslator,
     OllamaClient,
     ReminderTicker,
@@ -69,6 +71,7 @@ def create_app(
     media_dir: str | Path = DEFAULT_MEDIA_DIR,
     receipts_dir: str | Path = DEFAULT_RECEIPTS_DIR,
     whisper_dir: str | Path = DEFAULT_WHISPER_DIR,
+    tts_dir: str | Path = DEFAULT_TTS_DIR,
     ollama_client: OllamaClient | None = None,
     voice_transcriber: LocalVoiceTranscriber | None = None,
     on_reminder_due: Callable[[dict[str, Any]], None] | None = None,
@@ -94,6 +97,7 @@ def create_app(
         unload_after=True,
         offline_only=True,
     )
+    tts_engine = OfflineTTSEngine(model_dir=tts_dir)
     ticker = ReminderTicker(db, interval_seconds=reminder_interval_s, on_due=on_reminder_due)
     gallery = GalleryService(db, gallery_dir=gallery_dir)
     documents = DocumentsService(db, gallery_dir=gallery.gallery_dir, media_dir=media_dir)
@@ -120,6 +124,7 @@ def create_app(
         voice=voice,
         ticker=ticker,
         dictionary=dictionary,
+        tts=tts_engine,
         on_shutdown_request=on_shutdown_request,
         shutdown_token=shutdown_token,
     )

@@ -12,6 +12,7 @@
   import StudyView from './components/StudyView.svelte';
   import TranslatorView from './components/TranslatorView.svelte';
   import WorkspaceView from './components/WorkspaceView.svelte';
+  import VoiceOrbModal from './components/shared/VoiceOrbModal.svelte';
   import {
     createAmbientEngine,
     createJellyPhysics,
@@ -21,6 +22,7 @@
   import { JunoMusicPlayer, type MusicSnapshot } from './lib/musicPlayer';
   import {
     confirmExitDesktop,
+    configureCrossAppDictation,
     fetchSystemSessionToken,
     getHealth,
     getOllamaModels,
@@ -42,6 +44,7 @@
   } from './lib/bridge';
   import {
     createParticleStage,
+    type Bg3dMode,
     type ForceMode,
     type MorphShape,
     type PageId,
@@ -84,6 +87,20 @@
   let exitHasUnsaved = $state(false);
   let exitHasPlayback = $state(false);
   let webShutdownDone = $state(false);
+
+  // Juno Orb Voice Modal + Hybrid Offline TTS + Opt-In Desktop Cross-App Dictation
+  let voiceOrbOpen = $state(false);
+  let voiceOrbOpenSeq = $state(0);
+  let voiceOrbMode = $state<'dictate' | 'tts'>('dictate');
+  let voiceOrbCrossApp = $state(false);
+  let voiceOrbAutoStart = $state(false);
+  let voiceOrbAutoStartTts = $state(false);
+  let voiceOrbInitialText = $state('');
+  let ttsRate = $state(1.0);
+  let crossAppDictationEnabled = $state(false);
+  let crossAppDictationHotkey = $state('ctrl+alt+space');
+  let lastEditableTarget: HTMLElement | null = null;
+  let lastEditableRange: Range | null = null;
   let unregParticles: (() => void) | null = null;
   let unregAmbient: (() => void) | null = null;
   let unregMusicStop: (() => void) | null = null;
@@ -113,11 +130,28 @@
   let workspaceRefresh = $state(0);
   let galleryZen = $state(false);
 
-  // 3D Morph reactive mirror (plain-TS engine owns animation loop!)
+  // Background 3D controls (persisted in SQLite settings, managed inside General Settings)
+  let bg3dMode = $state<Bg3dMode>('juno_3d');
   let morphShape = $state<MorphShape>('emblem');
+  let bg3dScale = $state(1.0);
+  let bg3dSpread = $state(1.0);
+  let bg3dOpacity = $state(0.65);
   let forceMode = $state<ForceMode>('repel');
   let forceRadius = $state(115);
   let autoMorph = $state(false);
+  const settingSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function persistSettingDebounced(key: string, value: unknown, delayMs = 240) {
+    const prev = settingSaveTimers.get(key);
+    if (prev) clearTimeout(prev);
+    settingSaveTimers.set(
+      key,
+      setTimeout(() => {
+        settingSaveTimers.delete(key);
+        void updateSetting(key, value).catch(() => {});
+      }, delayMs)
+    );
+  }
 
   // Canvas DOM refs
   let particleCanvas = $state<HTMLCanvasElement | null>(null);
@@ -135,8 +169,7 @@
     study: 'Study · Offline SM-2 Flashcards & Pomodoro',
     piano: 'Piano · Offline Pocket Orchestra & Sheet Studio',
     translator: 'Translator · 6-Language Offline RBMT & Grammar',
-    gallery: 'Gallery · 3D Swiss Kunsthalle',
-    morph: '3D Morph · Clam & Pearl',
+    gallery: 'Juno Gallery',
     about: 'About · Y2K Aerogel Archive'
   };
 
@@ -202,7 +235,16 @@
     // Stale async mount guard (V2-H-03): bail out cleanly if superseded or disabled during tick()
     if (gen !== visualMountGen || !particles3dEnabled) return;
     if (particleCanvas) {
-      particleCtrl = createParticleStage(particleCanvas, themeKey);
+      particleCtrl = createParticleStage(particleCanvas, themeKey, {
+        mode: bg3dMode,
+        shape: morphShape,
+        scale: bg3dScale,
+        spread: bg3dSpread,
+        opacity: bg3dOpacity,
+        forceMode,
+        forceRadius,
+        autoMorph
+      });
       particleCtrl.setPage(page);
       particleCtrl.onShapeChange((s) => (morphShape = s));
       unregParticles = engineScheduler.registerEngine({
@@ -234,16 +276,80 @@
     }
   }
 
-  function changeParticles3d(enabled: boolean, persist = true) {
+  function changeBg3dMode(next: Bg3dMode, persist = true) {
+    bg3dMode = next;
+    const enabled = next !== 'none';
+    const wasEnabled = particles3dEnabled;
     particles3dEnabled = enabled;
-    if (enabled) {
+    if (!enabled) {
+      teardownVisualEngines();
+    } else if (!wasEnabled || !particleCtrl) {
       void mountVisualEngines();
     } else {
-      teardownVisualEngines();
+      particleCtrl.setVisualOptions({ mode: next, shape: morphShape });
     }
     if (persist) {
+      void updateSetting('bg_3d_mode', next).catch(() => {});
       void updateSetting('particles_3d_enabled', enabled).catch(() => {});
     }
+  }
+
+  function changeBg3dShape(next: MorphShape, persist = true) {
+    morphShape = next;
+    particleCtrl?.setVisualOptions({ mode: bg3dMode, shape: next });
+    if (persist) {
+      void updateSetting('bg_3d_shape', next).catch(() => {});
+    }
+  }
+
+  function changeBg3dScale(next: number, persist = true) {
+    bg3dScale = Math.max(0.5, Math.min(2.0, Number(next.toFixed(2))));
+    particleCtrl?.setVisualOptions({ scale: bg3dScale });
+    if (persist) persistSettingDebounced('bg_3d_scale', bg3dScale);
+  }
+
+  function changeBg3dSpread(next: number, persist = true) {
+    bg3dSpread = Math.max(0.5, Math.min(2.5, Number(next.toFixed(2))));
+    particleCtrl?.setVisualOptions({ spread: bg3dSpread });
+    if (persist) persistSettingDebounced('bg_3d_spread', bg3dSpread);
+  }
+
+  function changeBg3dOpacity(next: number, persist = true) {
+    bg3dOpacity = Math.max(0.15, Math.min(1.0, Number(next.toFixed(2))));
+    particleCtrl?.setVisualOptions({ opacity: bg3dOpacity });
+    if (persist) persistSettingDebounced('bg_3d_opacity', bg3dOpacity);
+  }
+
+  function changeBg3dForceMode(next: ForceMode, persist = true) {
+    forceMode = next;
+    particleCtrl?.setForceMode(next);
+    if (persist) void updateSetting('bg_3d_force_mode', next).catch(() => {});
+  }
+
+  function changeBg3dForceRadius(next: number, persist = true) {
+    forceRadius = Math.max(45, Math.min(190, Math.round(next)));
+    particleCtrl?.setForceRadius(forceRadius);
+    if (persist) persistSettingDebounced('bg_3d_force_radius', forceRadius);
+  }
+
+  function toggleBg3dAutoMorph(persist = true) {
+    autoMorph = !autoMorph;
+    particleCtrl?.setAutoMorph(autoMorph);
+    if (persist) void updateSetting('bg_3d_auto_morph', autoMorph).catch(() => {});
+  }
+
+  function resetBg3dDefaults() {
+    changeBg3dMode('juno_3d', true);
+    changeBg3dShape('emblem', true);
+    changeBg3dScale(1.0, true);
+    changeBg3dSpread(1.0, true);
+    changeBg3dOpacity(0.65, true);
+    changeBg3dForceMode('repel', true);
+    changeBg3dForceRadius(115, true);
+    autoMorph = false;
+    particleCtrl?.setAutoMorph(false);
+    void updateSetting('bg_3d_auto_morph', false).catch(() => {});
+    showToast('Background 3D controls reset to defaults.');
   }
 
   function openExitModal() {
@@ -324,6 +430,48 @@
     void updateSetting('close_to_tray', enabled).catch(() => {});
   }
 
+  function openVoiceOrb(opts?: {
+    mode?: 'dictate' | 'tts';
+    crossApp?: boolean;
+    autoStart?: boolean;
+    autoStartTts?: boolean;
+    text?: string;
+  }) {
+    voiceOrbMode = opts?.mode ?? 'dictate';
+    voiceOrbCrossApp = Boolean(opts?.crossApp);
+    voiceOrbAutoStart = Boolean(opts?.autoStart);
+    voiceOrbAutoStartTts = Boolean(opts?.autoStartTts);
+    voiceOrbInitialText = opts?.text ?? '';
+    voiceOrbOpenSeq += 1;
+    themeDrawerOpen = false;
+    settingsDrawerOpen = false;
+    voiceOrbOpen = true;
+  }
+
+  function changeTtsRate(next: number, persist = true) {
+    ttsRate = Math.max(0.6, Math.min(1.6, Number(next.toFixed(2))));
+    if (persist) persistSettingDebounced('tts_rate', ttsRate);
+  }
+
+  async function changeCrossAppDictation(enabled: boolean, hotkey = crossAppDictationHotkey, persist = true) {
+    crossAppDictationEnabled = enabled;
+    crossAppDictationHotkey = hotkey;
+    if (desktopMode) {
+      try {
+        const res = await configureCrossAppDictation(enabled, hotkey);
+        if (enabled && res.ok && !res.registered) {
+          showToast(`Hotkey ${hotkey.toUpperCase()} is in use by another app — try a different combo.`);
+        }
+      } catch {
+        // Ignore if bridge not ready
+      }
+    }
+    if (persist) {
+      void updateSetting('cross_app_dictation_enabled', enabled).catch(() => {});
+      void updateSetting('cross_app_dictation_hotkey', hotkey).catch(() => {});
+    }
+  }
+
   function toggleMusic() {
     if (!musicPlayer) return;
     const nextOn = musicPlayer.toggle();
@@ -374,13 +522,58 @@
         closeToTray = s.close_to_tray;
         void setCloseToTray(closeToTray).catch(() => {});
       }
-      if (typeof s.particles_3d_enabled === 'boolean') {
-        if (s.particles_3d_enabled !== particles3dEnabled) {
-          changeParticles3d(s.particles_3d_enabled, false);
-        }
+      if (typeof s.bg_3d_shape === 'string' && ['emblem', 'aerogel', 'torus', 'wordmark'].includes(s.bg_3d_shape)) {
+        morphShape = s.bg_3d_shape as MorphShape;
       }
+      if (typeof s.bg_3d_scale === 'number' && Number.isFinite(s.bg_3d_scale)) {
+        bg3dScale = Math.max(0.5, Math.min(2.0, s.bg_3d_scale));
+      }
+      if (typeof s.bg_3d_spread === 'number' && Number.isFinite(s.bg_3d_spread)) {
+        bg3dSpread = Math.max(0.5, Math.min(2.5, s.bg_3d_spread));
+      }
+      if (typeof s.bg_3d_opacity === 'number' && Number.isFinite(s.bg_3d_opacity)) {
+        bg3dOpacity = Math.max(0.15, Math.min(1.0, s.bg_3d_opacity));
+      }
+      if (typeof s.bg_3d_force_mode === 'string' && ['repel', 'attract', 'vortex'].includes(s.bg_3d_force_mode)) {
+        forceMode = s.bg_3d_force_mode as ForceMode;
+      }
+      if (typeof s.bg_3d_force_radius === 'number' && Number.isFinite(s.bg_3d_force_radius)) {
+        forceRadius = Math.max(45, Math.min(190, Math.round(s.bg_3d_force_radius)));
+      }
+      if (typeof s.bg_3d_auto_morph === 'boolean') {
+        autoMorph = s.bg_3d_auto_morph;
+      }
+      const persistedMode: Bg3dMode =
+        typeof s.bg_3d_mode === 'string' && ['juno_3d', 'custom_shape', 'none'].includes(s.bg_3d_mode)
+          ? (s.bg_3d_mode as Bg3dMode)
+          : s.particles_3d_enabled === false
+            ? 'none'
+            : 'juno_3d';
+      changeBg3dMode(persistedMode, false);
+      particleCtrl?.setVisualOptions({
+        mode: persistedMode,
+        shape: morphShape,
+        scale: bg3dScale,
+        spread: bg3dSpread,
+        opacity: bg3dOpacity,
+        forceMode,
+        forceRadius,
+        autoMorph
+      });
       if (typeof s.musescore_exe_path === 'string') {
         musescoreExePath = s.musescore_exe_path;
+      }
+      if (typeof s.tts_rate === 'number' && Number.isFinite(s.tts_rate)) {
+        ttsRate = Math.max(0.6, Math.min(1.6, s.tts_rate));
+      }
+      if (typeof s.cross_app_dictation_hotkey === 'string' && s.cross_app_dictation_hotkey.trim()) {
+        crossAppDictationHotkey = s.cross_app_dictation_hotkey.trim().toLowerCase();
+      }
+      if (typeof s.cross_app_dictation_enabled === 'boolean') {
+        crossAppDictationEnabled = s.cross_app_dictation_enabled;
+        if (desktopMode) {
+          void configureCrossAppDictation(crossAppDictationEnabled, crossAppDictationHotkey).catch(() => {});
+        }
       }
       if (s.grain === false) {
         grainPref = 'off';
@@ -401,9 +594,22 @@
       openExitModal();
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      if (voiceOrbOpen) {
+        voiceOrbOpen = false;
+      } else {
+        openVoiceOrb({ mode: 'dictate' });
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (exitModalOpen) {
         exitModalOpen = false;
+        return;
+      }
+      if (voiceOrbOpen) {
+        voiceOrbOpen = false;
         return;
       }
       themeDrawerOpen = false;
@@ -432,7 +638,6 @@
     else if (e.key === '5') navigate('slides');
     else if (e.key === '6') navigate('translator');
     else if (e.key === '7') navigate('gallery');
-    else if (e.key === '8') navigate('morph');
     else if (e.key === '9') navigate('about');
   }
 
@@ -454,8 +659,48 @@
       musicPlayer?.pauseForBackground();
     });
     const onNativeExitReq = () => openExitModal();
+    const onOpenVoiceOrbEvt = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        mode?: 'dictate' | 'tts';
+        crossApp?: boolean;
+        autoStart?: boolean;
+        autoStartTts?: boolean;
+        text?: string;
+      }>).detail;
+      openVoiceOrb(detail);
+    };
+    const onFocusIn = (ev: FocusEvent) => {
+      const el = ev.target as HTMLElement | null;
+      if (!el || el.closest('.orb-modal')) return;
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'INPUT' || el.isContentEditable) {
+        lastEditableTarget = el;
+      }
+    };
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const anchorNode = sel.anchorNode;
+      const hostEl =
+        anchorNode instanceof HTMLElement
+          ? anchorNode
+          : anchorNode?.parentElement ?? null;
+      if (!hostEl || hostEl.closest('.orb-modal')) return;
+      const editable = hostEl.closest('[contenteditable="true"]') as HTMLElement | null;
+      if (editable) {
+        lastEditableTarget = editable;
+        try {
+          lastEditableRange = sel.getRangeAt(0).cloneRange();
+        } catch {
+          // ignore
+        }
+      }
+    };
     window.addEventListener('keydown', handleKeydown);
     window.addEventListener('juno:request-exit', onNativeExitReq);
+    window.addEventListener('juno:open-voice-orb', onOpenVoiceOrbEvt);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('selectionchange', onSelectionChange);
 
     desktopMode = isDesktopRuntime();
 
@@ -522,6 +767,9 @@
     return () => {
       window.removeEventListener('pywebviewready', onPyWebViewReady);
       window.removeEventListener('juno:request-exit', onNativeExitReq);
+      window.removeEventListener('juno:open-voice-orb', onOpenVoiceOrbEvt);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('selectionchange', onSelectionChange);
     };
   });
 
@@ -535,6 +783,8 @@
     musicPlayer?.destroy();
     if (toastTimer) clearTimeout(toastTimer);
     if (reminderPollTimer) clearInterval(reminderPollTimer);
+    for (const t of settingSaveTimers.values()) clearTimeout(t);
+    settingSaveTimers.clear();
   });
 </script>
 
@@ -592,6 +842,17 @@
     >
       <span class="swatch-dot" style="background: {activeTheme.brand};"></span>
       <span class="swatch-name">{activeTheme.name}</span>
+    </button>
+
+    <button
+      type="button"
+      class="tb-icon hairline-all"
+      class:orb-active={voiceOrbOpen}
+      onclick={() => (voiceOrbOpen ? (voiceOrbOpen = false) : openVoiceOrb({ mode: 'dictate' }))}
+      title="Juno Orb · Speak & Write / Offline TTS (Ctrl+Shift+M)"
+      aria-label="Open Juno Orb Voice and TTS Modal"
+    >
+      🎙
     </button>
 
     <button
@@ -734,14 +995,27 @@
           </select>
         </label>
 
-        <label class="set-row">
-          <span>3D Particles &amp; Ambient Motion</span>
-          <input
-            type="checkbox"
-            checked={particles3dEnabled}
-            onchange={(e) => changeParticles3d((e.currentTarget as HTMLInputElement).checked)}
+        <div class="set-divider hairline-t">
+          <MorphView
+            mode={bg3dMode}
+            shape={morphShape}
+            scale={bg3dScale}
+            spread={bg3dSpread}
+            opacity={bg3dOpacity}
+            {forceMode}
+            {forceRadius}
+            {autoMorph}
+            onMode={(m) => changeBg3dMode(m, true)}
+            onShape={(s) => changeBg3dShape(s, true)}
+            onScale={(v) => changeBg3dScale(v, true)}
+            onSpread={(v) => changeBg3dSpread(v, true)}
+            onOpacity={(v) => changeBg3dOpacity(v, true)}
+            onForceMode={(m) => changeBg3dForceMode(m, true)}
+            onForceRadius={(r) => changeBg3dForceRadius(r, true)}
+            onToggleAuto={() => toggleBg3dAutoMorph(true)}
+            onReset={resetBg3dDefaults}
           />
-        </label>
+        </div>
 
         <label class="set-row">
           <span>Jelly spring physics</span>
@@ -838,6 +1112,58 @@
         </div>
 
         <div class="set-divider hairline-t">
+          <span class="set-subhead font-juno-serif">Voice Orb &amp; Offline TTS</span>
+          <label class="set-row">
+            <span>Read-aloud speed ({ttsRate.toFixed(2)}×)</span>
+            <input
+              type="range"
+              min="0.6"
+              max="1.6"
+              step="0.05"
+              value={ttsRate}
+              oninput={(e) => changeTtsRate(Number((e.currentTarget as HTMLInputElement).value), true)}
+              class="juno-slider vol-slider"
+            />
+          </label>
+          {#if desktopMode}
+            <label class="set-row">
+              <span>Cross-App Dictation (opt-in)</span>
+              <input
+                type="checkbox"
+                checked={crossAppDictationEnabled}
+                onchange={(e) => void changeCrossAppDictation((e.currentTarget as HTMLInputElement).checked)}
+              />
+            </label>
+            <label class="set-row">
+              <span>Global hotkey</span>
+              <select
+                value={crossAppDictationHotkey}
+                disabled={!crossAppDictationEnabled}
+                onchange={(e) =>
+                  void changeCrossAppDictation(
+                    crossAppDictationEnabled,
+                    (e.currentTarget as HTMLSelectElement).value
+                  )}
+                class="set-sel inner-fill"
+              >
+                <option value="ctrl+alt+space">Ctrl + Alt + Space</option>
+                <option value="ctrl+shift+space">Ctrl + Shift + Space</option>
+                <option value="alt+shift+space">Alt + Shift + Space</option>
+                <option value="ctrl+alt+j">Ctrl + Alt + J</option>
+                <option value="ctrl+shift+d">Ctrl + Shift + D</option>
+              </select>
+            </label>
+          {/if}
+          <button
+            type="button"
+            class="close-pill hairline-all"
+            onclick={() => openVoiceOrb({ mode: 'dictate' })}
+          >
+            Open Juno Voice Orb (Ctrl+Shift+M)
+          </button>
+        </div>
+
+        <div class="set-divider hairline-t">
           <span class="set-subhead font-juno-serif">System &amp; Drive Safety</span>
           <button type="button" class="exit-settings-btn hairline-all" onclick={openExitModal}>
             ⏻ Exit Juno &amp; Release G:\
@@ -886,11 +1212,7 @@
     </button>
     <button type="button" class="nav-pill-btn rail-btn" class:active={page === 'gallery'} onclick={() => navigate('gallery')}>
       <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.5" /><path stroke-linecap="round" stroke-linejoin="round" d="M21 16l-5-5-6 6-3-3-4 4" /></svg>
-      <span>Gallery</span>
-    </button>
-    <button type="button" class="nav-pill-btn rail-btn" class:active={page === 'morph'} onclick={() => navigate('morph')}>
-      <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></svg>
-      <span>3D</span>
+      <span>Juno Gallery</span>
     </button>
     <button type="button" class="nav-pill-btn rail-btn" class:active={page === 'about'} onclick={() => navigate('about')}>
       <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16v-4m0-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
@@ -915,9 +1237,9 @@
 
 <!-- Mobile Sub-Nav -->
 <nav class="mobile-subnav" aria-label="Mobile navigation">
-  {#each (['landing', 'chat', 'workspace', 'word', 'slides', 'study', 'piano', 'translator', 'gallery', 'morph', 'about'] as PageId[]) as p}
+  {#each (['landing', 'chat', 'workspace', 'word', 'slides', 'study', 'piano', 'translator', 'gallery', 'about'] as PageId[]) as p}
     <button type="button" class="nav-pill-btn mob-btn" class:active={page === p} onclick={() => navigate(p)}>
-      {p === 'landing' ? 'Home' : p === 'morph' ? '3D' : p.charAt(0).toUpperCase() + p.slice(1)}
+      {p === 'landing' ? 'Home' : p === 'gallery' ? 'Juno Gallery' : p.charAt(0).toUpperCase() + p.slice(1)}
     </button>
   {/each}
 </nav>
@@ -982,37 +1304,16 @@
       onZenChange={(z) => (galleryZen = z)}
       onNotify={(msg) => showToast(msg)}
     />
-  {:else if page === 'morph'}
-    <MorphView
-      shape={morphShape}
-      {forceMode}
-      {forceRadius}
-      {autoMorph}
-      {particles3dEnabled}
-      onEnableParticles={() => changeParticles3d(true)}
-      onShape={(s) => {
-        morphShape = s;
-        particleCtrl?.setShape(s);
-      }}
-      onForceMode={(m) => {
-        forceMode = m;
-        particleCtrl?.setForceMode(m);
-      }}
-      onForceRadius={(r) => {
-        forceRadius = r;
-        particleCtrl?.setForceRadius(r);
-      }}
-      onToggleAuto={() => {
-        autoMorph = !autoMorph;
-        particleCtrl?.setAutoMorph(autoMorph);
-      }}
-    />
   {:else}
     <AboutView
       onNavigate={navigate}
       onOpenThemes={() => {
         themeDrawerOpen = true;
         settingsDrawerOpen = false;
+      }}
+      onOpen3dSettings={() => {
+        settingsDrawerOpen = true;
+        themeDrawerOpen = false;
       }}
     />
   {/if}
@@ -1051,6 +1352,30 @@
     </div>
   </div>
 {/if}
+
+<!-- 7.5 Floating Juno Orb Voice & Hybrid Offline TTS Modal -->
+<VoiceOrbModal
+  open={voiceOrbOpen}
+  openSeq={voiceOrbOpenSeq}
+  {themeKey}
+  {desktopMode}
+  initialMode={voiceOrbMode}
+  crossAppMode={voiceOrbCrossApp}
+  autoStartDictation={voiceOrbAutoStart}
+  autoStartTts={voiceOrbAutoStartTts}
+  initialText={voiceOrbInitialText}
+  {ttsRate}
+  getCursorTarget={() => lastEditableTarget}
+  getCursorRange={() => lastEditableRange}
+  onRateChange={(r) => changeTtsRate(r, true)}
+  onNotify={showToast}
+  onClose={() => {
+    voiceOrbOpen = false;
+    voiceOrbAutoStart = false;
+    voiceOrbAutoStartTts = false;
+    voiceOrbCrossApp = false;
+  }}
+/>
 
 <!-- 8. Theme-Reflective "Are you sure?" Exit Confirmation Modal -->
 {#if exitModalOpen}
@@ -1212,7 +1537,8 @@
     color: var(--muted);
     background: rgba(var(--bg-rgb), 0.26);
   }
-  .tb-icon.music-playing {
+  .tb-icon.music-playing,
+  .tb-icon.orb-active {
     color: var(--accent);
     border-color: var(--pop-orange);
     box-shadow: 0 0 12px rgba(255, 122, 61, 0.38);
@@ -1289,7 +1615,7 @@
     width: min(92vw, 576px);
   }
   .settings-drawer-pos {
-    width: min(92vw, 320px);
+    width: min(92vw, 356px);
   }
   .drawer-card {
     border-radius: 20px;

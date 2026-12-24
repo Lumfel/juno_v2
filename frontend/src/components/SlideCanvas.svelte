@@ -143,6 +143,28 @@
     return parts.length > 0 ? parts.join(', ').slice(0, 100) : 'Segoe UI, sans-serif';
   }
 
+  function computeDisplayFontPx(el: SlideElement): number {
+    const basePx = (el.font_size || 20) * scaleFactor;
+    if (!el.auto_fit) return Math.max(6, Math.round(basePx));
+    const text = (el.text || '').trim();
+    if (!text) return Math.max(6, Math.round(basePx));
+    const boxW = Math.max(40, (el.w / 100) * stageWidth - 12);
+    const boxH = Math.max(20, (el.h / 100) * (stageWidth * (9 / 16)) - 8);
+    const lh = el.line_height || 1.28;
+    const rawLines = text.split('\n');
+    let sz = basePx;
+    while (sz > 8) {
+      const charsPerLine = Math.max(4, Math.floor(boxW / (sz * 0.56)));
+      let wrappedLines = 0;
+      for (const ln of rawLines) {
+        wrappedLines += Math.max(1, Math.ceil(Math.max(1, ln.length) / charsPerLine));
+      }
+      if (wrappedLines * sz * lh <= boxH) break;
+      sz -= 1;
+    }
+    return Math.max(7, Math.round(sz));
+  }
+
   function formatDisplayLines(el: SlideElement): string[] {
     const raw = (el.text || '').split('\n');
     if (!el.bullets) return raw;
@@ -483,7 +505,7 @@
         height: {el.h}%;
         z-index: {el.z ?? 1};
         opacity: {isBuildHidden ? 0 : (el.opacity ?? 1)};
-        transform: rotate({el.rotation ?? 0}deg);
+        transform: rotate({el.rotation ?? 0}deg) scaleX({el.flip_h ? -1 : 1}) scaleY({el.flip_v ? -1 : 1});
       "
       onpointerdown={(e) => startDrag(e, el, 'move')}
       ondblclick={(e) => {
@@ -543,7 +565,7 @@
             class="el-text-view"
             style="
               font-family: {sanitizeFontFamily(el.font_family)};
-              font-size: {Math.max(6, Math.round((el.font_size || 20) * scaleFactor))}px;
+              font-size: {computeDisplayFontPx(el)}px;
               line-height: {el.line_height || 1.28};
               font-weight: {el.bold ? 700 : 400};
               font-style: {el.italic ? 'italic' : 'normal'};

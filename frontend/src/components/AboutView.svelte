@@ -4,9 +4,10 @@
   interface Props {
     onNavigate: (page: PageId) => void;
     onOpenThemes: () => void;
+    onOpen3dSettings?: () => void;
   }
 
-  let { onNavigate, onOpenThemes }: Props = $props();
+  let { onNavigate, onOpenThemes, onOpen3dSettings }: Props = $props();
 
   type ChapterKey = 'shell' | 'craft' | 'local';
   let activeChapter = $state<ChapterKey>('shell');
@@ -105,8 +106,12 @@
       </div>
 
       <div class="about-actions">
-        <button type="button" class="orange-pop-cta action-primary" onclick={() => onNavigate('morph')}>
-          Interact with 3D Clam &amp; Pearl →
+        <button
+          type="button"
+          class="orange-pop-cta action-primary"
+          onclick={() => (onOpen3dSettings ? onOpen3dSettings() : onNavigate('landing'))}
+        >
+          Customize 3D Clam &amp; Pearl →
         </button>
         <button type="button" class="aerogel-rain action-secondary" onclick={onOpenThemes}>
           Browse 10 Themes

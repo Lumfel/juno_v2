@@ -114,7 +114,9 @@
   let paraSpaceAfterPx = $state(10);
   let customMargins = $state<DocCustomMargins>({ top_in: 1.0, bottom_in: 1.0, left_in: 1.0, right_in: 1.0 });
   let indents = $state<DocIndents>({ first_line_in: 0.0, hanging_in: 0.0, left_in: 0.0, right_in: 0.0 });
-  let storyboardGraph = $state<StoryboardGraph>({ scenes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+  let storyboardGraph = $state<StoryboardGraph>({ scenes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } });
+  let docPlainSnapshot = $state('');
+  let mentionCursorMap: Record<string, number> = {};
   let wordGoal = $state(0);
   let comments = $state<DocumentComment[]>([]);
   let footnotesList = $state<Array<{ num: number; text: string }>>([]);
@@ -165,6 +167,8 @@
 
   // Popovers, Bars & Modals
   let showFindBar = $state(false);
+  let showGoToPageBar = $state(false);
+  let goToPageInput = $state(1);
   let findQuery = $state('');
   let replaceQuery = $state('');
   let findCaseSensitive = $state(false);
@@ -379,6 +383,7 @@
       return;
     }
     const { text } = extractEditorSegments(editorEl);
+    docPlainSnapshot = text;
     const trimmed = text.trim();
     liveCharCount = trimmed.length;
     liveWordCount = trimmed ? trimmed.split(/\s+/).filter(Boolean).length : 0;
@@ -498,6 +503,46 @@
       }
       editorEl.focus();
     }
+  }
+
+  async function cycleCharacterMentionInWord(charName: string) {
+    const clean = charName.trim();
+    if (!clean) return;
+    wordMode = 'document';
+    await tick();
+    if (!editorEl) return;
+    const { text, segments } = extractEditorSegments(editorEl);
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`\\b${escaped}\\b`, 'gi');
+    const hits: Array<{ start: number; end: number }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      hits.push({ start: m.index, end: m.index + m[0].length });
+      if (hits.length > 500) break;
+    }
+    if (hits.length === 0) {
+      onNotify(`No mentions of "${clean}" found in this document.`);
+      return;
+    }
+    const key = clean.toLowerCase();
+    const cur = mentionCursorMap[key] ?? 0;
+    const hit = hits[cur % hits.length];
+    mentionCursorMap[key] = (cur + 1) % hits.length;
+    const range = makeRangeForOffsets(segments, hit.start, hit.end);
+    if (range) {
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      const parentEl =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as HTMLElement)
+          : range.startContainer.parentElement;
+      parentEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      editorEl.focus();
+    }
+    onNotify(`"${clean}" — mention ${(cur % hits.length) + 1} of ${hits.length}.`);
   }
 
   async function jumpToStoryboardAnchor(anchorRef: string) {
@@ -937,6 +982,76 @@
     showTableGrid = false;
   }
 
+  function getActiveTableCell(): HTMLTableCellElement | null {
+    const sel = window.getSelection();
+    const node = sel?.anchorNode;
+    const el = node?.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node?.parentElement;
+    const cell = el?.closest('td, th') as HTMLTableCellElement | null;
+    return cell && editorEl?.contains(cell) ? cell : null;
+  }
+
+  function mergeTableCellRight(targetCell?: HTMLTableCellElement | null) {
+    const cell = targetCell ?? getActiveTableCell();
+    if (!cell) {
+      onNotify('Place cursor inside a table cell to merge.');
+      return;
+    }
+    const next = cell.nextElementSibling as HTMLTableCellElement | null;
+    if (!next || (next.tagName !== 'TD' && next.tagName !== 'TH')) {
+      onNotify('No adjacent cell on the right to merge.');
+      return;
+    }
+    const nextHtml = next.innerHTML.trim();
+    const curHtml = cell.innerHTML.trim();
+    if (nextHtml && nextHtml !== '<br>') {
+      cell.innerHTML = curHtml && curHtml !== '<br>' ? `${curHtml} ${nextHtml}` : nextHtml;
+    }
+    cell.colSpan = Math.min(12, (cell.colSpan || 1) + (next.colSpan || 1));
+    next.remove();
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
+  function splitTableCell(targetCell?: HTMLTableCellElement | null) {
+    const cell = targetCell ?? getActiveTableCell();
+    if (!cell) {
+      onNotify('Place cursor inside a table cell to split.');
+      return;
+    }
+    const span = cell.colSpan || 1;
+    if (span > 1) {
+      cell.colSpan = 1;
+      for (let i = 1; i < span; i += 1) {
+        const fresh = document.createElement(cell.tagName.toLowerCase()) as HTMLTableCellElement;
+        fresh.innerHTML = '<br>';
+        cell.after(fresh);
+      }
+    } else {
+      const fresh = document.createElement(cell.tagName.toLowerCase()) as HTMLTableCellElement;
+      fresh.innerHTML = '<br>';
+      cell.after(fresh);
+    }
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
+  function setTableCellFill(hex: string, targetCell?: HTMLTableCellElement | null) {
+    const cell = targetCell ?? getActiveTableCell();
+    if (!cell) return;
+    cell.style.backgroundColor = hex ? hex : '';
+    scheduleSave();
+  }
+
+  function jumpToPageNumber(pageNum: number) {
+    if (!paperScrollEl) return;
+    const clamped = Math.max(1, Math.min(pageCount, Math.round(pageNum || 1)));
+    const scale = Math.max(0.3, zoom / 100);
+    const pagePitch = (paperMinHeightPx + PAGE_GAP_PX) * scale;
+    paperScrollEl.scrollTo({ top: Math.round((clamped - 1) * pagePitch), behavior: 'smooth' });
+    currentPageNum = clamped;
+    showGoToPageBar = false;
+  }
+
   function mutateCurrentTable(op: 'addRow' | 'addCol' | 'delRow' | 'delTable') {
     const sel = window.getSelection();
     const el = sel?.anchorNode?.nodeType === Node.ELEMENT_NODE ? (sel.anchorNode as HTMLElement) : sel?.anchorNode?.parentElement;
@@ -1105,7 +1220,10 @@
       y: 80 + Math.floor(existingCount / 4) * 240,
       image_filename: filename,
       image_src_kind: filename ? srcKind : '',
-      image_fit: 'cover'
+      image_fit: 'cover',
+      char_role: '',
+      char_arc: '',
+      char_traits: ''
     };
     storyboardGraph = {
       ...storyboardGraph,
@@ -1184,7 +1302,7 @@
             },
             {
               icon: '🎨',
-              label: 'Choose from 3D Gallery…',
+              label: 'Choose from Juno Gallery…',
               action: () => {
                 pendingReplaceImg = imgTarget;
                 void openGalleryModal();
@@ -1246,6 +1364,20 @@
         { type: 'divider' },
         { icon: '−', label: 'Delete Row', disabled: rowCount <= 1, action: () => mutateTableCell(cellTarget, 'delRow') },
         { icon: '−', label: 'Delete Column', disabled: colCount <= 1, action: () => mutateTableCell(cellTarget, 'delCol') },
+        { icon: '◫', label: 'Merge Cell Right', disabled: !cellTarget.nextElementSibling, action: () => mergeTableCellRight(cellTarget) },
+        { icon: '⊞', label: 'Split Cell', action: () => splitTableCell(cellTarget) },
+        {
+          icon: '🎨',
+          label: 'Cell Fill',
+          children: [
+            { label: 'Clear Fill', action: () => setTableCellFill('', cellTarget) },
+            { label: 'Soft Slate', action: () => setTableCellFill('#e2e8f0', cellTarget) },
+            { label: 'Warm Cream', action: () => setTableCellFill('#fef3c7', cellTarget) },
+            { label: 'Ice Blue', action: () => setTableCellFill('#dbeafe', cellTarget) },
+            { label: 'Mint Tint', action: () => setTableCellFill('#d1fae5', cellTarget) },
+            { label: 'Rose Tint', action: () => setTableCellFill('#ffe4e6', cellTarget) }
+          ]
+        },
         { icon: '🗑', label: 'Delete Table', danger: true, action: () => mutateTableCell(cellTarget, 'delTable') },
         { type: 'divider' },
         {
@@ -1322,6 +1454,17 @@
             rightInspectorOpen = true;
             sidebarTab = 'translate';
             void runDocTranslate();
+          }
+        },
+        {
+          icon: '🔊',
+          label: 'Read Aloud Selection',
+          action: () => {
+            window.dispatchEvent(
+              new CustomEvent('juno:open-voice-orb', {
+                detail: { mode: 'tts', text: selectedText, autoStartTts: true }
+              })
+            );
           }
         }
       );
@@ -2266,6 +2409,10 @@
       e.preventDefault();
       showFindBar = true;
       recomputeFindMatches();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      goToPageInput = currentPageNum;
+      showGoToPageBar = !showGoToPageBar;
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       showLinkBar = true;
@@ -2406,6 +2553,31 @@
     } catch {
       galleryItems = [];
     }
+  }
+
+  function handleWordDictate() {
+    if (editorEl) {
+      editorEl.focus();
+    }
+    window.dispatchEvent(
+      new CustomEvent('juno:open-voice-orb', {
+        detail: { mode: 'dictate', autoStart: true }
+      })
+    );
+  }
+
+  function handleWordReadAloud() {
+    const sel = window.getSelection()?.toString().trim() || '';
+    const text = (sel || (editorEl ? extractEditorSegments(editorEl).text.trim() : '')).slice(0, 6000);
+    if (!text) {
+      onNotify('Write or select text in your document first to read aloud.');
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent('juno:open-voice-orb', {
+        detail: { mode: 'tts', text, autoStartTts: true }
+      })
+    );
   }
 
   function handleOptInAiPolish() {
@@ -2706,6 +2878,10 @@
               showFindBar = !showFindBar;
               if (showFindBar) recomputeFindMatches();
             }}
+            onOpenGoToPage={() => {
+              goToPageInput = currentPageNum;
+              showGoToPageBar = !showGoToPageBar;
+            }}
             onOpenTablePicker={(e) => {
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
               tableGridPos = { x: Math.max(12, Math.min(window.innerWidth - 220, r.left)), y: r.bottom + 6 };
@@ -2716,6 +2892,9 @@
             onTableRowAdd={() => mutateCurrentTable('addRow')}
             onTableColAdd={() => mutateCurrentTable('addCol')}
             onTableRowDel={() => mutateCurrentTable('delRow')}
+            onTableMergeRight={() => mergeTableCellRight()}
+            onTableSplitCell={() => splitTableCell()}
+            onTableCellFill={(hex) => setTableCellFill(hex)}
             onTableDelete={() => mutateCurrentTable('delTable')}
             onUploadImage={() => mediaInputEl?.click()}
             onOpenGallery={openGalleryModal}
@@ -2821,6 +3000,8 @@
               sidebarTab = 'translate';
               void runDocTranslate();
             }}
+            onDictate={handleWordDictate}
+            onReadAloud={handleWordReadAloud}
             onAskAi={handleOptInAiPolish}
             onToggleRuler={() => (showRuler = !showRuler)}
             onViewLayout={(v) => (viewLayout = v)}
@@ -2921,11 +3102,28 @@
             <button type="button" class="mb-btn inner-fill" onclick={() => (showDateTimeBar = false)}>×</button>
           </div>
         {/if}
+        {#if showGoToPageBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print">
+            <input
+              type="number"
+              min="1"
+              max={pageCount}
+              class="mb-inp inner-fill cit-yr"
+              aria-label="Go to page number"
+              title="Page number (1–{pageCount})"
+              bind:value={goToPageInput}
+              onkeydown={(e) => e.key === 'Enter' && jumpToPageNumber(goToPageInput)}
+            />
+            <span class="tc-lbl">/ {pageCount}</span>
+            <button type="button" class="orange-pop-cta mb-cta" onclick={() => jumpToPageNumber(goToPageInput)}>Go</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showGoToPageBar = false)}>×</button>
+          </div>
+        {/if}
         {#if showCrossRefBar && wordMode !== 'storyboard'}
           <div class="micro-bar hairline-b no-print wrap-bar">
-            <span class="tc-lbl">Cross-Reference:</span>
+            <span class="tc-lbl" title="Insert jumpable cross-reference">↗</span>
             {#if outlineItems.length === 0 && figureItems.length === 0}
-              <span class="tc-lbl">Add Headings (H1–H3) or Images first to link cross-references.</span>
+              <span class="tc-lbl">Add headings or figures first.</span>
             {:else}
               <div class="bm-chips">
                 {#each outlineItems as h (h.id)}
@@ -3041,6 +3239,7 @@
         <VersionHistoryDrawer
           open={showVersionsPanel && wordMode !== 'storyboard'}
           {versions}
+          currentText={editorEl ? extractEditorSegments(editorEl).text : ''}
           onSaveCheckpoint={handleSaveCheckpoint}
           onRestore={handleRestoreVersion}
           onClose={() => (showVersionsPanel = false)}
@@ -3187,11 +3386,13 @@
           <WordStoryboardPanel
             graph={storyboardGraph}
             headingOptions={outlineItems}
+            documentPlainText={docPlainSnapshot}
             onChange={(next) => {
               storyboardGraph = next;
               scheduleSave();
             }}
             onJumpAnchor={jumpToStoryboardAnchor}
+            onCycleMention={(name) => void cycleCharacterMentionInWord(name)}
             onSendToComment={handleStoryboardSendToComment}
             {onNotify}
             onClose={() => (wordMode = 'document')}
@@ -3201,7 +3402,15 @@
         <!-- Word-Style Bottom Status Bar -->
         <footer class="status-bar hairline-t no-print" class:hidden-for-storyboard={wordMode === 'storyboard'}>
           <div class="sb-left">
-            <span>Page {currentPageNum} of {pageCount}</span>
+            <button
+              type="button"
+              class="sb-btn"
+              onclick={() => {
+                goToPageInput = currentPageNum;
+                showGoToPageBar = !showGoToPageBar;
+              }}
+              title="Go to Page (Ctrl+G)"
+            >Page {currentPageNum} of {pageCount}</button>
             <span class="sep">·</span>
             <button type="button" class="sb-btn" onclick={() => (showStatsModal = true)} title="Document statistics">
               {liveWordCount} words · {liveCharCount} chars
@@ -3334,7 +3543,7 @@
 <GalleryImagePickerModal
   open={showGalleryModal}
   items={galleryItems}
-  subtitle="Pull local artworks from gallery/ directly into your document"
+  subtitle="Pull local artworks from Juno Gallery directly into your document"
   onSelect={insertGalleryArtwork}
   onClose={() => {
     showGalleryModal = false;
@@ -3355,9 +3564,8 @@
   <div class="read-mode-overlay no-print">
     <div class="rm-hud hairline-b">
       <div class="rm-left">
-        <span class="rm-badge">READ MODE</span>
         <strong class="font-juno-serif">{docTitle || 'Untitled Document'}</strong>
-        <span class="rm-meta">{liveWordCount} words · ~{Math.max(1, Math.round(liveWordCount / 220))} min read</span>
+        <span class="rm-meta">{liveWordCount}w · ~{Math.max(1, Math.round(liveWordCount / 220))} min</span>
       </div>
       <div class="rm-right">
         <button type="button" class="mb-btn inner-fill" onclick={() => (readFontPx = Math.max(13, readFontPx - 2))} title="Smaller text">A−</button>
@@ -3429,7 +3637,7 @@
 {#if showTableGrid}
   <div class="pop-backdrop no-print" role="presentation" onclick={() => (showTableGrid = false)}></div>
   <div class="grid-pop aerogel-rain no-print" style="left: {tableGridPos.x}px; top: {tableGridPos.y}px;">
-    <div class="gp-label">Table: {tableHoverRow} × {tableHoverCol}</div>
+    <div class="gp-label">{tableHoverRow} × {tableHoverCol}</div>
     <div class="gp-cells">
       {#each Array.from({ length: 6 }, (_, r) => r + 1) as r}
         {#each Array.from({ length: 6 }, (_, c) => c + 1) as c}
@@ -3978,15 +4186,6 @@
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-  }
-  .rm-badge {
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: var(--brand);
-    color: var(--brand-ink);
   }
   .rm-meta {
     font-size: 11.5px;

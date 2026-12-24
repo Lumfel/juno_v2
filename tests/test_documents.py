@@ -416,3 +416,53 @@ def test_phase6_multipage_custom_margins_indents_storyboard_and_flashcards(tmp_p
     assert r_fc.status_code == 201
     assert r_fc.json()["card"]["front"] == "serendipity (EN)"
     assert r_fc.json()["deck_name"] == "Word & Dictionary"
+
+
+def test_storyboard_character_profiles_and_act_groups_persist(tmp_path: Path):
+    """Phase 2 Storyboard Writer Upgrades: Character Role/Arc/Traits + Act/Chapter group frames persist in SQLite."""
+    db = JunoDatabase(tmp_path / "sb_p2.db")
+    svc = DocumentsService(db)
+    created = svc.create_document(
+        title="Trilogy Outline",
+        content_html="<h1>Act I</h1><p>Elena met Marcus by the harbor. Elena smiled.</p>",
+        storyboard={
+            "scenes": [
+                {
+                    "id": "ch_elena",
+                    "title": "Elena",
+                    "node_type": "character",
+                    "summary": "Harbor cartographer searching for the lost beacon.",
+                    "char_role": "Protagonist",
+                    "char_arc": "Guarded -> Trusting",
+                    "char_traits": "observant, stubborn, kind",
+                    "x": 120,
+                    "y": 140,
+                }
+            ],
+            "groups": [
+                {
+                    "id": "grp_act1",
+                    "title": "Act I",
+                    "x": 60,
+                    "y": 80,
+                    "w": 720,
+                    "h": 480,
+                    "color": "#6366F1",
+                }
+            ],
+            "edges": [],
+            "viewport": {"x": 0, "y": 0, "zoom": 1.0},
+        },
+    )
+    loaded = svc.get_document(created["id"])
+    assert loaded is not None
+    sb = loaded["storyboard"]
+    assert len(sb["scenes"]) == 1
+    assert sb["scenes"][0]["node_type"] == "character"
+    assert sb["scenes"][0]["char_role"] == "Protagonist"
+    assert sb["scenes"][0]["char_arc"] == "Guarded -> Trusting"
+    assert sb["scenes"][0]["char_traits"] == "observant, stubborn, kind"
+    assert len(sb["groups"]) == 1
+    assert sb["groups"][0]["title"] == "Act I"
+    assert sb["groups"][0]["w"] == 720.0
+    assert sb["groups"][0]["color"] == "#6366F1"

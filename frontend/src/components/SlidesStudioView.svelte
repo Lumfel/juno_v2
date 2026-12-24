@@ -37,7 +37,8 @@
     type ElementAnimConfig,
     type ExtendedAnimPreset,
     type ImageCropRect,
-    type SlideMediaItem
+    type SlideMediaItem,
+    type SlideSectionDivider
   } from './slides/slideMeta';
   import { computeCardAnchor } from '../lib/grammarHighlight';
   import { THEMES as JUNO_THEMES, type ThemeKey } from '../lib/themes';
@@ -269,6 +270,8 @@
   let deckMeta = $state<DeckExtendedMeta>(emptyDeckMeta());
   let selectedMediaId = $state<string | null>(null);
   let elementGroups = $state<Record<string, string[]>>({});
+  let formatPainterStyle = $state<Partial<SlideElement> | null>(null);
+  const formatPainterActive = $derived(formatPainterStyle !== null);
   let ctxMenu = $state<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
     open: false,
     x: 0,
@@ -326,9 +329,11 @@
 
   const activeTheme = $derived.by<DeckThemeSpec>(() => {
     if (themePreset === 'match_juno') {
-      const jt = JUNO_THEMES[themeKey] ?? JUNO_THEMES.paul;
+      const ov = deckMeta.junoThemeOverride;
+      const effectiveKey: ThemeKey = ov && ov !== 'follow' && ov in JUNO_THEMES ? ov : themeKey;
+      const jt = JUNO_THEMES[effectiveKey] ?? JUNO_THEMES.paul;
       return {
-        name: `Match Juno (${jt.name})`,
+        name: ov && ov !== 'follow' ? `Juno · ${jt.name}` : `Juno (${jt.name})`,
         bg: jt.bg,
         surface: jt.panel,
         ink: jt.ink,
@@ -2134,11 +2139,126 @@
     deleteSelectedElement();
   }
 
+  function toggleFormatPainter() {
+    if (formatPainterStyle) {
+      formatPainterStyle = null;
+      return;
+    }
+    if (!selectedEl) return;
+    const styleCopy: Partial<SlideElement> = {
+      opacity: selectedEl.opacity,
+      shadow: selectedEl.shadow
+    };
+    if (selectedEl.kind === 'text') {
+      Object.assign(styleCopy, {
+        font_family: selectedEl.font_family,
+        font_size: selectedEl.font_size,
+        bold: selectedEl.bold,
+        italic: selectedEl.italic,
+        underline: selectedEl.underline,
+        color: selectedEl.color,
+        bg_color: selectedEl.bg_color,
+        align: selectedEl.align,
+        bullets: selectedEl.bullets,
+        auto_fit: selectedEl.auto_fit
+      });
+    } else if (selectedEl.kind === 'shape') {
+      Object.assign(styleCopy, {
+        fill: selectedEl.fill,
+        stroke: selectedEl.stroke,
+        stroke_width: selectedEl.stroke_width,
+        text_color: selectedEl.text_color,
+        font_size: selectedEl.font_size
+      });
+    } else if (selectedEl.kind === 'table') {
+      Object.assign(styleCopy, {
+        accent_color: selectedEl.accent_color,
+        header_row: selectedEl.header_row
+      });
+    } else if (selectedEl.kind === 'chart') {
+      Object.assign(styleCopy, { color: selectedEl.color });
+    }
+    formatPainterStyle = styleCopy;
+    onNotify('Format Painter active — click another element to apply style.');
+  }
+
+  function addSectionAtSlide(slideId: string) {
+    const existing = deckMeta.sections ?? [];
+    if (existing.some((sec) => sec.startSlideId === slideId)) {
+      onNotify('A section divider already starts at this slide.');
+      return;
+    }
+    const nextSec: SlideSectionDivider = {
+      id: uid('sec'),
+      title: `Section ${existing.length + 1}`,
+      startSlideId: slideId,
+      collapsed: false
+    };
+    persistDeckMeta({ ...deckMeta, sections: [...existing, nextSec] });
+  }
+
+  function toggleSectionCollapse(secId: string) {
+    const existing = deckMeta.sections ?? [];
+    persistDeckMeta({
+      ...deckMeta,
+      sections: existing.map((s) => (s.id === secId ? { ...s, collapsed: !s.collapsed } : s))
+    });
+  }
+
+  function renameSection(secId: string, title: string) {
+    const existing = deckMeta.sections ?? [];
+    persistDeckMeta({
+      ...deckMeta,
+      sections: existing.map((s) => (s.id === secId ? { ...s, title } : s))
+    });
+  }
+
+  function removeSection(secId: string) {
+    const existing = deckMeta.sections ?? [];
+    persistDeckMeta({
+      ...deckMeta,
+      sections: existing.filter((s) => s.id !== secId)
+    });
+  }
+
+  const sectionByStartSlideId = $derived.by(() => {
+    const m = new Map<string, SlideSectionDivider>();
+    for (const sec of deckMeta.sections ?? []) {
+      m.set(sec.startSlideId, sec);
+    }
+    return m;
+  });
+
+  const hiddenByCollapsedSection = $derived.by(() => {
+    const hidden = new Set<string>();
+    let curCollapsed = false;
+    for (const sl of slides) {
+      const sec = sectionByStartSlideId.get(sl.id);
+      if (sec) curCollapsed = sec.collapsed;
+      if (curCollapsed) hidden.add(sl.id);
+    }
+    return hidden;
+  });
+
+  function sectionSlideCount(startIdx: number): number {
+    let count = 1;
+    for (let i = startIdx + 1; i < slides.length; i += 1) {
+      if (sectionByStartSlideId.has(slides[i].id)) break;
+      count += 1;
+    }
+    return count;
+  }
+
   function handleSelectElement(id: string | null, additive = false) {
     if (!id) {
       selectedElId = null;
       selectedElIds = [];
       return;
+    }
+    if (formatPainterStyle && id !== selectedElId) {
+      handleUpdateElement(id, formatPainterStyle, true);
+      formatPainterStyle = null;
+      onNotify('Applied copied style.');
     }
     if (additive) {
       const next = selectedElIds.includes(id)
@@ -2338,6 +2458,15 @@
         action: () => {
           activeSlideIdx = idx;
           duplicateActiveSlide();
+        }
+      },
+      {
+        icon: '§',
+        label: sectionByStartSlideId.has(slideItem.id) ? 'Remove Section Divider' : 'Add Section Before',
+        action: () => {
+          const existing = sectionByStartSlideId.get(slideItem.id);
+          if (existing) removeSection(existing.id);
+          else addSectionAtSlide(slideItem.id);
         }
       },
       { type: 'divider' },
@@ -3236,7 +3365,12 @@
     <div class="rail-head hairline-b">
       <div class="rail-title-row">
         <h2 class="rail-title font-juno-serif">Juno Slides</h2>
-        <span class="pro-tag">PRO</span>
+        <button
+          type="button"
+          class="mini-act"
+          title="Add collapsible section divider before active slide"
+          onclick={() => activeSlide && addSectionAtSlide(activeSlide.id)}
+        >+ Section</button>
       </div>
       <div class="rail-actions">
         <button type="button" class="orange-pop-cta rail-cta" onclick={handleNewDeck}>+ Deck</button>
@@ -3292,6 +3426,33 @@
 
     <div class="thumb-list">
       {#each slides as s, idx (s.id)}
+        {@const sec = sectionByStartSlideId.get(s.id)}
+        {#if sec}
+          <div class="sec-divider inner-fill">
+            <button
+              type="button"
+              class="sec-tog"
+              onclick={() => toggleSectionCollapse(sec.id)}
+              title={sec.collapsed ? 'Expand section' : 'Collapse section'}
+              aria-label="Toggle section"
+            >{sec.collapsed ? '▸' : '▾'}</button>
+            <input
+              type="text"
+              class="sec-inp"
+              aria-label="Section title"
+              value={sec.title}
+              oninput={(e) => renameSection(sec.id, (e.currentTarget as HTMLInputElement).value)}
+            />
+            <span class="sec-cnt">{sectionSlideCount(idx)}</span>
+            <button
+              type="button"
+              class="mini-act del"
+              title="Remove section divider"
+              onclick={() => removeSection(sec.id)}
+            >×</button>
+          </div>
+        {/if}
+        {#if !hiddenByCollapsedSection.has(s.id)}
         <div
           class="thumb-card inner-fill"
           class:active={idx === activeSlideIdx}
@@ -3340,6 +3501,7 @@
           </button>
           <div class="thumb-cap">{s.heading || `Slide ${idx + 1}`}</div>
         </div>
+        {/if}
       {/each}
     </div>
   </aside>
@@ -3356,8 +3518,8 @@
         class="title-input font-juno-serif"
       />
       <div class="top-tools">
-        <span class="save-badge">
-          {saveState === 'saving' ? 'Saving…' : saveState === 'dirty' ? 'Unsaved' : 'Saved · SQLite'}
+        <span class="save-badge" title={saveState === 'saving' ? 'Saving…' : saveState === 'dirty' ? 'Unsaved changes' : 'Saved locally'}>
+          {saveState === 'saving' ? '…' : saveState === 'dirty' ? '•' : '✓'}
         </span>
         <button
           type="button"
@@ -3405,6 +3567,7 @@
       {selectedAnim}
       selectedCount={selectedElIds.length > 0 ? selectedElIds.length : selectedElId ? 1 : 0}
       hasClipboard={clipboardEls.length > 0}
+      {formatPainterActive}
       canUndo={undoStack.length > 0}
       canRedo={redoStack.length > 0}
       {snapToGrid}
@@ -3414,6 +3577,8 @@
       {aspectRatio}
       {hasEyeDropper}
       {themePreset}
+      junoThemeKey={deckMeta.junoThemeOverride ?? 'follow'}
+      activeJunoThemeKey={themeKey}
       themeKeys={THEME_KEYS}
       themes={THEMES}
       {activeTheme}
@@ -3436,6 +3601,9 @@
         const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
         duplicateElementIds(ids);
       }}
+      onFormatPainter={toggleFormatPainter}
+      onFlipH={() => selectedEl && handleUpdateElement(selectedEl.id, { flip_h: !selectedEl.flip_h }, true)}
+      onFlipV={() => selectedEl && handleUpdateElement(selectedEl.id, { flip_v: !selectedEl.flip_v }, true)}
       onUpdateEl={(patch) => {
         if (selectedEl) handleUpdateElement(selectedEl.id, patch, true);
       }}
@@ -3470,6 +3638,14 @@
       onInsertChart={insertChart}
       onSelectTheme={(tk) => {
         themePreset = tk;
+        if (tk !== 'match_juno' && deckMeta.junoThemeOverride !== 'follow') {
+          persistDeckMeta({ ...deckMeta, junoThemeOverride: 'follow' });
+        }
+        scheduleSave();
+      }}
+      onSelectJunoTheme={(jk) => {
+        themePreset = 'match_juno';
+        persistDeckMeta({ ...deckMeta, junoThemeOverride: jk });
         scheduleSave();
       }}
       onAspectRatioChange={handleSetAspectRatio}
@@ -3504,6 +3680,25 @@
         dialect = d;
         scheduleSave();
         void runSlideGrammar();
+      }}
+      onDictate={() => {
+        window.dispatchEvent(
+          new CustomEvent('juno:open-voice-orb', {
+            detail: { mode: 'dictate', autoStart: true }
+          })
+        );
+      }}
+      onReadAloud={() => {
+        const text = activeSlideAllText().trim().slice(0, 6000);
+        if (!text) {
+          onNotify('Add text or speaker notes on this slide first to read aloud.');
+          return;
+        }
+        window.dispatchEvent(
+          new CustomEvent('juno:open-voice-orb', {
+            detail: { mode: 'tts', text, autoStartTts: true }
+          })
+        );
       }}
     />
 
@@ -3840,9 +4035,11 @@
               />
             </label>
             <div class="prop-row">
-              <button type="button" class="mini-act" onclick={() => handleUpdateElement(selectedEl.id, { rotation: ((selectedEl.rotation ?? 0) - 90) }, true)}>−90°</button>
-              <button type="button" class="mini-act" onclick={() => handleUpdateElement(selectedEl.id, { rotation: 0 }, true)}>0°</button>
-              <button type="button" class="mini-act" onclick={() => handleUpdateElement(selectedEl.id, { rotation: ((selectedEl.rotation ?? 0) + 90) }, true)}>+90°</button>
+              <button type="button" class="mini-act" title="Rotate -90°" onclick={() => handleUpdateElement(selectedEl.id, { rotation: ((selectedEl.rotation ?? 0) - 90) }, true)}>−90°</button>
+              <button type="button" class="mini-act" title="Reset rotation" onclick={() => handleUpdateElement(selectedEl.id, { rotation: 0 }, true)}>0°</button>
+              <button type="button" class="mini-act" title="Rotate +90°" onclick={() => handleUpdateElement(selectedEl.id, { rotation: ((selectedEl.rotation ?? 0) + 90) }, true)}>+90°</button>
+              <button type="button" class="mini-act" title="Flip Horizontal" onclick={() => handleUpdateElement(selectedEl.id, { flip_h: !selectedEl.flip_h }, true)}>⇄</button>
+              <button type="button" class="mini-act" title="Flip Vertical" onclick={() => handleUpdateElement(selectedEl.id, { flip_v: !selectedEl.flip_v }, true)}>⇅</button>
               <label class="col-lbl">
                 <input
                   type="checkbox"
@@ -3852,20 +4049,21 @@
                 Shadow
               </label>
             </div>
-            <label class="morph-lbl-field">
-              Morph Name (optional <code>!!name</code>)
+            <div class="morph-row">
               <input
                 type="text"
                 class="prop-input inner-fill"
-                placeholder="e.g. !!hero or auto-matched on duplicate"
+                placeholder="!!name"
+                aria-label="Morph match name"
+                title={morphMatchHint || 'Optional !!name for Morph transition matching'}
                 value={selectedExtEl?.label ?? ''}
                 oninput={(e) => handleUpdateElement(selectedEl.id, { label: (e.currentTarget as HTMLInputElement).value }, false)}
                 onblur={() => handleUpdateElement(selectedEl.id, {}, true)}
               />
-            </label>
-            {#if morphMatchHint}
-              <div class="morph-hint-pill">✦ {morphMatchHint}</div>
-            {/if}
+              {#if morphMatchHint}
+                <span class="morph-dot" title={morphMatchHint}>✦</span>
+              {/if}
+            </div>
           </div>
 
           <div class="prop-card inner-fill">
@@ -3939,6 +4137,16 @@
                   value={selectedEl.font_size ?? 20}
                   onchange={(e) => handleUpdateElement(selectedEl.id, { font_size: Number((e.currentTarget as HTMLInputElement).value) }, true)}
                 />
+              </div>
+              <div class="prop-row">
+                <label class="col-lbl" title="Automatically shrink text to fit inside box">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedEl.auto_fit)}
+                    onchange={(e) => handleUpdateElement(selectedEl.id, { auto_fit: (e.currentTarget as HTMLInputElement).checked }, true)}
+                  />
+                  Auto-Fit Text
+                </label>
               </div>
               <div class="prop-row">
                 <ColorPalettePicker
@@ -4037,7 +4245,7 @@
                 Corner Radius ({selectedEl.radius ?? 8}px)
                 <input type="range" min="0" max="40" value={selectedEl.radius ?? 8} oninput={(e) => handleUpdateElement(selectedEl.id, { radius: Number((e.currentTarget as HTMLInputElement).value) }, false)} />
               </label>
-              <button type="button" class="fmt-btn inner-fill" onclick={openGalleryModal}>Swap from 3D Gallery</button>
+              <button type="button" class="fmt-btn inner-fill" onclick={openGalleryModal}>Swap from Juno Gallery</button>
             </div>
           {:else if selectedEl.kind === 'table'}
             <div class="prop-card inner-fill">
@@ -4269,11 +4477,11 @@
   {/each}
 </div>
 
-<!-- Local 3D Gallery Image Picker Modal (shared component) -->
+<!-- Local Juno Gallery Image Picker Modal (shared component) -->
 <GalleryImagePickerModal
   open={showGalleryModal}
   items={galleryItems}
-  subtitle="Select any local artwork from gallery/"
+  subtitle="Select any local artwork from Juno Gallery"
   onSelect={insertGalleryImage}
   onClose={() => (showGalleryModal = false)}
 />
@@ -4580,13 +4788,15 @@
 
 <style>
   .slides-studio {
-    height: calc(100vh - 92px);
-    padding: 12px 16px 18px;
+    height: calc(100vh - 76px);
+    padding: 8px 14px 10px;
+    box-sizing: border-box;
     display: grid;
-    grid-template-columns: 224px minmax(0, 1fr) 304px;
-    gap: 12px;
-    max-width: 1580px;
+    grid-template-columns: 216px minmax(0, 1fr) 296px;
+    gap: 10px;
+    max-width: 1600px;
     margin: 0 auto;
+    overflow: hidden;
   }
   .thumb-card.is-hidden,
   .sorter-card.is-hidden {
@@ -4618,6 +4828,9 @@
   /* 4:3 Standard Aspect Ratio Support across Editor, Presenter View & Print */
   :global(.aspect-4-3 .slide-stage) {
     aspect-ratio: 4 / 3 !important;
+  }
+  :global(.aspect-4-3) .stage-frame {
+    max-width: min(100%, calc((100vh - 290px) * 1.333));
   }
   .pres-hl-canvas {
     position: fixed;
@@ -4712,14 +4925,34 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
-  .pro-tag {
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(249, 115, 22, 0.22);
-    border: 1px solid rgba(249, 115, 22, 0.45);
+  .sec-divider {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border-radius: 9px;
+    border: 1px solid rgba(var(--accent-rgb), 0.24);
+  }
+  .sec-tog {
+    font-size: 11px;
+    color: var(--accent);
+    padding: 0 3px;
+    cursor: pointer;
+  }
+  .sec-inp {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .sec-cnt {
+    font-size: 10px;
+    color: var(--muted);
+    font-family: Consolas, monospace;
   }
   .rail-actions,
   .deck-switcher {
@@ -4900,16 +5133,18 @@
   .stage-viewport {
     flex: 1;
     min-height: 0;
-    padding: 18px 22px;
+    padding: 12px 18px;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(8, 12, 22, 0.25);
+    background: rgba(8, 12, 22, 0.22);
     overflow: auto;
   }
   .stage-frame {
     position: relative;
     width: 100%;
+    max-width: min(100%, calc((100vh - 290px) * 1.777));
+    margin: auto;
   }
   .stage-grid-overlay {
     position: absolute;
@@ -5092,20 +5327,15 @@
   }
 
   /* Morph Inspector & GPU Morph Layer */
-  .morph-lbl-field {
+  .morph-row {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 11px;
-    color: var(--muted);
+    align-items: center;
+    gap: 6px;
   }
-  .morph-hint-pill {
-    font-size: 10.5px;
-    font-weight: 600;
+  .morph-dot {
     color: var(--brand, #f97316);
-    background: rgba(var(--accent-rgb), 0.14);
-    border-radius: 7px;
-    padding: 4px 8px;
+    font-size: 13px;
+    flex-shrink: 0;
   }
   .morph-stage-overlay {
     position: absolute;

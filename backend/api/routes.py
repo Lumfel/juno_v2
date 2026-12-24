@@ -19,6 +19,7 @@ from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from backend.core import (
     OLLAMA_BASE_URL,
@@ -28,6 +29,7 @@ from backend.core import (
     LedgerService,
     LocalVoiceTranscriber,
     OfflineDictionary,
+    OfflineTTSEngine,
     OfflineTranslator,
     OllamaClient,
     ReminderTicker,
@@ -83,12 +85,28 @@ class AppServices:
     voice: LocalVoiceTranscriber
     ticker: ReminderTicker
     dictionary: OfflineDictionary | None = None
+    tts: OfflineTTSEngine | None = None
     on_shutdown_request: Callable[[], None] | None = None
     shutdown_token: str = ""
 
 
 class TranslateModeRequest(TranslateRequest):
     mode: Literal["matrix", "deep"] = "matrix"
+
+
+class VoiceTTSRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=12000)
+    voice: str | None = Field(default=None, max_length=260)
+    rate: float = Field(default=1.0, ge=0.6, le=1.6)
+
+
+_VALID_CROSS_APP_HOTKEYS = frozenset({
+    "ctrl+alt+space",
+    "ctrl+shift+space",
+    "alt+shift+space",
+    "ctrl+alt+j",
+    "ctrl+shift+d",
+})
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
@@ -190,6 +208,58 @@ def build_api_router(services: AppServices) -> APIRouter:
     def _validate_setting_update(key: str, value: Any, request: Request) -> Any:
         if key == "theme" and str(value) not in VALID_THEMES:
             raise HTTPException(status_code=400, detail=f"Invalid theme '{value}'.")
+        if key == "bg_3d_mode":
+            mode_val = str(value).strip().lower()
+            if mode_val not in ("juno_3d", "custom_shape", "none"):
+                raise HTTPException(status_code=400, detail=f"Invalid bg_3d_mode '{value}'.")
+            return mode_val
+        if key == "bg_3d_shape":
+            shape_val = str(value).strip().lower()
+            if shape_val not in ("emblem", "aerogel", "torus", "wordmark"):
+                raise HTTPException(status_code=400, detail=f"Invalid bg_3d_shape '{value}'.")
+            return shape_val
+        if key == "bg_3d_force_mode":
+            fm_val = str(value).strip().lower()
+            if fm_val not in ("repel", "attract", "vortex"):
+                raise HTTPException(status_code=400, detail=f"Invalid bg_3d_force_mode '{value}'.")
+            return fm_val
+        if key == "bg_3d_scale":
+            try:
+                num = float(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="bg_3d_scale must be numeric.") from exc
+            return round(max(0.5, min(2.0, num)), 2)
+        if key == "bg_3d_spread":
+            try:
+                num = float(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="bg_3d_spread must be numeric.") from exc
+            return round(max(0.5, min(2.5, num)), 2)
+        if key == "bg_3d_opacity":
+            try:
+                num = float(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="bg_3d_opacity must be numeric.") from exc
+            return round(max(0.15, min(1.0, num)), 2)
+        if key == "bg_3d_force_radius":
+            try:
+                num = int(round(float(value)))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="bg_3d_force_radius must be numeric.") from exc
+            return max(45, min(190, num))
+        if key == "tts_rate":
+            try:
+                num = float(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="tts_rate must be numeric.") from exc
+            return round(max(0.6, min(1.6, num)), 2)
+        if key == "cross_app_dictation_hotkey":
+            hk = str(value).strip().lower()
+            if hk not in _VALID_CROSS_APP_HOTKEYS:
+                raise HTTPException(status_code=400, detail=f"Invalid dictation hotkey '{value}'.")
+            return hk
+        if key == "cross_app_dictation_enabled":
+            return bool(value)
         if key == "musescore_exe_path":
             if not _is_loopback_request(request):
                 raise HTTPException(
@@ -405,6 +475,29 @@ def build_api_router(services: AppServices) -> APIRouter:
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return result.to_dict()
+
+    # ------------------------------------------------------------------
+    # Hybrid Offline TTS (`models/tts/` ONNX + Deterministic Prosody / Browser Fallback)
+    # ------------------------------------------------------------------
+    @router.get("/voice/tts/status")
+    def voice_tts_status() -> dict[str, Any]:
+        engine = services.tts or OfflineTTSEngine()
+        return engine.get_status()
+
+    @router.post("/voice/tts")
+    async def voice_tts_synthesize(req: VoiceTTSRequest) -> dict[str, Any]:
+        engine = services.tts or OfflineTTSEngine()
+        try:
+            return await asyncio.to_thread(
+                engine.synthesize,
+                req.text,
+                voice=req.voice,
+                rate=req.rate,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Workflow Graph

@@ -235,6 +235,8 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         "h": _clamp(raw.get("h"), 3.0, 100.0, 18.0),
         "z": int(_clamp(raw.get("z"), 0, 500, index + 1)),
         "rotation": _clamp(raw.get("rotation"), -360.0, 360.0, 0.0),
+        "flip_h": bool(raw.get("flip_h", False)),
+        "flip_v": bool(raw.get("flip_v", False)),
         "opacity": _clamp(raw.get("opacity"), 0.05, 1.0, 1.0),
         "locked": bool(raw.get("locked", False)),
         "shadow": bool(raw.get("shadow", False)),
@@ -259,6 +261,7 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "bg_color": str(raw.get("bg_color", "")),
                 "align": align,
                 "bullets": bool(raw.get("bullets", False)),
+                "auto_fit": bool(raw.get("auto_fit", False)),
                 "role": str(raw.get("role", "")),
             }
         )

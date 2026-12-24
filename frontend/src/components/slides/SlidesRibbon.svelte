@@ -45,6 +45,8 @@
   import ColorPalettePicker from '../shared/ColorPalettePicker.svelte';
   import FontFamilyPicker from '../shared/FontFamilyPicker.svelte';
   import TemplateGalleryStrip, { type SlidesGalleryTemplate } from '../shared/TemplateGalleryStrip.svelte';
+  import { portal } from '../../lib/portal';
+  import { THEMES as JUNO_THEMES, THEME_ORDER as JUNO_THEME_ORDER, type ThemeKey } from '../../lib/themes';
   import { ANIM_PRESETS, type ElementAnimConfig, type ExtendedAnimPreset } from './slideMeta';
   import type {
     ChartKind,
@@ -64,6 +66,7 @@
     selectedAnim: ElementAnimConfig | null;
     selectedCount: number;
     hasClipboard: boolean;
+    formatPainterActive: boolean;
     canUndo: boolean;
     canRedo: boolean;
     snapToGrid: boolean;
@@ -73,6 +76,8 @@
     aspectRatio: '16:9' | '4:3';
     hasEyeDropper: boolean;
     themePreset: DeckThemePreset;
+    junoThemeKey?: ThemeKey | 'follow';
+    activeJunoThemeKey?: ThemeKey;
     themeKeys: DeckThemePreset[];
     themes: Record<DeckThemePreset, DeckThemeSpec>;
     activeTheme: DeckThemeSpec;
@@ -92,6 +97,9 @@
     onCopyEl: () => void;
     onPasteEl: () => void;
     onDuplicateEl: () => void;
+    onFormatPainter: () => void;
+    onFlipH: () => void;
+    onFlipV: () => void;
     onUpdateEl: (patch: Partial<SlideElement>) => void;
     onUpdateAnim: (patch: Partial<ElementAnimConfig>) => void;
     onPreviewAnims: () => void;
@@ -113,6 +121,7 @@
     onInsertTable: () => void;
     onInsertChart: (kind: ChartKind) => void;
     onSelectTheme: (tk: DeckThemePreset) => void;
+    onSelectJunoTheme?: (jk: ThemeKey | 'follow') => void;
     onAspectRatioChange: (ratio: '16:9' | '4:3') => void;
     onEyedropper: (target: 'text' | 'fill' | 'slide_bg') => void;
     onUpdateSlide: (
@@ -126,6 +135,8 @@
     onPlayFromCurrent: () => void;
     onStartPresenterView: () => void;
     onChangeDialect: (d: DialectCode) => void;
+    onDictate?: () => void;
+    onReadAloud?: () => void;
   }
 
   let {
@@ -136,6 +147,7 @@
     selectedAnim,
     selectedCount,
     hasClipboard,
+    formatPainterActive,
     canUndo,
     canRedo,
     snapToGrid,
@@ -145,6 +157,8 @@
     aspectRatio,
     hasEyeDropper,
     themePreset,
+    junoThemeKey = 'follow',
+    activeJunoThemeKey = 'paul',
     themeKeys,
     themes,
     activeTheme,
@@ -164,6 +178,9 @@
     onCopyEl,
     onPasteEl,
     onDuplicateEl,
+    onFormatPainter,
+    onFlipH,
+    onFlipV,
     onUpdateEl,
     onUpdateAnim,
     onPreviewAnims,
@@ -185,6 +202,7 @@
     onInsertTable,
     onInsertChart,
     onSelectTheme,
+    onSelectJunoTheme,
     onAspectRatioChange,
     onEyedropper,
     onUpdateSlide,
@@ -194,14 +212,18 @@
     onPlayFromStart,
     onPlayFromCurrent,
     onStartPresenterView,
-    onChangeDialect
+    onChangeDialect,
+    onDictate,
+    onReadAloud
   }: Props = $props();
 
   let fileNewExpanded = $state(true);
 
-  type PopMenu = 'layout' | 'align' | 'layer' | 'shapes' | 'smartart' | 'charts' | null;
+  type PopMenu = 'layout' | 'align' | 'layer' | 'shapes' | 'smartart' | 'charts' | 'themes' | null;
   let openMenu = $state<PopMenu>(null);
   let menuPos = $state({ x: 40, y: 120 });
+
+  const presentationThemeKeys = $derived.by(() => themeKeys.filter((k) => k !== 'match_juno'));
 
   const SHAPE_GALLERY: Array<{ kind: ShapeKind; label: string; icon: string }> = [
     { kind: 'rect', label: 'Rectangle', icon: '▭' },
@@ -304,6 +326,15 @@
         <button type="button" class="rb ic inner-fill" disabled={selectedCount === 0} onclick={onCopyEl} title="Copy object (Ctrl+C)" aria-label="Copy object">⧉</button>
         <button type="button" class="rb ic inner-fill" disabled={!hasClipboard} onclick={onPasteEl} title="Paste object (Ctrl+V)" aria-label="Paste object">📋</button>
         <button type="button" class="rb ic inner-fill" disabled={selectedCount === 0} onclick={onDuplicateEl} title="Duplicate object (Ctrl+D)" aria-label="Duplicate object">⊕</button>
+        <button
+          type="button"
+          class="rb ic inner-fill"
+          class:active-pill={formatPainterActive}
+          disabled={!selectedEl && !formatPainterActive}
+          onclick={onFormatPainter}
+          title={formatPainterActive ? 'Format Painter active — click target element (or click again to cancel)' : 'Format Painter — copy style from selected element'}
+          aria-label="Format Painter"
+        >🖌</button>
       </div>
       <span class="rib-div"></span>
 
@@ -338,6 +369,14 @@
           <button type="button" class="rb ic inner-fill" class:active-pill={(selectedEl.align || 'left') === 'left'} onclick={() => onUpdateEl({ align: 'left' })} title="Align Left" aria-label="Align Left">≡</button>
           <button type="button" class="rb ic inner-fill" class:active-pill={selectedEl.align === 'center'} onclick={() => onUpdateEl({ align: 'center' })} title="Align Center" aria-label="Align Center">≣</button>
           <button type="button" class="rb ic inner-fill" class:active-pill={selectedEl.align === 'right'} onclick={() => onUpdateEl({ align: 'right' })} title="Align Right" aria-label="Align Right">⫤</button>
+          <button
+            type="button"
+            class="rb ic inner-fill"
+            class:active-pill={Boolean(selectedEl.auto_fit)}
+            onclick={() => onUpdateEl({ auto_fit: !selectedEl.auto_fit })}
+            title={selectedEl.auto_fit ? 'Auto-Fit Text ON (shrinks text to fit box)' : 'Auto-Fit Text OFF'}
+            aria-label="Toggle Auto-Fit Text"
+          >↕A</button>
         </div>
         <span class="rib-div"></span>
       {/if}
@@ -398,6 +437,24 @@
           title="Toggle Speaker Notes drawer"
           aria-label="Toggle Speaker Notes"
         >📝 Notes</button>
+        {#if onDictate}
+          <button
+            type="button"
+            class="rb ic inner-fill"
+            onclick={onDictate}
+            title="Dictate into active slide text or notes (offline faster-whisper)"
+            aria-label="Dictate"
+          >🎙</button>
+        {/if}
+        {#if onReadAloud}
+          <button
+            type="button"
+            class="rb ic inner-fill"
+            onclick={onReadAloud}
+            title="Read current slide &amp; speaker notes aloud offline"
+            aria-label="Read slide aloud"
+          >🔊</button>
+        {/if}
         {#if selectedEl?.kind === 'image'}
           <button
             type="button"
@@ -408,6 +465,22 @@
           >✂ Crop</button>
         {/if}
         {#if selectedEl}
+          <button
+            type="button"
+            class="rb ic inner-fill"
+            class:active-pill={Boolean(selectedEl.flip_h)}
+            onclick={onFlipH}
+            title="Flip Horizontal"
+            aria-label="Flip Horizontal"
+          >⇄</button>
+          <button
+            type="button"
+            class="rb ic inner-fill"
+            class:active-pill={Boolean(selectedEl.flip_v)}
+            onclick={onFlipV}
+            title="Flip Vertical"
+            aria-label="Flip Vertical"
+          >⇅</button>
           <button
             type="button"
             class="rb ic inner-fill"
@@ -463,7 +536,7 @@
 
       <div class="rib-group">
         <button type="button" class="rb ic inner-fill" onclick={onUploadImage} title="Upload Image" aria-label="Upload Image">🖼</button>
-        <button type="button" class="rb ic inner-fill" onclick={onOpenGallery} title="Insert from 3D Gallery" aria-label="Insert from 3D Gallery">🎨</button>
+        <button type="button" class="rb ic inner-fill" onclick={onOpenGallery} title="Insert from Juno Gallery" aria-label="Insert from Juno Gallery">🎨</button>
         <button type="button" class="rb inner-fill" onclick={onOpenMediaEmbed} title="Embed Local Video or Audio (media/)" aria-label="Embed Video or Audio">🎬 Media</button>
         <button type="button" class="rb inner-fill" onclick={onOpenWebEmbed} title="Embed Live Interactive Website (http/https)" aria-label="Insert Live Web Embed">🌐 Live Web</button>
       </div>
@@ -485,20 +558,35 @@
       </div>
 
     {:else if ribbonTab === 'design'}
-      <div class="rib-group theme-swatches">
-        {#each themeKeys as tk}
-          {@const spec = themes[tk]}
-          <button
-            type="button"
-            class="theme-chip inner-fill"
-            class:active-pill={themePreset === tk}
-            onclick={() => onSelectTheme(tk)}
-            title="Apply {spec.name} theme"
-          >
-            <span class="chip-dot" style="background:{spec.bg}; border-color:{spec.accent};"></span>
-            <span>{spec.name}</span>
-          </button>
-        {/each}
+      <div class="rib-group">
+        <button
+          type="button"
+          class="rb theme-gallery-trigger inner-fill"
+          class:active-pill={openMenu === 'themes'}
+          onclick={(e) => toggleMenu('themes', e, 368)}
+          title="Browse Presentation Themes &amp; Juno Themes subsection"
+          aria-label="Design theme gallery"
+        >
+          <span class="chip-dot" style="background:{activeTheme.bg}; border-color:{activeTheme.accent};"></span>
+          <span class="tg-name">{activeTheme.name}</span>
+          <span class="tg-caret">▾</span>
+        </button>
+
+        <!-- Quick Swatch Strip (fits cleanly without horizontal clipping) -->
+        <div class="quick-theme-dots" role="group" aria-label="Quick presentation theme swatches">
+          {#each presentationThemeKeys as tk}
+            {@const spec = themes[tk]}
+            <button
+              type="button"
+              class="q-dot"
+              class:active={themePreset === tk}
+              style="background: linear-gradient(135deg, {spec.bg} 55%, {spec.accent} 55%);"
+              title="Apply {spec.name}"
+              aria-label="Apply {spec.name} theme"
+              onclick={() => onSelectTheme(tk)}
+            ></button>
+          {/each}
+        </div>
       </div>
       {#if activeSlide}
         <span class="rib-div"></span>
@@ -510,8 +598,8 @@
             value={aspectRatio}
             onchange={(e) => onAspectRatioChange((e.currentTarget as HTMLSelectElement).value as '16:9' | '4:3')}
           >
-            <option value="16:9">16:9 Widescreen</option>
-            <option value="4:3">4:3 Standard</option>
+            <option value="16:9">16:9</option>
+            <option value="4:3">4:3</option>
           </select>
           <ColorPalettePicker
             value={activeSlide.background?.color || activeTheme.bg}
@@ -550,7 +638,7 @@
               <option value={g.css}>{g.label}</option>
             {/each}
           </select>
-          <button type="button" class="rb inner-fill" onclick={onApplyDesignToAll} title="Apply background, footer & slide numbers to all slides">Apply All</button>
+          <button type="button" class="rb inner-fill" onclick={onApplyDesignToAll} title="Apply background, footer &amp; slide numbers to all slides">Apply All</button>
           <label class="rib-chk" title="Show slide number">
             <input
               type="checkbox"
@@ -639,26 +727,25 @@
       </div>
       <span class="rib-div"></span>
       <div class="rib-group">
-        <label class="rib-num-lbl" title="Click order step (1-20)">
-          Order
-          <input
-            type="number"
-            min="0"
-            max="20"
-            class="rib-num inner-fill"
-            disabled={!selectedEl || (selectedAnim?.preset ?? 'none') === 'none'}
-            value={selectedAnim?.order ?? 0}
-            onchange={(e) => onUpdateAnim({ order: Math.max(0, Math.min(20, Number((e.currentTarget as HTMLInputElement).value) || 0)) })}
-          />
-        </label>
+        <input
+          type="number"
+          min="0"
+          max="20"
+          class="rib-num inner-fill"
+          aria-label="Click order step"
+          title="Click order step (1–20)"
+          disabled={!selectedEl || (selectedAnim?.preset ?? 'none') === 'none'}
+          value={selectedAnim?.order ?? 0}
+          onchange={(e) => onUpdateAnim({ order: Math.max(0, Math.min(20, Number((e.currentTarget as HTMLInputElement).value) || 0)) })}
+        />
         <label class="rib-num-lbl" title="Timing delay before animation starts (ms)">
-          Delay
           <input
             type="number"
             min="0"
             max="5000"
             step="100"
             class="rib-num inner-fill"
+            aria-label="Animation delay in milliseconds"
             disabled={!selectedEl || (selectedAnim?.preset ?? 'none') === 'none'}
             value={selectedAnim?.delayMs ?? 0}
             onchange={(e) => onUpdateAnim({ delayMs: Math.max(0, Math.min(5000, Number((e.currentTarget as HTMLInputElement).value) || 0)) })}
@@ -697,6 +784,22 @@
           onclick={onToggleRulers}
           title="Toggle Horizontal & Vertical Rulers"
         >📏 Rulers</button>
+        {#if onReadAloud}
+          <button
+            type="button"
+            class="rb inner-fill"
+            onclick={onReadAloud}
+            title="Read current slide &amp; speaker notes aloud offline"
+          >🔊 Read Slide</button>
+        {/if}
+        {#if onDictate}
+          <button
+            type="button"
+            class="rb inner-fill"
+            onclick={onDictate}
+            title="Dictate offline into slide or speaker notes"
+          >🎙 Dictate</button>
+        {/if}
       </div>
       <span class="rib-div"></span>
       <div class="rib-group">
@@ -725,11 +828,81 @@
   {/if}
 </div>
 
-<!-- Popover Dropdowns (viewport-clamped, never clipped by ribbon overflow) -->
+<!-- Popover Dropdowns (portaled to document.body so canvas/backdrop-filter never traps or clips them) -->
 {#if openMenu}
-  <div class="pop-backdrop" role="presentation" onclick={() => (openMenu = null)}></div>
-  <div class="pop-panel aerogel-rain" style="left:{menuPos.x}px; top:{menuPos.y}px;" role="menu">
-    {#if openMenu === 'layout'}
+  <div use:portal class="pop-portal-root">
+    <div class="pop-backdrop" role="presentation" onclick={() => (openMenu = null)}></div>
+    <div
+      class="pop-panel aerogel-rain"
+      class:pop-themes-wide={openMenu === 'themes'}
+      style="left:{menuPos.x}px; top:{menuPos.y}px;"
+      role="menu"
+    >
+    {#if openMenu === 'themes'}
+      <!-- Subsection 1: Presentation Themes -->
+      <div class="pop-title">Presentation Themes</div>
+      <div class="theme-card-grid">
+        {#each presentationThemeKeys as tk (tk)}
+          {@const spec = themes[tk]}
+          <button
+            type="button"
+            class="theme-card"
+            class:selected={themePreset === tk}
+            onclick={() => {
+              onSelectTheme(tk);
+              openMenu = null;
+            }}
+          >
+            <span class="tc-preview" style="background:{spec.bg}; border-color:{spec.accent};">
+              <span class="tc-bar" style="background:{spec.ink};"></span>
+              <span class="tc-sub" style="background:{spec.muted};"></span>
+              <span class="tc-acc" style="background:{spec.accent};"></span>
+            </span>
+            <span class="tc-label">{spec.name}</span>
+          </button>
+        {/each}
+      </div>
+
+      <!-- Subsection 2: Existing Juno Themes -->
+      <div class="pop-sub-div hairline-t">
+        <div class="pop-title">Juno Themes</div>
+        <button
+          type="button"
+          class="juno-follow-btn inner-fill"
+          class:selected={themePreset === 'match_juno' && junoThemeKey === 'follow'}
+          onclick={() => {
+            onSelectJunoTheme?.('follow');
+            openMenu = null;
+          }}
+        >
+          <span
+            class="chip-dot"
+            style="background:{JUNO_THEMES[activeJunoThemeKey]?.bg ?? '#0A1329'}; border-color:{JUNO_THEMES[activeJunoThemeKey]?.accent ?? '#B9D3EE'};"
+          ></span>
+          <span>Follow Active Juno Theme ({JUNO_THEMES[activeJunoThemeKey]?.name ?? 'Midnight Blue'})</span>
+        </button>
+
+        <div class="juno-theme-grid">
+          {#each JUNO_THEME_ORDER as jk (jk)}
+            {@const jt = JUNO_THEMES[jk]}
+            <button
+              type="button"
+              class="juno-theme-item inner-fill"
+              class:selected={themePreset === 'match_juno' && junoThemeKey === jk}
+              title="Apply Juno '{jt.name}' palette to this presentation"
+              onclick={() => {
+                onSelectJunoTheme?.(jk);
+                openMenu = null;
+              }}
+            >
+              <span class="jt-orb" style="background: radial-gradient(circle at 35% 35%, {jt.accent}, {jt.brand} 60%, {jt.bg} 100%);"></span>
+              <span class="jt-name">{jt.name}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+
+    {:else if openMenu === 'layout'}
       <div class="pop-title">Slide Layout</div>
       <div class="pop-grid-2">
         {#each LAYOUT_SWITCHER_OPTIONS as opt (opt.id)}
@@ -828,6 +1001,7 @@
         {/each}
       </div>
     {/if}
+    </div>
   </div>
 {/if}
 
@@ -943,23 +1117,49 @@
     color: var(--ink);
     cursor: pointer;
   }
-  .theme-swatches {
-    gap: 5px;
-  }
-  .theme-chip {
+  .theme-gallery-trigger {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    color: var(--ink);
+    gap: 6px;
+    max-width: 196px;
+  }
+  .tg-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tg-caret {
+    font-size: 9px;
+    opacity: 0.72;
+  }
+  .quick-theme-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-left: 2px;
+  }
+  .q-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(var(--accent-rgb), 0.35);
+    padding: 0;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease;
+  }
+  .q-dot:hover {
+    transform: scale(1.14);
+  }
+  .q-dot.active {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px rgba(var(--brand-rgb), 0.45);
   }
   .chip-dot {
     width: 11px;
     height: 11px;
     border-radius: 50%;
     border: 2px solid;
+    flex-shrink: 0;
   }
   .rail-cta {
     padding: 4px 10px;
@@ -968,23 +1168,158 @@
     font-weight: 600;
   }
 
-  /* Dropdown Popovers */
+  /* Dropdown Popovers (portaled to body above all slide canvases) */
+  .pop-portal-root {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    pointer-events: none;
+  }
   .pop-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 998;
+    z-index: 9501;
+    pointer-events: auto;
   }
   .pop-panel {
     position: fixed;
-    z-index: 999;
-    padding: 9px;
-    border-radius: 12px;
+    z-index: 9502;
+    pointer-events: auto;
+    padding: 10px;
+    border-radius: 13px;
     min-width: 185px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
-    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    max-height: calc(100vh - 148px);
+    overflow-y: auto;
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.44);
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .pop-themes-wide {
+    width: min(376px, calc(100vw - 24px));
+  }
+  .theme-card-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 7px;
+  }
+  .theme-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 9px;
+    border: 1.5px solid rgba(var(--accent-rgb), 0.2);
+    background: rgba(var(--bg-rgb), 0.24);
+    cursor: pointer;
+    text-align: left;
+  }
+  .theme-card:hover {
+    border-color: var(--accent);
+  }
+  .theme-card.selected {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px rgba(var(--brand-rgb), 0.32);
+  }
+  .tc-preview {
+    position: relative;
+    height: 44px;
+    border-radius: 6px;
+    border: 1px solid;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    overflow: hidden;
+  }
+  .tc-bar {
+    width: 62%;
+    height: 4px;
+    border-radius: 2px;
+  }
+  .tc-sub {
+    width: 44%;
+    height: 3px;
+    border-radius: 2px;
+    opacity: 0.72;
+  }
+  .tc-acc {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+  }
+  .tc-label {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pop-sub-div {
+    margin-top: 4px;
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .juno-follow-btn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 9px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    color: var(--ink);
+    border: 1px solid rgba(var(--accent-rgb), 0.22);
+    text-align: left;
+  }
+  .juno-follow-btn.selected {
+    border-color: var(--brand);
+    background: rgba(var(--brand-rgb), 0.24);
+    font-weight: 600;
+  }
+  .juno-theme-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 5px;
+  }
+  .juno-theme-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    font-size: 11px;
+    color: var(--ink);
+    border: 1px solid rgba(var(--accent-rgb), 0.18);
+    text-align: left;
+  }
+  .juno-theme-item:hover {
+    border-color: var(--accent);
+  }
+  .juno-theme-item.selected {
+    border-color: var(--brand);
+    background: rgba(var(--brand-rgb), 0.24);
+    font-weight: 600;
+  }
+  .jt-orb {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+  }
+  .jt-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .pop-title {
     font-size: 10px;

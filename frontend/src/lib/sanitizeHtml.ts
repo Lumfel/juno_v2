@@ -218,6 +218,17 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
   } else if (tag === 'INPUT') {
     outEl.setAttribute('type', 'checkbox');
     if (el.hasAttribute('checked')) outEl.setAttribute('checked', 'checked');
+  } else if (tag === 'TD' || tag === 'TH') {
+    const cs = el.getAttribute('colspan');
+    if (cs && /^\d{1,2}$/.test(cs)) {
+      const n = Math.max(1, Math.min(12, Number(cs)));
+      if (n > 1) outEl.setAttribute('colspan', String(n));
+    }
+    const rs = el.getAttribute('rowspan');
+    if (rs && /^\d{1,2}$/.test(rs)) {
+      const n = Math.max(1, Math.min(12, Number(rs)));
+      if (n > 1) outEl.setAttribute('rowspan', String(n));
+    }
   } else if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
     const anc = (el.getAttribute('data-juno-anchor') || '').trim();
     if (anc && /^[A-Za-z0-9_-]{2,48}$/.test(anc)) {

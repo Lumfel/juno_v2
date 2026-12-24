@@ -376,7 +376,25 @@
           {#if m.role === 'user'}
             <div class="msg me">{m.content}</div>
           {:else if m.role === 'assistant'}
-            <div class="msg ai">{m.content || (streaming ? '…' : '')}</div>
+            <div class="msg ai">
+              <span>{m.content || (streaming ? '…' : '')}</span>
+              {#if m.content.trim() && !streaming}
+                <button
+                  type="button"
+                  class="msg-tts-btn"
+                  title="Read aloud offline (Juno Orb TTS)"
+                  aria-label="Read message aloud"
+                  onclick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('juno:open-voice-orb', {
+                        detail: { mode: 'tts', text: m.content, autoStartTts: true }
+                      })
+                    )}
+                >
+                  🔊
+                </button>
+              {/if}
+            </div>
           {:else if m.role === 'act'}
             <div class="act">{m.content}</div>
           {:else}
@@ -568,11 +586,27 @@
     border-bottom-right-radius: 4px;
   }
   .msg.ai {
+    position: relative;
     align-self: flex-start;
     background: rgba(var(--panel-rgb), 0.72);
     border: 1px solid rgba(var(--accent-rgb), 0.2);
     color: var(--ink);
     border-bottom-left-radius: 4px;
+  }
+  .msg-tts-btn {
+    margin-left: 8px;
+    padding: 1px 6px;
+    border-radius: 8px;
+    font-size: 11px;
+    opacity: 0.55;
+    color: var(--accent);
+    vertical-align: middle;
+    transition: opacity 0.14s ease, background 0.14s ease;
+  }
+  .msg.ai:hover .msg-tts-btn,
+  .msg-tts-btn:focus-visible {
+    opacity: 1;
+    background: rgba(var(--accent-rgb), 0.14);
   }
   .act {
     align-self: flex-start;

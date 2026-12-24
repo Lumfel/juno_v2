@@ -258,6 +258,13 @@ def test_english_five_bug_fixes(tmp_path: Path):
     )
     assert proper["counts"]["spelling"] == 0, f"Unexpected spelling flags: {proper['findings']}"
 
+    # 1b. Hyphenated TitleCase proper nouns do NOT flag lowercase suffix ("Tibo-oc" -> no "oc")
+    hyphen_proper = engine.check(
+        "I visited Tibo-oc yesterday. Tibo-oc is a quiet coastal village.",
+        dialect="en-US",
+    )
+    assert hyphen_proper["counts"]["spelling"] == 0, f"Unexpected hyphen proper flags: {hyphen_proper['findings']}"
+
     # 2. Lowercase acronyms flagged as capitalization (`AI`, `VR`, ...), NEVER unknown spelling
     acronyms = engine.check(
         "We use ai, vr, ar, ui, ux, api, sql, pdf, cpu, gpu, and ram locally.",

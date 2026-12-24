@@ -67,6 +67,7 @@ export class LocalAudioRecorder {
   private ctx: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
+  private muteGain: GainNode | null = null;
   private chunks: Float32Array[] = [];
   private inputRate = 16000;
   private active = false;
@@ -76,6 +77,7 @@ export class LocalAudioRecorder {
   private recordStartMs = 0;
   private maxTimer: ReturnType<typeof setTimeout> | null = null;
   private unregStream: (() => void) | null = null;
+  private onLevelCb: ((rms: number) => void) | null = null;
   private readonly onAudioTeardown = () => this.cancel();
 
   constructor() {
@@ -112,6 +114,14 @@ export class LocalAudioRecorder {
       }
       this.source = null;
     }
+    if (this.muteGain) {
+      try {
+        this.muteGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.muteGain = null;
+    }
     if (this.unregStream) {
       this.unregStream();
       this.unregStream = null;
@@ -137,6 +147,7 @@ export class LocalAudioRecorder {
     this.startGen += 1;
     this.pendingStart = false;
     this.active = false;
+    this.onLevelCb = null;
     this.releaseHardware();
     this.chunks = [];
   }
@@ -153,20 +164,46 @@ export class LocalAudioRecorder {
     }
   }
 
-  async start(): Promise<void> {
+  async start(opts?: { onLevel?: (rms: number) => void; deviceId?: string }): Promise<void> {
     if (this.disposed || this.active || this.pendingStart) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Microphone capture is not supported in this environment.');
     }
     const myGen = ++this.startGen;
     this.pendingStart = true;
+    this.onLevelCb = opts?.onLevel ?? null;
     this.chunks = [];
+    const audioConstraints: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true
+    };
+    if (opts?.deviceId && opts.deviceId !== 'default') {
+      audioConstraints.deviceId = { ideal: opts.deviceId };
+    }
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (err) {
-      if (myGen === this.startGen) this.pendingStart = false;
-      throw err;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    } catch {
+      // Fallback 1: plain deviceId without DSP constraints (fixes drivers rejecting AEC/NS/AGC)
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: opts?.deviceId && opts.deviceId !== 'default' ? { deviceId: opts.deviceId } : true
+        });
+      } catch (err2) {
+        // Fallback 2: bare { audio: true } default capture device
+        if (opts?.deviceId && opts.deviceId !== 'default') {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } catch (fallbackErr) {
+            if (myGen === this.startGen) this.pendingStart = false;
+            throw fallbackErr;
+          }
+        } else {
+          if (myGen === this.startGen) this.pendingStart = false;
+          throw err2;
+        }
+      }
     }
 
     // If cancelled, disposed, superseded, or window hidden while awaiting permission, release immediately (V2-H-04)
@@ -186,6 +223,9 @@ export class LocalAudioRecorder {
     this.unregStream = engineScheduler.registerMediaStream(stream);
     try {
       const ctx = new AudioContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
       if (this.disposed || myGen !== this.startGen || (typeof document !== 'undefined' && document.hidden)) {
         void ctx.close().catch(() => {});
         this.cancel();
@@ -195,8 +235,11 @@ export class LocalAudioRecorder {
       this.inputRate = this.ctx.sampleRate || 16000;
       this.source = this.ctx.createMediaStreamSource(this.stream);
       this.processor = this.ctx.createScriptProcessor(4096, 1, 1);
+      // Zero the output buffer directly so Chromium/WebView2 never optimizes the graph away while staying silent
       this.recordStartMs = performance.now();
       this.processor.onaudioprocess = (ev) => {
+        const outCh = ev.outputBuffer.getChannelData(0);
+        outCh.fill(0);
         if (!this.active || this.disposed) return;
         if (performance.now() - this.recordStartMs >= MAX_RECORD_MS) {
           this.active = false;
@@ -205,6 +248,15 @@ export class LocalAudioRecorder {
         }
         const ch = ev.inputBuffer.getChannelData(0);
         this.chunks.push(new Float32Array(ch));
+        if (this.onLevelCb) {
+          let sumSq = 0;
+          for (let i = 0; i < ch.length; i += 4) {
+            const s = ch[i];
+            sumSq += s * s;
+          }
+          const rms = Math.sqrt(sumSq / Math.max(1, ch.length / 4));
+          this.onLevelCb(Math.min(1, rms * 5.2));
+        }
       };
       this.source.connect(this.processor);
       this.processor.connect(this.ctx.destination);
@@ -224,6 +276,7 @@ export class LocalAudioRecorder {
 
   async stop(): Promise<Blob> {
     this.active = false;
+    this.onLevelCb = null;
     if (this.maxTimer) {
       clearTimeout(this.maxTimer);
       this.maxTimer = null;
@@ -234,6 +287,7 @@ export class LocalAudioRecorder {
         this.processor.disconnect();
       }
       this.source?.disconnect();
+      this.muteGain?.disconnect();
       this.stream?.getTracks().forEach((t) => t.stop());
       if (this.ctx) {
         await this.ctx.close();
@@ -245,11 +299,16 @@ export class LocalAudioRecorder {
       }
       this.processor = null;
       this.source = null;
+      this.muteGain = null;
       this.stream = null;
       this.ctx = null;
     }
 
     const totalLen = this.chunks.reduce((acc, c) => acc + c.length, 0);
+    if (totalLen === 0) {
+      this.chunks = [];
+      throw new Error('No microphone audio captured — check your selected input device.');
+    }
     const merged = new Float32Array(totalLen);
     let offset = 0;
     for (const c of this.chunks) {

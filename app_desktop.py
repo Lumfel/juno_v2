@@ -98,6 +98,189 @@ _JS_REQUEST_EXIT = """
 })()
 """
 
+_JS_OPEN_CROSS_APP_ORB = """
+(() => {
+  try {
+    window.dispatchEvent(new CustomEvent('juno:open-voice-orb', {
+      detail: { mode: 'dictate', crossApp: true, autoStart: true }
+    }));
+  } catch {}
+  return true;
+})()
+"""
+
+_HOTKEY_MAP: dict[str, tuple[int, int]] = {
+    # (Win32 MOD_* flags, VK_* code)
+    "ctrl+alt+space": (0x0002 | 0x0001, 0x20),
+    "ctrl+shift+space": (0x0002 | 0x0004, 0x20),
+    "alt+shift+space": (0x0001 | 0x0004, 0x20),
+    "ctrl+alt+j": (0x0002 | 0x0001, 0x4A),
+    "ctrl+shift+d": (0x0002 | 0x0004, 0x44),
+}
+
+
+def _write_windows_clipboard(text: str) -> bool:
+    """Safely place UTF-16 text on the Windows clipboard via 64-bit-safe ctypes calls."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = ctypes.c_int
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_int
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+
+        data = (text + "\0").encode("utf-16-le")
+        hmem = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            ctypes.memmove(ptr, data, len(data))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+
+        opened = False
+        for _ in range(5):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            time.sleep(0.03)
+        if not opened:
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            user32.EmptyClipboard()
+            if not user32.SetClipboardData(13, hmem):  # CF_UNICODETEXT = 13
+                kernel32.GlobalFree(hmem)
+                return False
+            return True
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
+
+
+def _send_ctrl_v_windows() -> bool:
+    """Send a clean synthetic Ctrl+V keystroke to the currently focused Windows app."""
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        VK_CONTROL = 0x11
+        VK_V = 0x56
+        KEYEVENTF_KEYUP = 0x0002
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        user32.keybd_event(VK_V, 0, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        return True
+    except Exception:
+        return False
+
+
+class CrossAppHotkeyListener:
+    """Opt-in Windows global hotkey listener for Speak-and-Write Everywhere (pure stdlib ctypes)."""
+
+    _HOTKEY_ID = 0x4A55  # 'JU'
+    _WM_HOTKEY = 0x0312
+    _WM_QUIT = 0x0012
+
+    def __init__(self, on_trigger: Any) -> None:
+        self._on_trigger = on_trigger
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._thread_id: int = 0
+        self._enabled = False
+        self._hotkey = "ctrl+alt+space"
+        self.registered = False
+
+    def configure(self, enabled: bool, hotkey: str = "ctrl+alt+space") -> dict[str, Any]:
+        clean_hk = str(hotkey or "ctrl+alt+space").strip().lower()
+        if clean_hk not in _HOTKEY_MAP:
+            clean_hk = "ctrl+alt+space"
+        with self._lock:
+            self._stop_locked()
+            self._enabled = bool(enabled)
+            self._hotkey = clean_hk
+            if self._enabled and sys.platform == "win32":
+                ready = threading.Event()
+                self._thread = threading.Thread(
+                    target=self._run_loop,
+                    args=(clean_hk, ready),
+                    daemon=True,
+                    name="JunoCrossAppHotkey",
+                )
+                self._thread.start()
+                ready.wait(timeout=1.0)
+        return {
+            "ok": True,
+            "enabled": self._enabled,
+            "hotkey": self._hotkey,
+            "registered": self.registered,
+        }
+
+    def _run_loop(self, hotkey: str, ready: threading.Event) -> None:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        self._thread_id = int(kernel32.GetCurrentThreadId())
+        mods, vk = _HOTKEY_MAP[hotkey]
+        # MOD_NOREPEAT (0x4000) prevents key-repeat spam while holding the combo
+        ok = bool(user32.RegisterHotKey(None, self._HOTKEY_ID, mods | 0x4000, vk))
+        self.registered = ok
+        ready.set()
+        if not ok:
+            return
+        try:
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == self._WM_HOTKEY and msg.wParam == self._HOTKEY_ID:
+                    try:
+                        prev_hwnd = int(user32.GetForegroundWindow() or 0)
+                        threading.Thread(target=self._on_trigger, args=(prev_hwnd,), daemon=True).start()
+                    except Exception:
+                        pass
+        finally:
+            try:
+                user32.UnregisterHotKey(None, self._HOTKEY_ID)
+            except Exception:
+                pass
+            self.registered = False
+
+    def _stop_locked(self) -> None:
+        tid = self._thread_id
+        thr = self._thread
+        self._thread = None
+        self._thread_id = 0
+        self.registered = False
+        if tid and sys.platform == "win32":
+            try:
+                ctypes.windll.user32.PostThreadMessageW(tid, self._WM_QUIT, 0, 0)
+            except Exception:
+                pass
+        if thr is not None and thr.is_alive():
+            thr.join(timeout=0.5)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._enabled = False
+            self._stop_locked()
+
 
 def handle_native_closing(
     bridge: Any,
@@ -240,9 +423,51 @@ class DesktopWindowBridge:
         self._on_quit = on_quit
         self._tray = tray_ref
         self._overlay_windows: list[Any] = []
+        self._hotkey_listener: CrossAppHotkeyListener | None = None
+        self._prev_external_hwnd: int = 0
 
     def attach(self, window: webview.Window) -> None:
         self._window = window
+
+    def attach_hotkey_listener(self, listener: CrossAppHotkeyListener) -> None:
+        self._hotkey_listener = listener
+
+    def record_previous_window(self, hwnd: int) -> None:
+        self._prev_external_hwnd = int(hwnd or 0)
+
+    def configure_cross_app_dictation(self, enabled: bool, hotkey: str = "ctrl+alt+space") -> dict[str, Any]:
+        if self._hotkey_listener is None:
+            return {"ok": False, "enabled": False, "registered": False, "error": "Desktop hotkey listener unavailable."}
+        return self._hotkey_listener.configure(bool(enabled), hotkey)
+
+    def paste_to_previous_window(self, text: str) -> dict[str, Any]:
+        """Copy dictated text to clipboard and paste cleanly into the previously focused OS window."""
+        clean = str(text or "")
+        if not clean.strip():
+            return {"ok": False, "pasted": False, "copied": False, "error": "Nothing to paste."}
+        copied = _write_windows_clipboard(clean)
+        if not copied:
+            return {"ok": False, "pasted": False, "copied": False, "error": "Clipboard access failed."}
+
+        pasted = False
+        hwnd = self._prev_external_hwnd
+        if sys.platform == "win32" and hwnd:
+            try:
+                user32 = ctypes.windll.user32
+                if user32.IsWindow(hwnd):
+                    # Minimize Juno gently so OS yields foreground cleanly to the target app
+                    if self._window is not None:
+                        try:
+                            self._window.minimize()
+                        except Exception:
+                            pass
+                    time.sleep(0.12)
+                    user32.SetForegroundWindow(hwnd)
+                    time.sleep(0.12)
+                    pasted = _send_ctrl_v_windows()
+            except Exception:
+                pasted = False
+        return {"ok": True, "copied": True, "pasted": pasted}
 
     def get_window_state(self) -> dict[str, Any]:
         return {
@@ -389,6 +614,7 @@ def main() -> None:
     port = _find_free_port(host)
 
     tray_holder: dict[str, DesktopTrayController | None] = {"tray": None}
+    hotkey_holder: dict[str, CrossAppHotkeyListener | None] = {"listener": None}
 
     def _on_reminder_due(event: dict[str, Any]) -> None:
         tray = tray_holder["tray"]
@@ -420,7 +646,10 @@ def main() -> None:
                 pass
 
     def _stop_background_services() -> None:
-        """Non-blocking signal to stop tray and uvicorn (never blocks WinForms UI thread on SQLite)."""
+        """Non-blocking signal to stop hotkey listener, tray, and uvicorn (never blocks WinForms UI thread on SQLite)."""
+        hk = hotkey_holder["listener"]
+        if hk is not None:
+            hk.stop()
         tray = tray_holder["tray"]
         if tray is not None:
             tray.stop()
@@ -466,6 +695,8 @@ def main() -> None:
     )
     app_holder["app"] = app
     initial_close_to_tray = bool(app.state.services.db.get_setting("close_to_tray", False))
+    initial_cross_app_enabled = bool(app.state.services.db.get_setting("cross_app_dictation_enabled", False))
+    initial_cross_app_hotkey = str(app.state.services.db.get_setting("cross_app_dictation_hotkey", "ctrl+alt+space"))
 
     config = uvicorn.Config(
         app,
@@ -520,6 +751,22 @@ def main() -> None:
     )
     window_holder["window"] = window
     bridge.attach(window)
+
+    def _on_cross_app_hotkey(prev_hwnd: int) -> None:
+        bridge.record_previous_window(prev_hwnd)
+        bridge.show_window()
+        win = window_holder["window"]
+        if win is not None:
+            try:
+                win.evaluate_js(_JS_OPEN_CROSS_APP_ORB)
+            except Exception:
+                pass
+
+    hotkey_listener = CrossAppHotkeyListener(_on_cross_app_hotkey)
+    hotkey_holder["listener"] = hotkey_listener
+    bridge.attach_hotkey_listener(hotkey_listener)
+    if initial_cross_app_enabled and not smoke_test:
+        hotkey_listener.configure(True, initial_cross_app_hotkey)
 
     def _dispatch_exit_modal() -> None:
         win = window_holder["window"]

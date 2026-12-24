@@ -26,6 +26,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "grain": True,
     "ambient": True,
     "particles_3d_enabled": True,
+    "bg_3d_mode": "juno_3d",
+    "bg_3d_shape": "emblem",
+    "bg_3d_scale": 1.0,
+    "bg_3d_spread": 1.0,
+    "bg_3d_opacity": 0.65,
+    "bg_3d_force_mode": "repel",
+    "bg_3d_force_radius": 115,
+    "bg_3d_auto_morph": False,
     "jelly": True,
     "currency": "PHP",
     "about_user": "",
@@ -35,6 +43,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "music_volume": 0.35,
     "close_to_tray": False,
     "musescore_exe_path": "",
+    "tts_rate": 1.0,
+    "tts_voice": "",
+    "cross_app_dictation_enabled": False,
+    "cross_app_dictation_hotkey": "ctrl+alt+space",
 }
 
 VALID_THEMES = (

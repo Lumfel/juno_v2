@@ -74,11 +74,15 @@
     onHighlightColor: (c: string) => void;
     onFormatPainter: () => void;
     onOpenFindReplace: () => void;
+    onOpenGoToPage: () => void;
     onOpenTablePicker: (e: MouseEvent) => void;
     onTableStyle: (s: 'minimal' | 'striped' | 'executive') => void;
     onTableRowAdd: () => void;
     onTableColAdd: () => void;
     onTableRowDel: () => void;
+    onTableMergeRight: () => void;
+    onTableSplitCell: () => void;
+    onTableCellFill: (hex: string) => void;
     onTableDelete: () => void;
     onUploadImage: () => void;
     onOpenGallery: () => void;
@@ -127,6 +131,8 @@
     onOpenComment: () => void;
     onOpenDictionary: () => void;
     onOpenTranslate: () => void;
+    onDictate?: () => void;
+    onReadAloud?: () => void;
     onAskAi: () => void;
     onToggleRuler: () => void;
     onViewLayout: (v: 'single' | 'side_by_side') => void;
@@ -187,11 +193,15 @@
     onHighlightColor,
     onFormatPainter,
     onOpenFindReplace,
+    onOpenGoToPage,
     onOpenTablePicker,
     onTableStyle,
     onTableRowAdd,
     onTableColAdd,
     onTableRowDel,
+    onTableMergeRight,
+    onTableSplitCell,
+    onTableCellFill,
     onTableDelete,
     onUploadImage,
     onOpenGallery,
@@ -240,6 +250,8 @@
     onOpenComment,
     onOpenDictionary,
     onOpenTranslate,
+    onDictate,
+    onReadAloud,
     onAskAi,
     onToggleRuler,
     onViewLayout,
@@ -408,9 +420,16 @@
       </div>
       <span class="rib-div"></span>
 
-      <!-- Editing -->
+      <!-- Editing & Voice -->
       <div class="rib-grp">
         <button type="button" class="rb ic inner-fill" onclick={onOpenFindReplace} title="Find & Replace (Ctrl+H)" aria-label="Find and Replace">⌕</button>
+        <button type="button" class="rb ic inner-fill" onclick={onOpenGoToPage} title="Go to Page (Ctrl+G)" aria-label="Go to Page">↦</button>
+        {#if onDictate}
+          <button type="button" class="rb inner-fill" onclick={onDictate} title="Dictate directly at cursor (offline faster-whisper CPU · Ctrl+Shift+M)">🎙 Dictate</button>
+        {/if}
+        {#if onReadAloud}
+          <button type="button" class="rb inner-fill" onclick={onReadAloud} title="Read selection or document aloud (offline TTS + prosody)">🔊 Read Aloud</button>
+        {/if}
       </div>
 
     {:else if ribbonTab === 'insert'}
@@ -420,7 +439,7 @@
         <button type="button" class="rb inner-fill" onclick={onInsertTextBox} title="Insert Floating Text Box">Text Box</button>
         <button type="button" class="rb inner-fill" onclick={onOpenTablePicker} title="Insert table">Table ▾</button>
         <button type="button" class="rb inner-fill" onclick={onUploadImage} title="Upload local image">Image</button>
-        <button type="button" class="rb inner-fill" onclick={onOpenGallery} title="Insert from 3D Gallery">Gallery</button>
+        <button type="button" class="rb inner-fill" onclick={onOpenGallery} title="Insert from Juno Gallery">Juno Gallery</button>
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
@@ -456,6 +475,16 @@
           <button type="button" class="rb inner-fill" onclick={onTableRowAdd} title="Add table row">+Row</button>
           <button type="button" class="rb inner-fill" onclick={onTableColAdd} title="Add table column">+Col</button>
           <button type="button" class="rb inner-fill" onclick={onTableRowDel} title="Delete current row">−Row</button>
+          <button type="button" class="rb ic inner-fill" onclick={onTableMergeRight} title="Merge cell with right neighbor" aria-label="Merge cell right">◫</button>
+          <button type="button" class="rb ic inner-fill" onclick={onTableSplitCell} title="Split merged cell" aria-label="Split cell">⊞</button>
+          <ColorPalettePicker
+            value="#e2e8f0"
+            variant="swatch"
+            title="Table cell background fill"
+            allowClear={true}
+            onChange={(hex) => onTableCellFill(hex)}
+            onClear={() => onTableCellFill('')}
+          />
           <button type="button" class="rb inner-fill del" onclick={onTableDelete} title="Delete table">×Table</button>
         </div>
       {/if}
@@ -660,6 +689,12 @@
         <button type="button" class="rb inner-fill" onclick={onRunProofread} title="Run proofreading">Proofread</button>
         <button type="button" class="rb inner-fill" onclick={onOpenDictionary} title="Open Dictionary">Dictionary</button>
         <button type="button" class="rb inner-fill" onclick={onOpenTranslate} title="Open Translator">Translate</button>
+        {#if onReadAloud}
+          <button type="button" class="rb inner-fill" onclick={onReadAloud} title="Read selection or document aloud offline">🔊 Read Aloud</button>
+        {/if}
+        {#if onDictate}
+          <button type="button" class="rb inner-fill" onclick={onDictate} title="Dictate to cursor offline">🎙 Dictate</button>
+        {/if}
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">

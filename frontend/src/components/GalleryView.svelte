@@ -473,7 +473,7 @@ import { engineScheduler } from '../lib/engineScheduler';
         engine?.setFilter('ALL');
       }}
     >
-      KUNSTHALLE
+      JUNO GALLERY
     </button>
     <span class="room-subtitle">{roomSubtitle}</span>
   </header>

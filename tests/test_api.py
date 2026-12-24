@@ -189,3 +189,37 @@ def test_sse_chat_streaming_pure_and_routed_tool(tmp_path: Path):
         # Chat history persisted and searchable via FTS5
         search = client.get("/api/chats/search", params={"q": "Juno"}).json()
         assert len(search["results"]) >= 1
+
+
+def test_background_3d_settings_persistence_and_validation(tmp_path: Path):
+    """Phase 3: Background 3D mode, shape, scale, spread, and opacity persist & clamp cleanly."""
+    app = create_app(mode="web", db_path=tmp_path / "bg3d.db")
+    client = TestClient(app)
+
+    defaults = client.get("/api/settings").json()["settings"]
+    assert defaults["bg_3d_mode"] == "juno_3d"
+    assert defaults["bg_3d_scale"] == 1.0
+    assert defaults["bg_3d_spread"] == 1.0
+    assert defaults["bg_3d_opacity"] == 0.65
+
+    assert client.put("/api/settings/bg_3d_mode", json={"value": "custom_shape"}).status_code == 200
+    assert client.put("/api/settings/bg_3d_shape", json={"value": "torus"}).status_code == 200
+    assert client.put("/api/settings/bg_3d_scale", json={"value": 1.65}).status_code == 200
+    assert client.put("/api/settings/bg_3d_spread", json={"value": 2.25}).status_code == 200
+    assert client.put("/api/settings/bg_3d_opacity", json={"value": 0.45}).status_code == 200
+
+    # Out-of-range numeric values clamp safely
+    r_clamp = client.put("/api/settings/bg_3d_spread", json={"value": 99.0})
+    assert r_clamp.status_code == 200
+    assert r_clamp.json()["setting"]["value"] == 2.5
+
+    # Invalid mode/shape rejected with 400
+    assert client.put("/api/settings/bg_3d_mode", json={"value": "invalid_mode"}).status_code == 400
+    assert client.put("/api/settings/bg_3d_shape", json={"value": "cube"}).status_code == 400
+
+    saved = client.get("/api/settings").json()["settings"]
+    assert saved["bg_3d_mode"] == "custom_shape"
+    assert saved["bg_3d_shape"] == "torus"
+    assert saved["bg_3d_scale"] == 1.65
+    assert saved["bg_3d_spread"] == 2.5
+    assert saved["bg_3d_opacity"] == 0.45

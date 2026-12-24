@@ -1275,6 +1275,17 @@ _SENT_BREAK_RE = re.compile(r"[.!?][ \t]+|\n+")
 _PREV_ABBREV_RE = re.compile(r"\b([A-Za-z]{1,5})$")
 
 
+_HYPHEN_PROPER_PREFIX_RE = re.compile(r"(?:^|[^A-Za-z])[A-Z][A-Za-z']*$")
+
+
+def _is_hyphenated_proper_suffix(src: str, w_start: int) -> bool:
+    """Return True if the token at `w_start` is a lowercase suffix after a TitleCase hyphenated proper noun (e.g. 'Tibo-oc')."""
+    if w_start < 2 or src[w_start - 1] != "-":
+        return False
+    pre = src[max(0, w_start - 32) : w_start - 1]
+    return bool(_HYPHEN_PROPER_PREFIX_RE.search(pre))
+
+
 def _find_sentence_starts(src: str) -> set[int]:
     """Return code-point indices of true sentence starts, ignoring honorifics ('Mr. Gray') and middle initials ('Maria J. Santos')."""
     starts = {0}
@@ -1972,6 +1983,19 @@ class GrammarEngine:
             if word.isupper() and len(word) <= 6:
                 continue
             if word[0].isupper() and w_start not in sentence_starts:
+                continue
+            # Skip lowercase suffix attached to a TitleCase hyphenated proper noun (e.g. "Tibo-oc", "Al-kindi")
+            if _is_hyphenated_proper_suffix(src, w_start):
+                continue
+            # Skip sentence-initial hyphenated proper noun head (e.g. "Tibo-oc is...") when not a common typo
+            if (
+                word[0].isupper()
+                and w_start in sentence_starts
+                and w_end + 1 < len(src)
+                and src[w_end] == "-"
+                and src[w_end + 1].isalpha()
+                and not _is_known_word(low, personal_words)
+            ):
                 continue
             # Skip sentence-initial capitalized proper names followed by another TitleCase word or initial (e.g. "Paul Felippe", "Paul J. Smith")
             if (

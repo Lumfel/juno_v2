@@ -144,14 +144,17 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
         if scenes_in is None:
             scenes_in = raw.get("nodes", [])
         edges_in = raw.get("edges", [])
+        groups_in = raw.get("groups", [])
         vp_in = raw.get("viewport", {})
     elif isinstance(raw, list):
         scenes_in = raw
         edges_in = []
+        groups_in = []
         vp_in = {}
     else:
         scenes_in = []
         edges_in = []
+        groups_in = []
         vp_in = {}
 
     scenes: list[dict[str, Any]] = []
@@ -208,6 +211,9 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
                     "y": _clamp_float(item.get("y"), -4000.0, 8000.0, default_y),
                     "color": color,
                     "node_type": node_type,
+                    "char_role": str(item.get("char_role") or "").strip()[:120],
+                    "char_arc": str(item.get("char_arc") or "").strip()[:200],
+                    "char_traits": str(item.get("char_traits") or "").strip()[:240],
                     "image_filename": img_file,
                     "image_src_kind": img_kind,
                     "image_fit": img_fit,
@@ -241,6 +247,30 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
                 }
             )
 
+    groups: list[dict[str, Any]] = []
+    seen_gids: set[str] = set()
+    if isinstance(groups_in, list):
+        for idx, grp in enumerate(groups_in[:40]):
+            if not isinstance(grp, dict):
+                continue
+            gid = str(grp.get("id") or f"grp_{idx + 1}_{uuid.uuid4().hex[:6]}").strip()[:80]
+            if not gid or gid in seen_gids:
+                gid = f"grp_{idx + 1}_{uuid.uuid4().hex[:6]}"
+            seen_gids.add(gid)
+            raw_gc = str(grp.get("color") or "").strip()
+            gc = raw_gc if _HEX6_RE.match(raw_gc) else ""
+            groups.append(
+                {
+                    "id": gid,
+                    "title": str(grp.get("title") or f"Act {idx + 1}").strip()[:100],
+                    "x": _clamp_float(grp.get("x"), -4000.0, 8000.0, 40.0 + idx * 420.0),
+                    "y": _clamp_float(grp.get("y"), -4000.0, 8000.0, 30.0),
+                    "w": _clamp_float(grp.get("w"), 220.0, 4000.0, 660.0),
+                    "h": _clamp_float(grp.get("h"), 180.0, 3000.0, 440.0),
+                    "color": gc,
+                }
+            )
+
     vp = vp_in if isinstance(vp_in, dict) else {}
     viewport = {
         "x": _clamp_float(vp.get("x"), -5000.0, 5000.0, 0.0),
@@ -248,7 +278,7 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
         "zoom": _clamp_float(vp.get("zoom"), 0.25, 2.0, 1.0),
     }
 
-    return {"scenes": scenes, "edges": edges, "viewport": viewport}
+    return {"scenes": scenes, "edges": edges, "groups": groups, "viewport": viewport}
 
 
 DOCUMENTS_SCHEMA_SQL = """
@@ -634,6 +664,17 @@ class _StrictHtmlSanitizer(HTMLParser):
             safe_attrs.append('type="checkbox"')
             if "checked" in amap:
                 safe_attrs.append('checked="checked"')
+        elif t in ("td", "th"):
+            cs = amap.get("colspan", "").strip()
+            if cs.isdigit():
+                n = max(1, min(12, int(cs)))
+                if n > 1:
+                    safe_attrs.append(f'colspan="{n}"')
+            rs = amap.get("rowspan", "").strip()
+            if rs.isdigit():
+                n = max(1, min(12, int(rs)))
+                if n > 1:
+                    safe_attrs.append(f'rowspan="{n}"')
         elif t in ("h1", "h2", "h3"):
             anc = amap.get("data-juno-anchor", "").strip()
             if anc and re.match(r"^[A-Za-z0-9_-]{2,48}$", anc):

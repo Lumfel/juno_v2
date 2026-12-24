@@ -54,6 +54,14 @@ from .songs import SongsService, count_line_syllables, find_offline_rhymes
 from .study import StudyService, compute_sm2, parse_cloze
 from .system_fonts import FALLBACK_FONTS, list_system_fonts
 from .translator import SUPPORTED_LANGUAGES, OfflineTranslator, TranslationResult
+from .tts import (
+    DEFAULT_TTS_DIR,
+    OfflineTTSEngine,
+    ProsodyClause,
+    normalize_text_for_tts,
+    resolve_tts_model_path,
+    split_prosody_clauses,
+)
 from .voice import DEFAULT_WHISPER_DIR, LocalVoiceTranscriber, VoiceTranscriptionResult
 
 __all__ = [
@@ -69,6 +77,7 @@ __all__ = [
     "DEFAULT_MUSIC_EXPORT_DIR",
     "DEFAULT_RECEIPTS_DIR",
     "DEFAULT_SETTINGS",
+    "DEFAULT_TTS_DIR",
     "DEFAULT_WHISPER_DIR",
     "DECK_THEMES",
     "DICTIONARY_LANGS",
@@ -88,7 +97,9 @@ __all__ = [
     "MusicStudioService",
     "OLLAMA_BASE_URL",
     "OfflineDictionary",
+    "OfflineTTSEngine",
     "OfflineTranslator",
+    "ProsodyClause",
     "ReminderTicker",
     "STARTER_TEMPLATES",
     "lemmatize_word",
@@ -115,9 +126,12 @@ __all__ = [
     "export_csv_bytes",
     "export_excel_workbook_bytes",
     "get_app_info",
+    "normalize_text_for_tts",
     "parse_cloze",
     "parse_juno_sheet",
     "render_sheet_to_wav_bytes",
+    "resolve_tts_model_path",
+    "split_prosody_clauses",
     "strip_think_blocks",
     "tools_for_intent",
 ]

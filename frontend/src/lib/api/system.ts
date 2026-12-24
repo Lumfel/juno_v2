@@ -33,6 +33,46 @@ export interface VoiceTranscriptionResult {
   model_size: string;
 }
 
+export interface TTSLocalModel {
+  id: string;
+  name: string;
+  kind: 'piper' | 'kokoro';
+  has_config: boolean;
+  size_mb: number;
+}
+
+export interface TTSStatus {
+  offline: boolean;
+  vram_mb: number;
+  device: string;
+  onnx_runtime: string | null;
+  onnx_ready: boolean;
+  active_engine: string;
+  model_dir: string;
+  models: TTSLocalModel[];
+  hint: string;
+}
+
+export interface TTSClause {
+  text: string;
+  pause_ms: number;
+  rate_scale: number;
+  pitch_hint: string;
+  est_duration_ms: number;
+}
+
+export interface TTSSynthesizeResponse {
+  engine: string;
+  voice: string;
+  rate: number;
+  normalized_text: string;
+  clauses: TTSClause[];
+  audio_base64: string | null;
+  mime_type: string | null;
+  total_est_duration_ms: number;
+  used_ai: boolean;
+}
+
 export interface ReminderNotificationEvent {
   id: number;
   title: string;
@@ -160,6 +200,13 @@ interface PyWebViewApi {
   hide_to_tray?: () => Promise<{ ok: boolean; hidden?: boolean }>;
   toggle_maximize?: () => Promise<{ ok: boolean; maximized: boolean }>;
   set_title?: (title: string) => Promise<{ ok: boolean }>;
+  configure_cross_app_dictation?: (
+    enabled: boolean,
+    hotkey: string
+  ) => Promise<{ ok: boolean; enabled: boolean; hotkey?: string; registered?: boolean; error?: string }>;
+  paste_to_previous_window?: (
+    text: string
+  ) => Promise<{ ok: boolean; copied: boolean; pasted: boolean; error?: string }>;
   close?: () => Promise<{ ok: boolean }>;
   quit_app?: () => Promise<{ ok: boolean }>;
 }
@@ -201,6 +248,25 @@ export async function setCloseToTray(enabled: boolean): Promise<void> {
   if (window.pywebview?.api?.set_close_to_tray) {
     await window.pywebview.api.set_close_to_tray(enabled);
   }
+}
+
+export async function configureCrossAppDictation(
+  enabled: boolean,
+  hotkey: string
+): Promise<{ ok: boolean; enabled: boolean; hotkey?: string; registered?: boolean; error?: string }> {
+  if (window.pywebview?.api?.configure_cross_app_dictation) {
+    return window.pywebview.api.configure_cross_app_dictation(enabled, hotkey);
+  }
+  return { ok: false, enabled: false, registered: false };
+}
+
+export async function pasteToPreviousWindow(
+  text: string
+): Promise<{ ok: boolean; copied: boolean; pasted: boolean; error?: string }> {
+  if (window.pywebview?.api?.paste_to_previous_window) {
+    return window.pywebview.api.paste_to_previous_window(text);
+  }
+  return { ok: false, copied: false, pasted: false, error: 'Desktop bridge unavailable.' };
 }
 
 export async function hideToTray(): Promise<void> {
@@ -380,6 +446,14 @@ export const deleteMemoryNote = (id: number) =>
 
 export const getVoiceStatus = () => apiFetch<VoiceStatus>('/api/voice/status');
 
+export const getTtsStatus = () => apiFetch<TTSStatus>('/api/voice/tts/status');
+
+export const synthesizeTts = (payload: { text: string; voice?: string; rate?: number }) =>
+  apiFetch<TTSSynthesizeResponse>('/api/voice/tts', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+
 export async function transcribeVoice(audioBlob: Blob, language?: string): Promise<VoiceTranscriptionResult> {
   const form = new FormData();
   form.append('audio', audioBlob, 'clip.wav');
@@ -389,8 +463,16 @@ export async function transcribeVoice(audioBlob: Blob, language?: string): Promi
     body: form
   });
   if (!res.ok) {
-    const detail = await res.text().catch(() => res.statusText);
-    throw new Error(detail || `HTTP ${res.status}`);
+    const raw = await res.text().catch(() => res.statusText);
+    let msg = raw || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(raw) as { detail?: unknown; message?: unknown };
+      if (typeof parsed.detail === 'string' && parsed.detail.trim()) msg = parsed.detail;
+      else if (typeof parsed.message === 'string' && parsed.message.trim()) msg = parsed.message;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(msg);
   }
   return (await res.json()) as VoiceTranscriptionResult;
 }

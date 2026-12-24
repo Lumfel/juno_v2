@@ -19,10 +19,21 @@ export type PageId =
   | 'piano'
   | 'translator'
   | 'gallery'
-  | 'morph'
   | 'about';
+export type Bg3dMode = 'juno_3d' | 'custom_shape' | 'none';
 export type MorphShape = 'emblem' | 'aerogel' | 'torus' | 'wordmark';
 export type ForceMode = 'repel' | 'attract' | 'vortex';
+
+export interface ParticleVisualOptions {
+  mode?: Bg3dMode;
+  shape?: MorphShape;
+  scale?: number;
+  spread?: number;
+  opacity?: number;
+  forceMode?: ForceMode;
+  forceRadius?: number;
+  autoMorph?: boolean;
+}
 
 interface Particle {
   x: number;
@@ -34,6 +45,9 @@ interface Particle {
   tx: number;
   ty: number;
   tz: number;
+  jitterX: number;
+  jitterY: number;
+  jitterZ: number;
   tone: 'pearl' | 'shell' | 'star';
   size: number;
   phase: number;
@@ -57,15 +71,14 @@ interface StagePose {
 
 const PAGE_STAGE_POSE: Record<PageId, StagePose> = {
   landing: { offsetX: -0.44, offsetY: 0.04, rotY: 0.0, rotX: -0.03, scale: 1.72, opacity: 0.9 },
-  chat: { offsetX: -0.48, offsetY: 0.06, rotY: 3.14, rotX: 0.02, scale: 1.45, opacity: 0.34 },
-  workspace: { offsetX: 0.46, offsetY: 0.05, rotY: 6.28, rotX: -0.02, scale: 1.4, opacity: 0.28 },
-  word: { offsetX: 0.48, offsetY: 0.06, rotY: 7.0, rotX: -0.02, scale: 1.32, opacity: 0.22 },
-  slides: { offsetX: 0.48, offsetY: 0.05, rotY: 7.4, rotX: -0.02, scale: 1.32, opacity: 0.2 },
-  study: { offsetX: 0.48, offsetY: 0.04, rotY: 7.6, rotX: -0.01, scale: 1.3, opacity: 0.26 },
-  piano: { offsetX: 0.46, offsetY: 0.02, rotY: 7.72, rotX: 0.01, scale: 1.32, opacity: 0.24 },
-  translator: { offsetX: 0.48, offsetY: -0.04, rotY: 7.85, rotX: 0.03, scale: 1.35, opacity: 0.3 },
-  gallery: { offsetX: 0.0, offsetY: 0.0, rotY: 7.85, rotX: 0.0, scale: 1.0, opacity: 0.0 },
-  morph: { offsetX: 0.0, offsetY: 0.0, rotY: 9.42, rotX: 0.04, scale: 1.28, opacity: 1.0 },
+  chat: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: 0.02, scale: 1.38, opacity: 0.42 },
+  workspace: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.02, scale: 1.34, opacity: 0.36 },
+  word: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.02, scale: 1.28, opacity: 0.32 },
+  slides: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.02, scale: 1.28, opacity: 0.3 },
+  study: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.01, scale: 1.3, opacity: 0.36 },
+  piano: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: 0.01, scale: 1.32, opacity: 0.34 },
+  translator: { offsetX: 0.0, offsetY: 0.0, rotY: 3.14, rotX: 0.02, scale: 1.34, opacity: 0.38 },
+  gallery: { offsetX: 0.0, offsetY: 0.0, rotY: 3.14, rotX: 0.0, scale: 1.0, opacity: 0.0 },
   about: { offsetX: -0.4, offsetY: 0.02, rotY: 12.56, rotX: 0.05, scale: 1.48, opacity: 0.86 }
 };
 
@@ -84,13 +97,15 @@ export interface ParticleStageController {
   setForceMode(mode: ForceMode): void;
   setForceRadius(radius: number): void;
   setAutoMorph(enabled: boolean): void;
+  setVisualOptions(opts: ParticleVisualOptions): void;
   onShapeChange(cb: (shape: MorphShape) => void): void;
   destroy(): void;
 }
 
 export function createParticleStage(
   canvas: HTMLCanvasElement,
-  initialTheme: ThemeKey = 'paul'
+  initialTheme: ThemeKey = 'paul',
+  initialOptions: ParticleVisualOptions = {}
 ): ParticleStageController {
   const ctx = canvas.getContext('2d')!;
   const PARTICLE_COUNT = 3600;
@@ -107,10 +122,18 @@ export function createParticleStage(
 
   let themeKey: ThemeKey = initialTheme;
   let page: PageId = 'landing';
-  let morphShape: MorphShape = 'emblem';
-  let forceMode: ForceMode = 'repel';
-  let forceStrength = 115;
-  let autoMorph = false;
+  let bgMode: Bg3dMode = initialOptions.mode ?? 'juno_3d';
+  let customShape: MorphShape = initialOptions.shape ?? 'emblem';
+  let morphShape: MorphShape = bgMode === 'custom_shape' ? customShape : 'emblem';
+  let forceMode: ForceMode = initialOptions.forceMode ?? 'repel';
+  let forceStrength = Math.max(45, Math.min(190, initialOptions.forceRadius ?? 115));
+  let autoMorph = Boolean(initialOptions.autoMorph);
+  let targetUserScale = Math.max(0.5, Math.min(2.0, initialOptions.scale ?? 1.0));
+  let curUserScale = targetUserScale;
+  let targetSpread = Math.max(0.5, Math.min(2.5, initialOptions.spread ?? 1.0));
+  let curSpread = targetSpread;
+  let targetUserOpacity = Math.max(0.15, Math.min(1.0, initialOptions.opacity ?? 0.65));
+  let curUserOpacity = targetUserOpacity;
   let shapeListener: ((s: MorphShape) => void) | null = null;
 
   const pose = {
@@ -357,8 +380,13 @@ export function createParticleStage(
   };
 
   const particles: Particle[] = [];
+  const initList = targets[morphShape] ?? targets.emblem;
   for (let i = 0; i < PARTICLE_COUNT; i++) {
-    const t = targets.emblem[i % targets.emblem.length];
+    const t = initList[i % initList.length];
+    // Deterministic-feel organic unit dispersion vector for Particle Spread slider
+    const a1 = Math.random() * Math.PI * 2;
+    const a2 = (Math.random() - 0.5) * Math.PI;
+    const mag = 16 + Math.random() * 52;
     particles.push({
       x: t.x + (Math.random() - 0.5) * 110,
       y: t.y + (Math.random() - 0.5) * 110,
@@ -369,6 +397,9 @@ export function createParticleStage(
       tx: t.x,
       ty: t.y,
       tz: t.z,
+      jitterX: Math.cos(a1) * Math.cos(a2) * mag,
+      jitterY: Math.sin(a2) * mag,
+      jitterZ: Math.sin(a1) * Math.cos(a2) * mag,
       tone: t.tone,
       size: 1.4 + Math.random() * 1.9,
       phase: Math.random() * Math.PI * 2
@@ -400,7 +431,7 @@ export function createParticleStage(
     pointer.nx = (e.clientX / Math.max(1, W) - 0.5) * 2;
     pointer.ny = (e.clientY / Math.max(1, H) - 0.5) * 2;
     pointer.active = true;
-    const mult = page === 'morph' ? 0.68 : 0.3;
+    const mult = 0.34;
     targetMouseRotY = pointer.nx * mult;
     targetMouseRotX = -pointer.ny * (mult * 0.72);
   };
@@ -409,18 +440,6 @@ export function createParticleStage(
     pointer.active = false;
     targetMouseRotX = 0;
     targetMouseRotY = 0;
-  };
-
-  const onCanvasDown = () => {
-    if (page !== 'morph') return;
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const p = particles[i];
-      const len = Math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z) || 1;
-      const kick = 5.5 + Math.random() * 8;
-      p.vx += (p.x / len) * kick;
-      p.vy += (p.y / len) * kick;
-      p.vz += (p.z / len) * kick;
-    }
   };
 
   function resize() {
@@ -453,11 +472,12 @@ export function createParticleStage(
     lastTime = now;
     const tSec = now * 0.001;
 
-    if (autoMorph && page === 'morph' && !reducedMotion) {
+    if (autoMorph && bgMode === 'custom_shape' && !reducedMotion) {
       autoMorphTimer += dt;
-      if (autoMorphTimer > 5.0) {
+      if (autoMorphTimer > 6.5) {
         autoMorphTimer = 0;
         const next = SHAPE_CYCLE[(SHAPE_CYCLE.indexOf(morphShape) + 1) % SHAPE_CYCLE.length];
+        customShape = next;
         applyShapeTargets(next);
       }
     }
@@ -469,6 +489,10 @@ export function createParticleStage(
     pose.curBaseRotY += (pose.targetBaseRotY - pose.curBaseRotY) * 0.055;
     pose.curBaseRotX += (pose.targetBaseRotX - pose.curBaseRotX) * 0.055;
     pose.curOpacity += (pose.targetOpacity - pose.curOpacity) * 0.065;
+
+    curUserScale += (targetUserScale - curUserScale) * 0.085;
+    curSpread += (targetSpread - curSpread) * 0.085;
+    curUserOpacity += (targetUserOpacity - curUserOpacity) * 0.085;
 
     mouseRotY += (targetMouseRotY - mouseRotY) * 0.06;
     mouseRotX += (targetMouseRotX - mouseRotX) * 0.06;
@@ -488,16 +512,26 @@ export function createParticleStage(
     ctx.clearRect(0, 0, W, H);
     const cx = W * (0.5 + pose.curX);
     const cy = H * (0.5 + pose.curY);
-    const baseScale = (Math.min(W, H) / 560) * pose.curScale;
+    const baseScale = (Math.min(W, H) / 560) * pose.curScale * curUserScale;
+    // Spread controls both radial separation and organic particle dispersion
+    const radialSpread = 0.72 + curSpread * 0.28;
+    const scatterSpread = Math.max(0, curSpread - 1.0) * 1.15;
+    const opacityMult =
+      page === 'landing' || page === 'about'
+        ? Math.min(1.0, pose.curOpacity * (0.45 + curUserOpacity * 0.7))
+        : Math.min(1.0, curUserOpacity * (0.42 + pose.curOpacity * 0.55));
     const focal = 640;
-    const forceRadius = page === 'morph' ? forceStrength : 86;
+    const forceRadius = forceStrength;
 
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const p = particles[i];
       const breathe = reducedMotion ? 0 : Math.sin(tSec * 1.35 + p.phase) * 1.8;
-      p.vx += (p.tx * baseScale - p.x) * 0.068;
-      p.vy += ((p.ty + breathe) * baseScale - p.y) * 0.068;
-      p.vz += (p.tz * baseScale - p.z) * 0.068;
+      const gx = (p.tx * radialSpread + p.jitterX * scatterSpread) * baseScale;
+      const gy = ((p.ty + breathe) * radialSpread + p.jitterY * scatterSpread) * baseScale;
+      const gz = (p.tz * radialSpread + p.jitterZ * scatterSpread) * baseScale;
+      p.vx += (gx - p.x) * 0.068;
+      p.vy += (gy - p.y) * 0.068;
+      p.vz += (gz - p.z) * 0.068;
 
       const rx1 = p.x * cosY - p.z * sinY;
       const rz1 = p.x * sinY + p.z * cosY;
@@ -513,15 +547,15 @@ export function createParticleStage(
         const distSq = dx * dx + dy * dy;
         if (distSq < forceRadius * forceRadius && distSq > 1) {
           const dist = Math.sqrt(distSq);
-          const strength = (1 - dist / forceRadius) * (page === 'morph' ? 4.1 : 1.7);
+          const strength = (1 - dist / forceRadius) * 2.1;
           let fx = (dx / dist) * strength;
           let fy = (dy / dist) * strength;
           let fz = strength;
-          if (forceMode === 'attract' && page === 'morph') {
+          if (forceMode === 'attract') {
             fx = -fx * 0.85;
             fy = -fy * 0.85;
             fz = -fz * 0.5;
-          } else if (forceMode === 'vortex' && page === 'morph') {
+          } else if (forceMode === 'vortex') {
             const tx = -dy / dist;
             const ty = dx / dist;
             fx = (tx * 1.15 + (dx / dist) * 0.25) * strength;
@@ -545,7 +579,7 @@ export function createParticleStage(
         sy,
         rz2,
         drawSize: Math.max(2.0, p.size * persp * 3.9),
-        depthAlpha: Math.max(0.16, Math.min(1, (persp - 0.54) * 1.45)) * pose.curOpacity,
+        depthAlpha: Math.max(0.08, Math.min(1, (persp - 0.54) * 1.45)) * opacityMult,
         tone: p.tone
       };
     }
@@ -624,7 +658,6 @@ export function createParticleStage(
   window.addEventListener('resize', resize);
   window.addEventListener('pointermove', onPointerMove, { passive: true });
   window.addEventListener('pointerleave', onPointerLeave);
-  canvas.addEventListener('pointerdown', onCanvasDown);
   document.addEventListener('visibilitychange', onVisibilityChange);
   startLoop();
 
@@ -641,7 +674,6 @@ export function createParticleStage(
           rafId = 0;
         }
         ctx.clearRect(0, 0, W, H);
-        document.body.classList.remove('morph-interactive');
         return;
       }
       const p = PAGE_STAGE_POSE[nextPage] ?? PAGE_STAGE_POSE.landing;
@@ -651,9 +683,9 @@ export function createParticleStage(
       pose.targetBaseRotY = p.rotY;
       pose.targetBaseRotX = p.rotX;
       pose.targetOpacity = p.opacity;
-      document.body.classList.toggle('morph-interactive', nextPage === 'morph');
-      if (nextPage !== 'morph' && morphShape !== 'emblem') {
-        applyShapeTargets('emblem');
+      const desiredShape: MorphShape = bgMode === 'custom_shape' ? customShape : 'emblem';
+      if (morphShape !== desiredShape) {
+        applyShapeTargets(desiredShape);
       }
       startLoop();
     },
@@ -670,28 +702,65 @@ export function createParticleStage(
     },
     setShape(shape: MorphShape) {
       autoMorphTimer = 0;
-      applyShapeTargets(shape);
+      customShape = shape;
+      if (bgMode === 'custom_shape') {
+        applyShapeTargets(shape);
+      }
     },
     setForceMode(mode: ForceMode) {
       forceMode = mode;
     },
     setForceRadius(radius: number) {
-      forceStrength = radius;
+      forceStrength = Math.max(45, Math.min(190, radius));
     },
     setAutoMorph(enabled: boolean) {
       autoMorph = enabled;
       autoMorphTimer = 0;
+    },
+    setVisualOptions(opts: ParticleVisualOptions) {
+      if (opts.mode !== undefined) {
+        bgMode = opts.mode;
+      }
+      if (opts.shape !== undefined) {
+        customShape = opts.shape;
+      }
+      if (opts.scale !== undefined && Number.isFinite(opts.scale)) {
+        targetUserScale = Math.max(0.5, Math.min(2.0, opts.scale));
+      }
+      if (opts.spread !== undefined && Number.isFinite(opts.spread)) {
+        targetSpread = Math.max(0.5, Math.min(2.5, opts.spread));
+      }
+      if (opts.opacity !== undefined && Number.isFinite(opts.opacity)) {
+        targetUserOpacity = Math.max(0.15, Math.min(1.0, opts.opacity));
+      }
+      if (opts.forceMode !== undefined) {
+        forceMode = opts.forceMode;
+      }
+      if (opts.forceRadius !== undefined && Number.isFinite(opts.forceRadius)) {
+        forceStrength = Math.max(45, Math.min(190, opts.forceRadius));
+      }
+      if (opts.autoMorph !== undefined) {
+        autoMorph = opts.autoMorph;
+        autoMorphTimer = 0;
+      }
+      const desiredShape: MorphShape = bgMode === 'custom_shape' ? customShape : 'emblem';
+      if (morphShape !== desiredShape) {
+        applyShapeTargets(desiredShape);
+      }
     },
     onShapeChange(cb: (shape: MorphShape) => void) {
       shapeListener = cb;
     },
     destroy() {
       destroyed = true;
-      if (rafId) cancelAnimationFrame(rafId);
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      ctx.clearRect(0, 0, W, H);
       window.removeEventListener('resize', resize);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerleave', onPointerLeave);
-      canvas.removeEventListener('pointerdown', onCanvasDown);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.body.classList.remove('morph-interactive');
     }

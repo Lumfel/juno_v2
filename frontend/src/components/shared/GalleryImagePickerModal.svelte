@@ -25,19 +25,19 @@
       role="dialog"
       aria-modal="true"
       tabindex="-1"
-      aria-label="Insert from 3D Gallery"
+      aria-label="Insert from Juno Gallery"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.key === 'Escape' && onClose()}
     >
       <div class="modal-head hairline-b">
         <div>
-          <h3 class="modal-title font-juno-serif">Insert from 3D Gallery</h3>
+          <h3 class="modal-title font-juno-serif">Insert from Juno Gallery</h3>
           <p class="modal-sub">{subtitle}</p>
         </div>
         <button type="button" class="close-x inner-fill" onclick={onClose} aria-label="Close gallery picker">×</button>
       </div>
       {#if items.length === 0}
-        <p class="modal-empty">No uploaded artworks in gallery/ yet. Upload an image or hang pieces in the 3D Gallery.</p>
+        <p class="modal-empty">No uploaded artworks in gallery/ yet. Upload an image or hang pieces in Juno Gallery.</p>
       {:else}
         <div class="gal-grid">
           {#each items as item (item.id)}

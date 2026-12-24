@@ -7,6 +7,7 @@
  */
 
 import type { ElementAnim, SlideElement } from '../../lib/bridge';
+import type { ThemeKey } from '../../lib/themes';
 
 export type AnimCategory = 'none' | 'entrance' | 'emphasis' | 'exit';
 
@@ -78,6 +79,13 @@ export interface SlideMediaItem {
   anim?: ElementAnimConfig;
 }
 
+export interface SlideSectionDivider {
+  id: string;
+  title: string;
+  startSlideId: string;
+  collapsed: boolean;
+}
+
 export interface DeckExtendedMeta {
   /** Keyed by element id */
   anims: Record<string, ElementAnimConfig>;
@@ -85,10 +93,14 @@ export interface DeckExtendedMeta {
   crops: Record<string, ImageCropRect>;
   /** Keyed by slide id */
   mediaBySlide: Record<string, SlideMediaItem[]>;
+  /** Collapsible section dividers in thumbnail strip */
+  sections?: SlideSectionDivider[];
+  /** Selected Juno theme under Design -> Juno Themes subsection ('follow' tracks app theme) */
+  junoThemeOverride?: ThemeKey | 'follow';
 }
 
 export function emptyDeckMeta(): DeckExtendedMeta {
-  return { anims: {}, crops: {}, mediaBySlide: {} };
+  return { anims: {}, crops: {}, mediaBySlide: {}, sections: [], junoThemeOverride: 'follow' };
 }
 
 function storageKey(deckId: number): string {
@@ -104,7 +116,9 @@ export function loadDeckMeta(deckId: number | null): DeckExtendedMeta {
     return {
       anims: parsed.anims && typeof parsed.anims === 'object' ? parsed.anims : {},
       crops: parsed.crops && typeof parsed.crops === 'object' ? parsed.crops : {},
-      mediaBySlide: parsed.mediaBySlide && typeof parsed.mediaBySlide === 'object' ? parsed.mediaBySlide : {}
+      mediaBySlide: parsed.mediaBySlide && typeof parsed.mediaBySlide === 'object' ? parsed.mediaBySlide : {},
+      sections: Array.isArray(parsed.sections) ? parsed.sections : [],
+      junoThemeOverride: parsed.junoThemeOverride ?? 'follow'
     };
   } catch {
     return emptyDeckMeta();

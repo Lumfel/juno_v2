@@ -61,6 +61,8 @@ export interface SlideElement {
   h: number;
   z: number;
   rotation: number;
+  flip_h?: boolean;
+  flip_v?: boolean;
   opacity: number;
   locked: boolean;
   shadow?: boolean;
@@ -78,6 +80,7 @@ export interface SlideElement {
   bg_color?: string;
   align?: 'left' | 'center' | 'right';
   bullets?: boolean;
+  auto_fit?: boolean;
   role?: string;
   // Image properties
   src_kind?: 'gallery' | 'media';

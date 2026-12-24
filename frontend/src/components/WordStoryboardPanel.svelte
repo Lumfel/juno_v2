@@ -25,6 +25,19 @@
     image_filename: string;
     image_src_kind: '' | 'media' | 'gallery';
     image_fit: 'cover' | 'contain';
+    char_role: string;
+    char_arc: string;
+    char_traits: string;
+  }
+
+  export interface StoryboardGroup {
+    id: string;
+    title: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    color: string;
   }
 
   export interface StoryboardEdge {
@@ -44,6 +57,7 @@
   export interface StoryboardGraph {
     scenes: StoryboardNode[];
     edges: StoryboardEdge[];
+    groups: StoryboardGroup[];
     viewport: StoryboardViewport;
   }
 
@@ -103,7 +117,35 @@
         node_type: nodeType,
         image_filename: imgFile,
         image_src_kind: imgKind,
-        image_fit: imgFit
+        image_fit: imgFit,
+        char_role: String(rec.char_role || ''),
+        char_arc: String(rec.char_arc || ''),
+        char_traits: String(rec.char_traits || '')
+      });
+    });
+
+    const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
+    const groups: StoryboardGroup[] = [];
+    const groupIds = new Set<string>();
+    rawGroups.forEach((g, idx) => {
+      if (!g || typeof g !== 'object') return;
+      const rec = g as Record<string, unknown>;
+      const id = String(rec.id || `grp_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`);
+      if (groupIds.has(id)) return;
+      groupIds.add(id);
+      const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? rec.x : 40 + idx * 420;
+      const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? rec.y : 30;
+      const w = typeof rec.w === 'number' && Number.isFinite(rec.w) ? Math.max(280, Math.min(3200, rec.w)) : 680;
+      const h = typeof rec.h === 'number' && Number.isFinite(rec.h) ? Math.max(240, Math.min(2400, rec.h)) : 460;
+      const color = typeof rec.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.color) ? rec.color : '#6366F1';
+      groups.push({
+        id,
+        title: String(rec.title || `Act ${idx + 1}`),
+        x,
+        y,
+        w,
+        h,
+        color
       });
     });
 
@@ -138,6 +180,7 @@
     return {
       scenes,
       edges,
+      groups,
       viewport: { x: vpX, y: vpY, zoom: vpZoom }
     };
   }
@@ -152,24 +195,46 @@
   interface Props {
     graph: StoryboardGraph;
     headingOptions: StoryboardHeadingOption[];
+    documentPlainText?: string;
     onChange: (next: StoryboardGraph) => void;
     onJumpAnchor: (anchorText: string) => void;
     onSendToComment: (node: StoryboardNode) => void;
+    onCycleMention?: (charName: string) => void;
     onNotify: (msg: string) => void;
     onClose: () => void;
   }
 
-  let { graph, headingOptions, onChange, onJumpAnchor, onSendToComment, onNotify, onClose }: Props = $props();
+  let {
+    graph,
+    headingOptions,
+    documentPlainText = '',
+    onChange,
+    onJumpAnchor,
+    onSendToComment,
+    onCycleMention,
+    onNotify,
+    onClose
+  }: Props = $props();
+
+  type FilterKey = 'all' | 'scene' | 'character' | 'plot_beat' | 'unlinked';
 
   const NODE_W = 286;
   const PORT_Y_OFFSET = 54;
-  const EST_NODE_H = 310;
+  const EST_NODE_H = 330;
   const MIN_ZOOM = 0.3;
   const MAX_ZOOM = 1.8;
+  const MIN_GROUP_W = 300;
+  const MIN_GROUP_H = 240;
 
   let canvasEl = $state<HTMLDivElement | null>(null);
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let uploadTargetNodeId = $state<string | null>(null);
+  let canvasSize = $state({ w: 960, h: 600 });
+
+  // View mode & filter
+  let viewMode = $state<'canvas' | 'timeline'>('canvas');
+  let activeFilter = $state<FilterKey>('all');
+  let showMinimap = $state(true);
 
   // Local viewport mirrors graph.viewport for 60fps smooth pan/zoom without flooding DB saves on every mousemove
   let vp = $state<StoryboardViewport>({ x: 0, y: 0, zoom: 1 });
@@ -197,6 +262,25 @@
     liveX: number;
     liveY: number;
   } | null>(null);
+  let draggingGroup = $state<{
+    groupId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    dx: number;
+    dy: number;
+    memberIds: string[];
+  } | null>(null);
+  let resizingGroup = $state<{
+    groupId: string;
+    startClientX: number;
+    startClientY: number;
+    origW: number;
+    origH: number;
+    liveW: number;
+    liveH: number;
+  } | null>(null);
   let connecting = $state<{
     sourceId: string;
     startX: number;
@@ -217,16 +301,212 @@
   let galleryTargetNodeId = $state<string | null>(null);
   let galleryItems = $state<GalleryItem[]>([]);
 
+  const groupsList = $derived.by(() => graph.groups || []);
   const selectedEdge = $derived.by(() => graph.edges.find((e) => e.id === selectedEdgeId) || null);
-  const linkedCount = $derived.by(() => graph.scenes.filter((s) => s.section_anchor.trim().length > 0).length);
 
-  // Helper: live node position (reflects in-flight drag immediately)
+  // Type filter counts and visible subsets
+  const filterCounts = $derived.by(() => {
+    let scene = 0;
+    let character = 0;
+    let plot_beat = 0;
+    let unlinked = 0;
+    for (const n of graph.scenes) {
+      if (n.node_type === 'scene') scene += 1;
+      else if (n.node_type === 'character') character += 1;
+      else if (n.node_type === 'plot_beat') plot_beat += 1;
+      if (!n.section_anchor.trim()) unlinked += 1;
+    }
+    return { all: graph.scenes.length, scene, character, plot_beat, unlinked };
+  });
+
+  const filteredScenes = $derived.by(() => {
+    if (activeFilter === 'all') return graph.scenes;
+    if (activeFilter === 'unlinked') return graph.scenes.filter((n) => !n.section_anchor.trim());
+    return graph.scenes.filter((n) => n.node_type === activeFilter);
+  });
+
+  const visibleNodeIdSet = $derived.by(() => new Set(filteredScenes.map((n) => n.id)));
+
+  const filteredEdges = $derived.by(() =>
+    graph.edges.filter((e) => visibleNodeIdSet.has(e.source_id) && visibleNodeIdSet.has(e.target_id))
+  );
+
+  // Live Character mention counts against active Word document plain text
+  const characterMentionMap = $derived.by(() => {
+    const counts = new Map<string, number>();
+    const plain = documentPlainText || '';
+    if (!plain.trim()) return counts;
+    for (const n of graph.scenes) {
+      if (n.node_type !== 'character') continue;
+      const name = n.title.trim();
+      if (name.length < 2) {
+        counts.set(n.id, 0);
+        continue;
+      }
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`\\b${esc}\\b`, 'gi');
+      let c = 0;
+      while (re.exec(plain) !== null) {
+        c += 1;
+        if (c > 9999) break;
+      }
+      counts.set(n.id, c);
+    }
+    return counts;
+  });
+
+  // Sequenced horizontal timeline order (topological depth + left-to-right x tie-break)
+  const timelineNodes = $derived.by(() => {
+    const nodes = filteredScenes;
+    if (nodes.length <= 1) return nodes;
+    const idSet = new Set(nodes.map((n) => n.id));
+    const inDeg = new Map<string, number>();
+    const adj = new Map<string, string[]>();
+    for (const n of nodes) {
+      inDeg.set(n.id, 0);
+      adj.set(n.id, []);
+    }
+    for (const e of graph.edges) {
+      if (!idSet.has(e.source_id) || !idSet.has(e.target_id)) continue;
+      adj.get(e.source_id)?.push(e.target_id);
+      inDeg.set(e.target_id, (inDeg.get(e.target_id) || 0) + 1);
+    }
+    const depth = new Map<string, number>();
+    const q: string[] = [];
+    for (const n of nodes) {
+      if ((inDeg.get(n.id) || 0) === 0) {
+        depth.set(n.id, 0);
+        q.push(n.id);
+      }
+    }
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      const d = depth.get(cur) || 0;
+      for (const nxt of adj.get(cur) || []) {
+        depth.set(nxt, Math.max(depth.get(nxt) ?? 0, d + 1));
+        const rem = (inDeg.get(nxt) || 1) - 1;
+        inDeg.set(nxt, rem);
+        if (rem === 0) q.push(nxt);
+      }
+    }
+    return [...nodes].sort((a, b) => {
+      const da = depth.has(a.id) ? depth.get(a.id)! : 999;
+      const db = depth.has(b.id) ? depth.get(b.id)! : 999;
+      if (da !== db) return da - db;
+      if (Math.abs(a.x - b.x) > 40) return a.x - b.x;
+      return a.y - b.y;
+    });
+  });
+
+  // Helper: live node position (reflects in-flight node OR group drag immediately)
   function getNodePos(node: StoryboardNode): { x: number; y: number } {
     if (draggingNode && draggingNode.nodeId === node.id) {
       return { x: draggingNode.liveX, y: draggingNode.liveY };
     }
+    if (draggingGroup && draggingGroup.memberIds.includes(node.id)) {
+      return { x: Math.round(node.x + draggingGroup.dx), y: Math.round(node.y + draggingGroup.dy) };
+    }
     return { x: node.x, y: node.y };
   }
+
+  function getGroupRect(g: StoryboardGroup): { x: number; y: number; w: number; h: number } {
+    const x = draggingGroup && draggingGroup.groupId === g.id ? Math.round(draggingGroup.origX + draggingGroup.dx) : g.x;
+    const y = draggingGroup && draggingGroup.groupId === g.id ? Math.round(draggingGroup.origY + draggingGroup.dy) : g.y;
+    const w = resizingGroup && resizingGroup.groupId === g.id ? resizingGroup.liveW : g.w;
+    const h = resizingGroup && resizingGroup.groupId === g.id ? resizingGroup.liveH : g.h;
+    return { x, y, w, h };
+  }
+
+  function nodesInsideGroup(g: StoryboardGroup): StoryboardNode[] {
+    const r = getGroupRect(g);
+    return graph.scenes.filter((n) => {
+      const p = getNodePos(n);
+      const cx = p.x + NODE_W / 2;
+      const cy = p.y + 120;
+      return cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h;
+    });
+  }
+
+  function enclosingGroupForNode(node: StoryboardNode): StoryboardGroup | null {
+    const cx = node.x + NODE_W / 2;
+    const cy = node.y + 120;
+    for (const g of groupsList) {
+      if (cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h) {
+        return g;
+      }
+    }
+    return null;
+  }
+
+  // Mini-Map world bounds & coordinate mapper
+  const minimapData = $derived.by(() => {
+    const W = 186;
+    const H = 114;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of graph.scenes) {
+      const p = getNodePos(n);
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + NODE_W);
+      maxY = Math.max(maxY, p.y + EST_NODE_H);
+    }
+    for (const g of groupsList) {
+      const r = getGroupRect(g);
+      minX = Math.min(minX, r.x);
+      minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.w);
+      maxY = Math.max(maxY, r.y + r.h);
+    }
+    // Include current viewport in bounds so viewport frame stays visible
+    const vpWorldX = -vp.x / vp.zoom;
+    const vpWorldY = -vp.y / vp.zoom;
+    const vpWorldW = canvasSize.w / vp.zoom;
+    const vpWorldH = canvasSize.h / vp.zoom;
+    if (!Number.isFinite(minX)) {
+      minX = vpWorldX;
+      minY = vpWorldY;
+      maxX = vpWorldX + vpWorldW;
+      maxY = vpWorldY + vpWorldH;
+    } else {
+      minX = Math.min(minX, vpWorldX);
+      minY = Math.min(minY, vpWorldY);
+      maxX = Math.max(maxX, vpWorldX + vpWorldW);
+      maxY = Math.max(maxY, vpWorldY + vpWorldH);
+    }
+    const pad = 120;
+    minX -= pad;
+    minY -= pad;
+    maxX += pad;
+    maxY += pad;
+    const spanW = Math.max(400, maxX - minX);
+    const spanH = Math.max(260, maxY - minY);
+    const scale = Math.min((W - 12) / spanW, (H - 12) / spanH);
+    const offX = (W - spanW * scale) / 2;
+    const offY = (H - spanH * scale) / 2;
+    const toMini = (wx: number, wy: number) => ({
+      x: offX + (wx - minX) * scale,
+      y: offY + (wy - minY) * scale
+    });
+    return {
+      W,
+      H,
+      minX,
+      minY,
+      scale,
+      offX,
+      offY,
+      toMini,
+      vpRect: {
+        x: offX + (vpWorldX - minX) * scale,
+        y: offY + (vpWorldY - minY) * scale,
+        w: Math.max(10, vpWorldW * scale),
+        h: Math.max(8, vpWorldH * scale)
+      }
+    };
+  });
 
   function screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
     const rect = canvasEl?.getBoundingClientRect();
@@ -279,8 +559,330 @@
     onChange({
       scenes: next.scenes ?? graph.scenes,
       edges: next.edges ?? graph.edges,
+      groups: next.groups ?? groupsList,
       viewport: { ...mergedVp }
     });
+  }
+
+  // Group Frame CRUD (Act / Chapter clustering)
+  const ACT_NAMES = ['Act I', 'Act II', 'Act III', 'Chapter 1', 'Chapter 2', 'Chapter 3'];
+  const GROUP_COLORS = ['#6366F1', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6'];
+
+  function addGroupFrame() {
+    const rect = canvasEl?.getBoundingClientRect();
+    const idx = groupsList.length;
+    let x = 40 + idx * 420;
+    let y = 30;
+    if (rect) {
+      const center = screenToWorld(rect.left + rect.width * 0.5, rect.top + rect.height * 0.45);
+      x = Math.round(center.x - 340 + (idx % 3) * 28);
+      y = Math.round(center.y - 230 + (idx % 3) * 28);
+    }
+    const nextGroup: StoryboardGroup = {
+      id: `grp_${Date.now().toString(36)}_${idx + 1}`,
+      title: ACT_NAMES[idx] ?? `Act ${idx + 1}`,
+      x,
+      y,
+      w: 680,
+      h: 460,
+      color: GROUP_COLORS[idx % GROUP_COLORS.length]
+    };
+    commitGraph({ groups: [...groupsList, nextGroup] });
+    onNotify(`Added "${nextGroup.title}" group frame — drag its header to move enclosed nodes together.`);
+  }
+
+  function updateGroup(groupId: string, patch: Partial<StoryboardGroup>) {
+    commitGraph({
+      groups: groupsList.map((g) => (g.id === groupId ? { ...g, ...patch } : g))
+    });
+  }
+
+  function deleteGroup(groupId: string) {
+    commitGraph({
+      groups: groupsList.filter((g) => g.id !== groupId)
+    });
+  }
+
+  function startGroupDrag(e: PointerEvent, g: StoryboardGroup) {
+    if (e.button !== 0 || spacePressed) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, button, .cp-wrap')) return;
+    e.stopPropagation();
+    const enclosed = nodesInsideGroup(g).map((n) => n.id);
+    draggingGroup = {
+      groupId: g.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: g.x,
+      origY: g.y,
+      dx: 0,
+      dy: 0,
+      memberIds: enclosed
+    };
+  }
+
+  function startGroupResize(e: PointerEvent, g: StoryboardGroup) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    resizingGroup = {
+      groupId: g.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origW: g.w,
+      origH: g.h,
+      liveW: g.w,
+      liveH: g.h
+    };
+  }
+
+  function swapTimelineOrder(nodeId: string, dir: -1 | 1) {
+    const ordered = timelineNodes;
+    const idx = ordered.findIndex((n) => n.id === nodeId);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ordered.length) return;
+    const a = ordered[idx];
+    const b = ordered[targetIdx];
+    const nextScenes = graph.scenes.map((n) => {
+      if (n.id === a.id) return { ...n, x: b.x, y: b.y };
+      if (n.id === b.id) return { ...n, x: a.x, y: a.y };
+      return n;
+    });
+    commitGraph({ scenes: nextScenes });
+  }
+
+  function handleMinimapPointerDown(e: PointerEvent) {
+    e.stopPropagation();
+    const svg = e.currentTarget as SVGSVGElement;
+    const rect = svg.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const mm = minimapData;
+    const wx = mm.minX + (mx - mm.offX) / mm.scale;
+    const wy = mm.minY + (my - mm.offY) / mm.scale;
+    vp = {
+      ...vp,
+      x: Math.round(canvasSize.w / 2 - wx * vp.zoom),
+      y: Math.round(canvasSize.h / 2 - wy * vp.zoom)
+    };
+    commitGraph({ viewport: vp });
+  }
+
+  // Offline Vector SVG & Raster PNG Export (zero base64 stored in SQLite)
+  function escapeXml(s: string): string {
+    return s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      if (!cur) {
+        cur = w;
+      } else if (cur.length + 1 + w.length <= maxChars) {
+        cur += ' ' + w;
+      } else {
+        lines.push(cur);
+        cur = w;
+        if (lines.length >= maxLines - 1) break;
+      }
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    return lines;
+  }
+
+  function buildStoryboardSvg(): { svg: string; width: number; height: number } {
+    const cs = getComputedStyle(document.documentElement);
+    const bgHex = cs.getPropertyValue('--bg').trim() || '#141720';
+    const panelHex = cs.getPropertyValue('--panel').trim() || '#1e2230';
+    const inkHex = cs.getPropertyValue('--ink').trim() || '#f1f5f9';
+    const mutedHex = cs.getPropertyValue('--muted').trim() || '#94a3b8';
+    const accentHex = cs.getPropertyValue('--accent').trim() || '#60a5fa';
+
+    const nodes = filteredScenes;
+    const edges = filteredEdges;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of nodes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + NODE_W);
+      maxY = Math.max(maxY, n.y + 230);
+    }
+    for (const g of groupsList) {
+      minX = Math.min(minX, g.x);
+      minY = Math.min(minY, g.y);
+      maxX = Math.max(maxX, g.x + g.w);
+      maxY = Math.max(maxY, g.y + g.h);
+    }
+    if (!Number.isFinite(minX)) {
+      minX = 0;
+      minY = 0;
+      maxX = 800;
+      maxY = 500;
+    }
+    const pad = 56;
+    const ox = -minX + pad;
+    const oy = -minY + pad;
+    const width = Math.max(640, Math.round(maxX - minX + pad * 2));
+    const height = Math.max(400, Math.round(maxY - minY + pad * 2));
+
+    const parts: string[] = [];
+    parts.push(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`
+    );
+    parts.push(
+      `<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="${escapeXml(accentHex)}"/></marker></defs>`
+    );
+    parts.push(`<rect x="0" y="0" width="${width}" height="${height}" fill="${escapeXml(bgHex)}"/>`);
+
+    // Groups
+    for (const g of groupsList) {
+      const gx = g.x + ox;
+      const gy = g.y + oy;
+      parts.push(
+        `<rect x="${gx}" y="${gy}" width="${g.w}" height="${g.h}" rx="16" fill="${escapeXml(g.color)}" fill-opacity="0.08" stroke="${escapeXml(g.color)}" stroke-opacity="0.55" stroke-width="2" stroke-dasharray="6 4"/>`
+      );
+      parts.push(
+        `<text x="${gx + 16}" y="${gy + 26}" fill="${escapeXml(g.color)}" font-family="system-ui, sans-serif" font-size="14" font-weight="700">${escapeXml(g.title)}</text>`
+      );
+    }
+
+    // Edges
+    for (const e of edges) {
+      const src = nodes.find((n) => n.id === e.source_id);
+      const dst = nodes.find((n) => n.id === e.target_id);
+      if (!src || !dst) continue;
+      const x1 = src.x + NODE_W + ox;
+      const y1 = src.y + PORT_Y_OFFSET + oy;
+      const x2 = dst.x + ox;
+      const y2 = dst.y + PORT_Y_OFFSET + oy;
+      const col = e.color || accentHex;
+      parts.push(
+        `<path d="${bezierPath(x1, y1, x2, y2)}" fill="none" stroke="${escapeXml(col)}" stroke-width="2.2" marker-end="url(#arr)"/>`
+      );
+      if (e.label.trim()) {
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        const lw = Math.max(46, e.label.length * 7 + 16);
+        parts.push(
+          `<rect x="${mx - lw / 2}" y="${my - 11}" width="${lw}" height="22" rx="11" fill="${escapeXml(panelHex)}" stroke="${escapeXml(col)}" stroke-width="1.2"/>`
+        );
+        parts.push(
+          `<text x="${mx}" y="${my + 4}" text-anchor="middle" fill="${escapeXml(inkHex)}" font-family="system-ui, sans-serif" font-size="11" font-weight="600">${escapeXml(e.label.slice(0, 28))}</text>`
+        );
+      }
+    }
+
+    // Nodes
+    for (const n of nodes) {
+      const nx = n.x + ox;
+      const ny = n.y + oy;
+      const meta = NODE_TYPE_META[n.node_type] ?? NODE_TYPE_META.scene;
+      const col = n.color || meta.color;
+      const cardH = n.node_type === 'character' ? 228 : 196;
+      parts.push(
+        `<rect x="${nx}" y="${ny}" width="${NODE_W}" height="${cardH}" rx="12" fill="${escapeXml(panelHex)}" stroke="${escapeXml(col)}" stroke-opacity="0.55" stroke-width="1.5"/>`
+      );
+      parts.push(`<rect x="${nx}" y="${ny}" width="${NODE_W}" height="6" rx="3" fill="${escapeXml(col)}"/>`);
+      parts.push(
+        `<text x="${nx + 12}" y="${ny + 24}" fill="${escapeXml(col)}" font-family="system-ui, sans-serif" font-size="10" font-weight="700">${escapeXml(meta.label.toUpperCase())}</text>`
+      );
+      parts.push(
+        `<text x="${nx + 12}" y="${ny + 45}" fill="${escapeXml(inkHex)}" font-family="system-ui, sans-serif" font-size="14" font-weight="700">${escapeXml(n.title.slice(0, 34))}</text>`
+      );
+      let cursorY = ny + 66;
+      if (n.node_type === 'character') {
+        const metaLine = [n.char_role && `Role: ${n.char_role}`, n.char_arc && `Arc: ${n.char_arc}`]
+          .filter(Boolean)
+          .join(' · ');
+        if (metaLine) {
+          parts.push(
+            `<text x="${nx + 12}" y="${cursorY}" fill="${escapeXml(accentHex)}" font-family="system-ui, sans-serif" font-size="10.5">${escapeXml(metaLine.slice(0, 42))}</text>`
+          );
+          cursorY += 16;
+        }
+        if (n.char_traits.trim()) {
+          parts.push(
+            `<text x="${nx + 12}" y="${cursorY}" fill="${escapeXml(mutedHex)}" font-family="system-ui, sans-serif" font-size="10">${escapeXml(('Traits: ' + n.char_traits).slice(0, 44))}</text>`
+          );
+          cursorY += 16;
+        }
+      }
+      const lines = wrapLines(n.summary, 38, 4);
+      lines.forEach((line, li) => {
+        parts.push(
+          `<text x="${nx + 12}" y="${cursorY + li * 16}" fill="${escapeXml(mutedHex)}" font-family="system-ui, sans-serif" font-size="11.5">${escapeXml(line)}</text>`
+        );
+      });
+      if (n.section_anchor.trim()) {
+        const matched = headingOptions.find((h) => h.id === n.section_anchor);
+        const secLbl = matched ? matched.text : n.section_anchor;
+        parts.push(
+          `<text x="${nx + 12}" y="${ny + cardH - 14}" fill="${escapeXml(accentHex)}" font-family="system-ui, sans-serif" font-size="10.5">↗ ${escapeXml(secLbl.slice(0, 36))}</text>`
+        );
+      }
+    }
+
+    parts.push('</svg>');
+    return { svg: parts.join('\n'), width, height };
+  }
+
+  function exportStoryboardSvg() {
+    const { svg } = buildStoryboardSvg();
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'juno-storyboard.svg';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify('Exported storyboard as SVG.');
+  }
+
+  function exportStoryboardPng() {
+    const { svg, width, height } = buildStoryboardSvg();
+    const scale = Math.min(2, Math.max(1, 3200 / Math.max(width, height)));
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(width * scale);
+        canvas.height = Math.round(height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.scale(scale, scale);
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob((pngBlob) => {
+          if (!pngBlob) return;
+          const pngUrl = URL.createObjectURL(pngBlob);
+          const a = document.createElement('a');
+          a.href = pngUrl;
+          a.download = 'juno-storyboard.png';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+          onNotify('Exported storyboard as PNG.');
+        }, 'image/png');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      onNotify('PNG export failed — try SVG export.');
+    };
+    img.src = url;
   }
 
   // Node CRUD
@@ -316,7 +918,10 @@
       node_type: nodeType,
       image_filename: '',
       image_src_kind: '',
-      image_fit: 'cover'
+      image_fit: 'cover',
+      char_role: '',
+      char_arc: '',
+      char_traits: ''
     };
     commitGraph({ scenes: [...graph.scenes, nextNode] });
   }
@@ -361,7 +966,10 @@
       node_type: 'scene',
       image_filename: '',
       image_src_kind: '',
-      image_fit: 'cover'
+      image_fit: 'cover',
+      char_role: '',
+      char_arc: '',
+      char_traits: ''
     }));
 
     // Connect sequential newly synced scenes lightly when creating multiple outline scenes
@@ -499,7 +1107,7 @@
   function fitToView(customNodes?: StoryboardNode[]) {
     const nodes = customNodes ?? graph.scenes;
     const rect = canvasEl?.getBoundingClientRect();
-    if (!rect || nodes.length === 0) {
+    if (!rect || (nodes.length === 0 && groupsList.length === 0)) {
       vp = { x: 0, y: 0, zoom: 1 };
       commitGraph({ viewport: vp });
       return;
@@ -514,6 +1122,12 @@
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + NODE_W);
       maxY = Math.max(maxY, n.y + EST_NODE_H);
+    }
+    for (const g of groupsList) {
+      minX = Math.min(minX, g.x);
+      minY = Math.min(minY, g.y);
+      maxX = Math.max(maxX, g.x + g.w);
+      maxY = Math.max(maxY, g.y + g.h);
     }
 
     const pad = 64;
@@ -553,8 +1167,14 @@
   function handleCanvasPointerDown(e: PointerEvent) {
     // Middle click, Space+click, or left-click directly on empty canvas surface starts pan
     const target = e.target as HTMLElement | null;
-    const clickedOnCard = Boolean(target?.closest('.sb-node-card') || target?.closest('.edge-popover'));
-    const shouldPan = e.button === 1 || (spacePressed && e.button === 0) || (!clickedOnCard && e.button === 0);
+    const clickedOnInteractive = Boolean(
+      target?.closest('.sb-node-card') ||
+        target?.closest('.edge-popover') ||
+        target?.closest('.sb-group-head') ||
+        target?.closest('.sb-group-resize') ||
+        target?.closest('.sb-minimap')
+    );
+    const shouldPan = e.button === 1 || (spacePressed && e.button === 0) || (!clickedOnInteractive && e.button === 0);
 
     if (!shouldPan) return;
     if (e.button === 1) e.preventDefault();
@@ -653,6 +1273,24 @@
       return;
     }
 
+    if (draggingGroup) {
+      const dx = (e.clientX - draggingGroup.startClientX) / vp.zoom;
+      const dy = (e.clientY - draggingGroup.startClientY) / vp.zoom;
+      draggingGroup = { ...draggingGroup, dx, dy };
+      return;
+    }
+
+    if (resizingGroup) {
+      const dw = (e.clientX - resizingGroup.startClientX) / vp.zoom;
+      const dh = (e.clientY - resizingGroup.startClientY) / vp.zoom;
+      resizingGroup = {
+        ...resizingGroup,
+        liveW: Math.max(MIN_GROUP_W, Math.round(resizingGroup.origW + dw)),
+        liveH: Math.max(MIN_GROUP_H, Math.round(resizingGroup.origH + dh))
+      };
+      return;
+    }
+
     if (connecting) {
       const pt = screenToWorld(e.clientX, e.clientY);
       // Detect hover over any target node card or input port
@@ -679,6 +1317,30 @@
       draggingNode = null;
       if (finished.liveX !== finished.origX || finished.liveY !== finished.origY) {
         updateNode(finished.nodeId, { x: finished.liveX, y: finished.liveY });
+      }
+    }
+    if (draggingGroup) {
+      const dg = draggingGroup;
+      draggingGroup = null;
+      const rdx = Math.round(dg.dx);
+      const rdy = Math.round(dg.dy);
+      if (rdx !== 0 || rdy !== 0) {
+        const memSet = new Set(dg.memberIds);
+        const nextGroups = groupsList.map((g) =>
+          g.id === dg.groupId ? { ...g, x: dg.origX + rdx, y: dg.origY + rdy } : g
+        );
+        const nextScenes =
+          memSet.size > 0
+            ? graph.scenes.map((n) => (memSet.has(n.id) ? { ...n, x: n.x + rdx, y: n.y + rdy } : n))
+            : graph.scenes;
+        commitGraph({ groups: nextGroups, scenes: nextScenes });
+      }
+    }
+    if (resizingGroup) {
+      const rg = resizingGroup;
+      resizingGroup = null;
+      if (rg.liveW !== rg.origW || rg.liveH !== rg.origH) {
+        updateGroup(rg.groupId, { w: rg.liveW, h: rg.liveH });
       }
     }
     if (connecting) {
@@ -793,11 +1455,20 @@
     galleryTargetNodeId = null;
   }
 
+  function updateCanvasMetrics() {
+    const rect = canvasEl?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      canvasSize = { w: Math.round(rect.width), h: Math.round(rect.height) };
+    }
+  }
+
   onMount(() => {
+    updateCanvasMetrics();
     window.addEventListener('pointermove', handleWindowPointerMove);
     window.addEventListener('pointerup', handleWindowPointerUp);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('resize', updateCanvasMetrics);
   });
 
   onDestroy(() => {
@@ -806,6 +1477,7 @@
     window.removeEventListener('pointerup', handleWindowPointerUp);
     window.removeEventListener('keydown', handleKeyDown);
     window.removeEventListener('keyup', handleKeyUp);
+    window.removeEventListener('resize', updateCanvasMetrics);
   });
 </script>
 
@@ -813,47 +1485,98 @@
   <!-- Compact Theme-Reflective Toolbar -->
   <header class="sb-toolbar hairline-b">
     <div class="sb-tb-left">
-      <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')} title="Add a new Storyboard Scene node">
-        + Add Node
+      <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')} title="Add a new Storyboard node">
+        + Node
+      </button>
+      <button type="button" class="sb-tb-btn inner-fill" onclick={addGroupFrame} title="Add a draggable Act / Chapter group frame">
+        + Group
       </button>
       <button
         type="button"
         class="sb-tb-btn inner-fill"
         onclick={syncFromOutline}
-        title="Auto-create missing Scene nodes from Word H1/H2 headings (preserves existing nodes and positions)"
+        title="Auto-create missing Scene nodes from Word H1/H2 headings"
       >
-        Sync from Outline
+        Sync Outline
       </button>
-      <button type="button" class="sb-tb-btn inner-fill" onclick={autoLayoutNodes} title="Arrange connected nodes neatly left-to-right">
-        Auto-Layout
-      </button>
-      <button type="button" class="sb-tb-btn inner-fill" onclick={() => fitToView()} title="Fit all nodes into view">
-        Fit View
-      </button>
-      <span class="sb-stats" title="Nodes, Bezier connections, and linked Word sections">
-        {graph.scenes.length} nodes · {graph.edges.length} links · {linkedCount} linked
-      </span>
+
+      <!-- Canvas <-> Horizontal Timeline Toggle -->
+      <div class="sb-seg inner-fill" role="group" aria-label="Storyboard view mode">
+        <button
+          type="button"
+          class="sb-seg-btn"
+          class:active={viewMode === 'canvas'}
+          onclick={() => {
+            viewMode = 'canvas';
+            requestAnimationFrame(updateCanvasMetrics);
+          }}
+          title="Freeform Bezier node canvas"
+        >
+          Canvas
+        </button>
+        <button
+          type="button"
+          class="sb-seg-btn"
+          class:active={viewMode === 'timeline'}
+          onclick={() => (viewMode = 'timeline')}
+          title="Sequenced horizontal plot timeline"
+        >
+          Timeline
+        </button>
+      </div>
     </div>
 
-    <div class="sb-tb-center">
-      <span class="sb-hint">Middle-drag or Space+drag to pan · Drag ports to connect</span>
+    <!-- Type Filter Buttons -->
+    <div class="sb-tb-center" role="group" aria-label="Filter storyboard nodes">
+      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'all'} onclick={() => (activeFilter = 'all')} title="Show all nodes">
+        All <span class="sb-flt-cnt">{filterCounts.all}</span>
+      </button>
+      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'scene'} onclick={() => (activeFilter = 'scene')} title="Show Scene nodes">
+        Scenes <span class="sb-flt-cnt">{filterCounts.scene}</span>
+      </button>
+      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'character'} onclick={() => (activeFilter = 'character')} title="Show Character nodes">
+        Characters <span class="sb-flt-cnt">{filterCounts.character}</span>
+      </button>
+      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'plot_beat'} onclick={() => (activeFilter = 'plot_beat')} title="Show Plot Beat nodes">
+        Beats <span class="sb-flt-cnt">{filterCounts.plot_beat}</span>
+      </button>
+      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'unlinked'} onclick={() => (activeFilter = 'unlinked')} title="Show nodes not linked to a Word heading">
+        Unlinked <span class="sb-flt-cnt">{filterCounts.unlinked}</span>
+      </button>
     </div>
 
     <div class="sb-tb-right">
-      <div class="sb-zoom-box inner-fill" title="Canvas zoom">
-        <button type="button" class="sb-z-btn" onclick={() => setZoomAtCenter(vp.zoom - 0.1)} aria-label="Zoom out">−</button>
-        <input
-          type="range"
-          min="30"
-          max="180"
-          step="5"
-          value={Math.round(vp.zoom * 100)}
-          class="sb-z-slider"
-          aria-label="Zoom slider"
-          oninput={(e) => setZoomAtCenter(Number((e.currentTarget as HTMLInputElement).value) / 100)}
-        />
-        <button type="button" class="sb-z-btn" onclick={() => setZoomAtCenter(vp.zoom + 0.1)} aria-label="Zoom in">+</button>
-        <span class="sb-z-pct">{Math.round(vp.zoom * 100)}%</span>
+      {#if viewMode === 'canvas'}
+        <button type="button" class="sb-tb-btn inner-fill" onclick={autoLayoutNodes} title="Arrange connected nodes neatly left-to-right">
+          Layout
+        </button>
+        <button type="button" class="sb-tb-btn inner-fill" onclick={() => fitToView()} title="Fit all nodes and groups into view">
+          Fit
+        </button>
+        <div class="sb-zoom-box inner-fill" title="Canvas zoom">
+          <button type="button" class="sb-z-btn" onclick={() => setZoomAtCenter(vp.zoom - 0.1)} aria-label="Zoom out">−</button>
+          <input
+            type="range"
+            min="30"
+            max="180"
+            step="5"
+            value={Math.round(vp.zoom * 100)}
+            class="sb-z-slider"
+            aria-label="Zoom slider"
+            oninput={(e) => setZoomAtCenter(Number((e.currentTarget as HTMLInputElement).value) / 100)}
+          />
+          <button type="button" class="sb-z-btn" onclick={() => setZoomAtCenter(vp.zoom + 0.1)} aria-label="Zoom in">+</button>
+          <span class="sb-z-pct">{Math.round(vp.zoom * 100)}%</span>
+        </div>
+      {/if}
+
+      <div class="sb-exp-group" role="group" aria-label="Export storyboard">
+        <button type="button" class="sb-tb-btn inner-fill" onclick={exportStoryboardSvg} title="Export storyboard as vector SVG">
+          SVG
+        </button>
+        <button type="button" class="sb-tb-btn inner-fill" onclick={exportStoryboardPng} title="Export storyboard as crisp PNG">
+          PNG
+        </button>
       </div>
 
       <button type="button" class="sb-tb-btn inner-fill" onclick={onClose} title="Return to Word Document">
@@ -870,6 +1593,168 @@
     onchange={handleDiskFileSelected}
   />
 
+  {#if viewMode === 'timeline'}
+    <!-- Sequenced Horizontal Plot Timeline View -->
+    <div class="sb-timeline-wrap" aria-label="Horizontal Storyboard Timeline">
+      {#if timelineNodes.length === 0}
+        <div class="sb-empty-card inner-fill">
+          <strong class="sb-empty-title font-juno-serif">
+            {graph.scenes.length === 0 ? 'Visual Storyboard Timeline' : 'No nodes match this filter'}
+          </strong>
+          <p class="sb-empty-desc">
+            {graph.scenes.length === 0
+              ? 'Add scenes, characters, or plot beats to sequence your narrative along the horizontal timeline.'
+              : 'Switch back to All or add a matching node to inspect it on the timeline.'}
+          </p>
+          {#if graph.scenes.length === 0}
+            <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')}>+ Create First Node</button>
+          {:else}
+            <button type="button" class="sb-tb-btn inner-fill" onclick={() => (activeFilter = 'all')}>Show All</button>
+          {/if}
+        </div>
+      {:else}
+        <div class="sb-tl-track">
+          <div class="sb-tl-rail" aria-hidden="true"></div>
+          {#each timelineNodes as node, tIdx (node.id)}
+            {@const typeMeta = NODE_TYPE_META[node.node_type] ?? NODE_TYPE_META.scene}
+            {@const accent = node.color || typeMeta.color}
+            {@const imgUrl = imageUrlForNode(node)}
+            {@const groupOwner = enclosingGroupForNode(node)}
+            {@const isLinked = node.section_anchor.trim().length > 0}
+            {@const matchedHeading = isLinked
+              ? (headingOptions.find((h) => h.id === node.section_anchor) || headingOptions.find((h) => h.text.trim().toLowerCase() === node.section_anchor.trim().toLowerCase()))
+              : undefined}
+            {@const mentions = node.node_type === 'character' ? (characterMentionMap.get(node.id) ?? 0) : 0}
+
+            <article class="sb-tl-card" style="--node-accent: {accent};">
+              <div class="sb-tl-dot" style="background: {accent};">{String(tIdx + 1).padStart(2, '0')}</div>
+              <div class="sb-tl-card-top">
+                <span class="sb-tl-type" style="color: {accent};">{typeMeta.label}</span>
+                {#if groupOwner}
+                  <span class="sb-tl-group" style="border-color: {groupOwner.color}; color: {groupOwner.color};">
+                    {groupOwner.title}
+                  </span>
+                {/if}
+                <div class="sb-tl-order">
+                  <button
+                    type="button"
+                    class="sb-tl-mv"
+                    disabled={tIdx === 0}
+                    title="Move earlier in timeline"
+                    aria-label="Move earlier"
+                    onclick={() => swapTimelineOrder(node.id, -1)}
+                  >←</button>
+                  <button
+                    type="button"
+                    class="sb-tl-mv"
+                    disabled={tIdx === timelineNodes.length - 1}
+                    title="Move later in timeline"
+                    aria-label="Move later"
+                    onclick={() => swapTimelineOrder(node.id, 1)}
+                  >→</button>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                class="node-title-inp sb-tl-title"
+                value={node.title}
+                placeholder="Beat title…"
+                aria-label="Timeline node title"
+                oninput={(e) => updateNode(node.id, { title: (e.currentTarget as HTMLInputElement).value })}
+              />
+
+              {#if imgUrl}
+                <div class="sb-tl-thumb">
+                  <img src={imgUrl} alt={node.title} style="object-fit: {node.image_fit}; object-position: center;" />
+                </div>
+              {/if}
+
+              {#if node.node_type === 'character'}
+                <div class="char-profile-box">
+                  <div class="char-row-2">
+                    <input
+                      type="text"
+                      class="char-inp"
+                      placeholder="Role"
+                      value={node.char_role}
+                      oninput={(e) => updateNode(node.id, { char_role: (e.currentTarget as HTMLInputElement).value })}
+                    />
+                    <input
+                      type="text"
+                      class="char-inp"
+                      placeholder="Arc"
+                      value={node.char_arc}
+                      oninput={(e) => updateNode(node.id, { char_arc: (e.currentTarget as HTMLInputElement).value })}
+                    />
+                  </div>
+                  <div class="char-mention-row">
+                    <input
+                      type="text"
+                      class="char-inp"
+                      placeholder="Traits"
+                      value={node.char_traits}
+                      oninput={(e) => updateNode(node.id, { char_traits: (e.currentTarget as HTMLInputElement).value })}
+                    />
+                    <button
+                      type="button"
+                      class="char-mention-btn"
+                      disabled={mentions === 0 || !onCycleMention}
+                      title={mentions > 0 ? `Cycle through ${mentions} mentions of "${node.title}" in Word` : 'No mentions found in active Word document'}
+                      onclick={() => onCycleMention?.(node.title.trim())}
+                    >
+                      {mentions} {mentions === 1 ? 'hit' : 'hits'}
+                    </button>
+                  </div>
+                </div>
+              {/if}
+
+              <textarea
+                class="node-desc sb-tl-desc"
+                rows="3"
+                placeholder="Plot beat summary…"
+                value={node.summary}
+                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+              ></textarea>
+
+              <div class="sb-tl-tension">
+                <span class="sb-tl-t-lbl">Tension {node.anticipation}/10</span>
+                <input
+                  type="range"
+                  min="1"
+                  max="10"
+                  value={node.anticipation}
+                  class="sb-tl-t-slider"
+                  aria-label="Tension level"
+                  oninput={(e) => updateNode(node.id, { anticipation: Number((e.currentTarget as HTMLInputElement).value) })}
+                />
+              </div>
+
+              <div class="sb-tl-foot">
+                <button
+                  type="button"
+                  class="node-cmt-btn"
+                  title="Send as Word margin comment"
+                  onclick={() => onSendToComment(node)}
+                >💬</button>
+                <button
+                  type="button"
+                  class="node-goto-btn"
+                  disabled={!isLinked}
+                  title={isLinked ? `Jump to "${matchedHeading?.text || node.section_anchor}"` : 'Unlinked'}
+                  onclick={() => {
+                    if (isLinked) onJumpAnchor(matchedHeading?.id || node.section_anchor);
+                  }}
+                >
+                  {isLinked ? 'Go →' : 'Unlinked'}
+                </button>
+              </div>
+            </article>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {:else}
   <!-- Infinite Dot-Grid Pan/Zoom Canvas -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
@@ -883,13 +1768,19 @@
     onpointerdown={handleCanvasPointerDown}
     onwheel={handleCanvasWheel}
   >
-    {#if graph.scenes.length === 0}
+    {#if graph.scenes.length === 0 && groupsList.length === 0}
       <div class="sb-empty-card inner-fill">
         <strong class="sb-empty-title font-juno-serif">Visual Storyboard Canvas</strong>
         <p class="sb-empty-desc">
-          Map plot beats, research flows, or document sections with visual cards, centered reference images, and curved connectors linked straight to your Word headings.
+          Map scenes, characters, and Act/Chapter groups with centered reference images and curved connectors linked straight to your Word headings.
         </p>
         <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')}>+ Create First Node</button>
+      </div>
+    {:else if filteredScenes.length === 0 && activeFilter !== 'all'}
+      <div class="sb-empty-card inner-fill">
+        <strong class="sb-empty-title font-juno-serif">No matching nodes</strong>
+        <p class="sb-empty-desc">None of your {graph.scenes.length} storyboard nodes match this filter.</p>
+        <button type="button" class="sb-tb-btn inner-fill" onclick={() => (activeFilter = 'all')}>Show All Nodes</button>
       </div>
     {/if}
 
@@ -898,6 +1789,57 @@
       class="sb-world"
       style="transform: translate({vp.x}px, {vp.y}px) scale({vp.zoom}); transform-origin: 0 0;"
     >
+      <!-- Draggable & Resizable Act / Chapter Group Frames -->
+      {#each groupsList as grp (grp.id)}
+        {@const gr = getGroupRect(grp)}
+        {@const enclosedCount = nodesInsideGroup(grp).length}
+        <section
+          class="sb-group-frame"
+          class:is-dragging={draggingGroup?.groupId === grp.id}
+          style="left: {gr.x}px; top: {gr.y}px; width: {gr.w}px; height: {gr.h}px; --grp-color: {grp.color};"
+          aria-label="Act or Chapter group {grp.title}"
+        >
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="sb-group-head" onpointerdown={(e) => startGroupDrag(e, grp)}>
+            <span class="drag-grip" title="Drag group frame and enclosed nodes together">⋮⋮</span>
+            <input
+              type="text"
+              class="sb-group-title"
+              value={grp.title}
+              aria-label="Group frame title"
+              placeholder="Act I / Chapter 1…"
+              onpointerdown={(e) => e.stopPropagation()}
+              oninput={(e) => updateGroup(grp.id, { title: (e.currentTarget as HTMLInputElement).value })}
+            />
+            <span class="sb-group-cnt" title="Enclosed nodes moving with this group">{enclosedCount}</span>
+            <div class="node-head-tools" onpointerdown={(e) => e.stopPropagation()}>
+              <ColorPalettePicker
+                value={grp.color || '#6366F1'}
+                variant="swatch"
+                title="Group frame color"
+                allowClear={false}
+                onChange={(hex) => updateGroup(grp.id, { color: hex })}
+              />
+              <button
+                type="button"
+                class="node-del-btn"
+                title="Delete group frame (keeps nodes)"
+                aria-label="Delete group frame"
+                onclick={() => deleteGroup(grp.id)}
+              >×</button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="sb-group-resize"
+            title="Drag corner to resize group frame"
+            aria-label="Resize group frame"
+            onpointerdown={(e) => startGroupResize(e, grp)}
+          ></button>
+        </section>
+      {/each}
+
       <!-- SVG Curved Bezier Connectors Layer -->
       <svg class="sb-edges-svg" aria-label="Storyboard connections">
         <defs>
@@ -906,7 +1848,7 @@
           </marker>
         </defs>
 
-        {#each graph.edges as edge (edge.id)}
+        {#each filteredEdges as edge (edge.id)}
           {@const geom = edgeGeometry(edge)}
           {#if geom}
             {@const isSel = selectedEdgeId === edge.id}
@@ -970,7 +1912,7 @@
       </svg>
 
       <!-- Storyboard Node Cards -->
-      {#each graph.scenes as node (node.id)}
+      {#each filteredScenes as node (node.id)}
         {@const pos = getNodePos(node)}
         {@const typeMeta = NODE_TYPE_META[node.node_type] ?? NODE_TYPE_META.scene}
         {@const accent = node.color || typeMeta.color}
@@ -982,6 +1924,7 @@
         {@const linkedLabel = matchedHeading?.text || node.section_anchor}
         {@const resolvedSelectVal = matchedHeading ? matchedHeading.id : node.section_anchor}
         {@const isDropTarget = connecting?.hoverTargetId === node.id}
+        {@const charMentions = node.node_type === 'character' ? (characterMentionMap.get(node.id) ?? 0) : 0}
 
         <article
           class="sb-node-card"
@@ -1017,16 +1960,31 @@
               <option value="note">Note</option>
               <option value="plot_beat">Plot Beat</option>
             </select>
-            <button
-              type="button"
-              class="node-cmt-btn"
-              title={isLinked
-                ? `Send to Word Comment linked to "${linkedLabel}"`
-                : 'Send this node as a margin comment in Juno Word'}
-              onclick={() => onSendToComment(node)}
-            >
-              💬 Comment
-            </button>
+            <div class="node-strip-right">
+              {#if node.node_type === 'character'}
+                <button
+                  type="button"
+                  class="char-mention-btn"
+                  disabled={charMentions === 0 || !onCycleMention}
+                  title={charMentions > 0
+                    ? `Click to cycle through ${charMentions} mention${charMentions === 1 ? '' : 's'} of "${node.title}" in Word`
+                    : 'Mentions of this character name in your active Word document'}
+                  onclick={() => onCycleMention?.(node.title.trim())}
+                >
+                  {charMentions} {charMentions === 1 ? 'hit' : 'hits'}
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="node-cmt-btn"
+                title={isLinked
+                  ? `Send to Word Comment linked to "${linkedLabel}"`
+                  : 'Send this node as a margin comment in Juno Word'}
+                onclick={() => onSendToComment(node)}
+              >
+                💬
+              </button>
+            </div>
           </div>
 
           <!-- Input Port (Left) -->
@@ -1122,7 +2080,7 @@
                 <button
                   type="button"
                   class="img-pill"
-                  title="Pick from 3D Gallery"
+                  title="Pick from Juno Gallery"
                   onclick={() => openGalleryForNode(node.id)}
                 >Gallery</button>
                 <button
@@ -1142,19 +2100,51 @@
                   title="Drop an image here or click to pick from disk"
                 >
                   <span class="img-drop-ic">🖼</span>
-                  <span>Drop image or click Disk</span>
+                  <span>Drop image or Disk</span>
                 </button>
                 <button
                   type="button"
                   class="img-gal-btn"
                   onclick={() => openGalleryForNode(node.id)}
-                  title="Pick from local 3D Gallery"
+                  title="Pick from local Juno Gallery"
                 >
-                  3D Gallery
+                  Juno Gallery
                 </button>
               </div>
             {/if}
           </div>
+
+          <!-- Character Profile Fields (Role / Arc / Traits) -->
+          {#if node.node_type === 'character'}
+            <div class="char-profile-box node-char-pad">
+              <div class="char-row-2">
+                <input
+                  type="text"
+                  class="char-inp"
+                  placeholder="Role (e.g. Protagonist)"
+                  aria-label="Character role"
+                  value={node.char_role}
+                  oninput={(e) => updateNode(node.id, { char_role: (e.currentTarget as HTMLInputElement).value })}
+                />
+                <input
+                  type="text"
+                  class="char-inp"
+                  placeholder="Arc (e.g. Reluctant → Leader)"
+                  aria-label="Character arc"
+                  value={node.char_arc}
+                  oninput={(e) => updateNode(node.id, { char_arc: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </div>
+              <input
+                type="text"
+                class="char-inp"
+                placeholder="Traits (e.g. sharp, guarded, loyal)"
+                aria-label="Character traits"
+                value={node.char_traits}
+                oninput={(e) => updateNode(node.id, { char_traits: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+          {/if}
 
           <!-- Editable Description -->
           <div class="node-body">
@@ -1242,7 +2232,89 @@
         </div>
       </div>
     {/if}
+
+    <!-- Bottom-Right Canvas Mini-Map -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="sb-minimap" class:collapsed={!showMinimap} onpointerdown={(e) => e.stopPropagation()}>
+      <div class="sb-mm-head">
+        <span class="sb-mm-title">Map</span>
+        <button
+          type="button"
+          class="sb-mm-toggle"
+          title={showMinimap ? 'Collapse mini-map' : 'Expand mini-map'}
+          aria-label={showMinimap ? 'Collapse mini-map' : 'Expand mini-map'}
+          onclick={() => (showMinimap = !showMinimap)}
+        >
+          {showMinimap ? '▾' : '▴'}
+        </button>
+      </div>
+      {#if showMinimap}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <svg
+          class="sb-mm-svg"
+          width={minimapData.W}
+          height={minimapData.H}
+          viewBox="0 0 {minimapData.W} {minimapData.H}"
+          role="img"
+          aria-label="Storyboard canvas mini-map — click to pan"
+          onpointerdown={handleMinimapPointerDown}
+        >
+          {#each groupsList as g (g.id)}
+            {@const gr = getGroupRect(g)}
+            {@const p = minimapData.toMini(gr.x, gr.y)}
+            <rect
+              x={p.x}
+              y={p.y}
+              width={Math.max(4, gr.w * minimapData.scale)}
+              height={Math.max(4, gr.h * minimapData.scale)}
+              rx="2"
+              fill={g.color}
+              fill-opacity="0.16"
+              stroke={g.color}
+              stroke-opacity="0.65"
+              stroke-width="1"
+            />
+          {/each}
+          {#each filteredEdges as e (e.id)}
+            {@const src = graph.scenes.find((n) => n.id === e.source_id)}
+            {@const dst = graph.scenes.find((n) => n.id === e.target_id)}
+            {#if src && dst}
+              {@const sp = getNodePos(src)}
+              {@const dp = getNodePos(dst)}
+              {@const m1 = minimapData.toMini(sp.x + NODE_W / 2, sp.y + 80)}
+              {@const m2 = minimapData.toMini(dp.x + NODE_W / 2, dp.y + 80)}
+              <line x1={m1.x} y1={m1.y} x2={m2.x} y2={m2.y} stroke="var(--accent)" stroke-opacity="0.55" stroke-width="1" />
+            {/if}
+          {/each}
+          {#each filteredScenes as n (n.id)}
+            {@const np = getNodePos(n)}
+            {@const mp = minimapData.toMini(np.x, np.y)}
+            {@const col = n.color || (NODE_TYPE_META[n.node_type]?.color ?? '#2E75B6')}
+            <rect
+              x={mp.x}
+              y={mp.y}
+              width={Math.max(6, NODE_W * minimapData.scale)}
+              height={Math.max(5, 220 * minimapData.scale)}
+              rx="1.5"
+              fill={col}
+              fill-opacity="0.88"
+            />
+          {/each}
+          <rect
+            x={minimapData.vpRect.x}
+            y={minimapData.vpRect.y}
+            width={minimapData.vpRect.w}
+            height={minimapData.vpRect.h}
+            rx="2"
+            fill="none"
+            stroke="var(--brand)"
+            stroke-width="1.4"
+          />
+        </svg>
+      {/if}
+    </div>
   </div>
+  {/if}
 </section>
 
 <GalleryImagePickerModal
@@ -1302,17 +2374,62 @@
     border-color: var(--accent);
   }
 
-  .sb-stats {
-    font-size: 11px;
-    color: var(--muted);
-    padding-left: 4px;
-    white-space: nowrap;
+  .sb-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 9px;
+    gap: 2px;
   }
 
-  .sb-hint {
+  .sb-seg-btn {
+    padding: 3px 9px;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+
+  .sb-seg-btn.active {
+    background: var(--brand);
+    color: var(--brand-ink);
+  }
+
+  .sb-flt-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 8px;
     font-size: 11px;
     color: var(--muted);
-    opacity: 0.85;
+    background: rgba(var(--bg-rgb), 0.34);
+    border: 1px solid rgba(var(--accent-rgb), 0.16);
+    transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+  }
+
+  .sb-flt-btn:hover {
+    color: var(--ink);
+    border-color: var(--accent);
+  }
+
+  .sb-flt-btn.active {
+    color: var(--brand-ink);
+    background: var(--brand);
+    border-color: var(--brand);
+  }
+
+  .sb-flt-cnt {
+    font-size: 10px;
+    opacity: 0.8;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sb-exp-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .sb-zoom-box {
@@ -1885,9 +3002,359 @@
     color: #fff;
   }
 
-  @media (max-width: 960px) {
+  /* Draggable & Resizable Act / Chapter Group Frames */
+  .sb-group-frame {
+    position: absolute;
+    z-index: 1;
+    border-radius: 16px;
+    border: 1.5px dashed color-mix(in srgb, var(--grp-color, var(--accent)) 62%, transparent);
+    background: color-mix(in srgb, var(--grp-color, var(--accent)) 8%, transparent);
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+
+  .sb-group-frame.is-dragging {
+    border-style: solid;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+  }
+
+  .sb-group-head {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 15px 15px 0 0;
+    background: color-mix(in srgb, var(--grp-color, var(--accent)) 18%, rgba(var(--panel-rgb), 0.85));
+    border-bottom: 1px solid color-mix(in srgb, var(--grp-color, var(--accent)) 32%, transparent);
+    cursor: grab;
+  }
+
+  .sb-group-head:active {
+    cursor: grabbing;
+  }
+
+  .sb-group-title {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    outline: none;
+  }
+
+  .sb-group-cnt {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(var(--panel-rgb), 0.8);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sb-group-resize {
+    pointer-events: auto;
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 16px;
+    height: 16px;
+    cursor: nwse-resize;
+    border-radius: 4px;
+    background: linear-gradient(
+      135deg,
+      transparent 45%,
+      color-mix(in srgb, var(--grp-color, var(--accent)) 75%, transparent) 45%,
+      color-mix(in srgb, var(--grp-color, var(--accent)) 75%, transparent) 58%,
+      transparent 58%,
+      transparent 72%,
+      color-mix(in srgb, var(--grp-color, var(--accent)) 75%, transparent) 72%
+    );
+  }
+
+  /* Character Profile & Live Mention Counter */
+  .node-strip-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .char-mention-btn {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .char-mention-btn:hover:not(:disabled) {
+    background: #10b981;
+    color: #fff;
+  }
+
+  .char-mention-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+    color: var(--muted);
+    border-color: rgba(var(--accent-rgb), 0.2);
+    background: rgba(var(--bg-rgb), 0.35);
+  }
+
+  .char-profile-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .node-char-pad {
+    padding: 0 10px 4px;
+  }
+
+  .char-row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+
+  .char-mention-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .char-inp {
+    width: 100%;
+    min-width: 0;
+    background: rgba(var(--bg-rgb), 0.38);
+    border: 1px solid rgba(var(--accent-rgb), 0.18);
+    border-radius: 6px;
+    padding: 3px 6px;
+    color: var(--ink);
+    font-size: 10.5px;
+    outline: none;
+  }
+
+  .char-inp:focus {
+    border-color: var(--node-accent, var(--accent));
+  }
+
+  /* Bottom-Right Mini-Map */
+  .sb-minimap {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    z-index: 30;
+    border-radius: 12px;
+    background: rgba(var(--panel-rgb), 0.92);
+    border: 1px solid rgba(var(--accent-rgb), 0.28);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.26);
+    backdrop-filter: blur(8px);
+    overflow: hidden;
+    user-select: none;
+  }
+
+  .sb-minimap.collapsed {
+    width: 78px;
+  }
+
+  .sb-mm-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    border-bottom: 1px solid rgba(var(--accent-rgb), 0.14);
+  }
+
+  .sb-mm-title {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+
+  .sb-mm-toggle {
+    font-size: 11px;
+    color: var(--muted);
+    padding: 0 3px;
+  }
+
+  .sb-mm-svg {
+    display: block;
+    cursor: crosshair;
+    background: rgba(var(--bg-rgb), 0.45);
+  }
+
+  /* Sequenced Horizontal Timeline View */
+  .sb-timeline-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow-x: auto;
+    overflow-y: auto;
+    padding: 28px 24px;
+    background: rgba(var(--bg-rgb), 0.48);
+  }
+
+  .sb-tl-track {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 18px;
+    min-width: max-content;
+    padding-top: 28px;
+  }
+
+  .sb-tl-rail {
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    top: 13px;
+    height: 2px;
+    background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.2), var(--brand), rgba(var(--accent-rgb), 0.2));
+  }
+
+  .sb-tl-card {
+    position: relative;
+    width: 274px;
+    flex-shrink: 0;
+    border-radius: 14px;
+    padding: 12px;
+    background: rgba(var(--panel-rgb), 0.96);
+    border: 1px solid rgba(var(--accent-rgb), 0.24);
+    border-top: 4px solid var(--node-accent, var(--accent));
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .sb-tl-dot {
+    position: absolute;
+    top: -31px;
+    left: 16px;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 0 3px rgba(var(--panel-rgb), 0.95);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sb-tl-card-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sb-tl-type {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .sb-tl-group {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid;
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sb-tl-order {
+    margin-left: auto;
+    display: inline-flex;
+    gap: 3px;
+  }
+
+  .sb-tl-mv {
+    width: 22px;
+    height: 20px;
+    border-radius: 6px;
+    font-size: 11px;
+    color: var(--ink);
+    background: rgba(var(--bg-rgb), 0.42);
+    border: 1px solid rgba(var(--accent-rgb), 0.18);
+  }
+
+  .sb-tl-mv:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .sb-tl-title {
+    font-size: 13.5px;
+    border-bottom: 1px solid rgba(var(--accent-rgb), 0.14);
+    padding-bottom: 4px;
+  }
+
+  .sb-tl-thumb {
+    height: 110px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: rgba(var(--bg-rgb), 0.5);
+  }
+
+  .sb-tl-thumb img {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .sb-tl-desc {
+    min-height: 58px;
+  }
+
+  .sb-tl-tension {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sb-tl-t-lbl {
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sb-tl-t-slider {
+    flex: 1;
+    accent-color: var(--node-accent, var(--brand));
+    cursor: pointer;
+  }
+
+  .sb-tl-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 4px;
+    border-top: 1px solid rgba(var(--accent-rgb), 0.14);
+  }
+
+  @media (max-width: 1120px) {
     .sb-tb-center {
-      display: none;
+      order: 3;
+      width: 100%;
+      flex-wrap: wrap;
     }
   }
 </style>

@@ -67,6 +67,8 @@
 </script>
 
 <script lang="ts">
+  import { portal } from '../../lib/portal';
+
   interface Props {
     value: string;
     label?: string;
@@ -163,13 +165,14 @@
 </button>
 
 {#if open}
-  <div class="cp-backdrop" role="presentation" onclick={() => (open = false)}></div>
-  <div
-    class="cp-popover aerogel-rain"
-    role="dialog"
-    aria-label={title}
-    style="left:{popX}px; top:{popY}px;"
-  >
+  <div use:portal class="cp-portal-root">
+    <div class="cp-backdrop" role="presentation" onclick={() => (open = false)}></div>
+    <div
+      class="cp-popover aerogel-rain"
+      role="dialog"
+      aria-label={title}
+      style="left:{popX}px; top:{popY}px;"
+    >
     <div class="cp-palettes">
       {#each CURATED_COLOR_PALETTES as pal (pal.id)}
         <div class="cp-pal-row">
@@ -246,6 +249,7 @@
         >Clear</button>
       {/if}
     </div>
+    </div>
   </div>
 {/if}
 
@@ -291,22 +295,31 @@
     font-size: 9px;
     color: var(--muted);
   }
+  .cp-portal-root {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    pointer-events: none;
+  }
   .cp-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 998;
+    z-index: 9501;
+    pointer-events: auto;
   }
   .cp-popover {
     position: fixed;
-    z-index: 999;
+    z-index: 9502;
+    pointer-events: auto;
     width: 248px;
     border-radius: 12px;
     padding: 10px;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
-    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
   }
   .cp-palettes {
     display: flex;

@@ -797,6 +797,23 @@
                 type="button"
                 class="polish-btn inner-fill"
                 disabled={!result?.translated_text}
+                title="Read translation aloud offline (Juno Orb TTS)"
+                onclick={() => {
+                  const txt = result?.translated_text?.trim();
+                  if (!txt) return;
+                  window.dispatchEvent(
+                    new CustomEvent('juno:open-voice-orb', {
+                      detail: { mode: 'tts', text: txt, autoStartTts: true }
+                    })
+                  );
+                }}
+              >
+                🔊 Read
+              </button>
+              <button
+                type="button"
+                class="polish-btn inner-fill"
+                disabled={!result?.translated_text}
                 onclick={() => void sendTranslationToFlashcards()}
               >
                 + Flashcard
