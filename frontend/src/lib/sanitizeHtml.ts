@@ -234,6 +234,14 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
     if (anc && /^[A-Za-z0-9_-]{2,48}$/.test(anc)) {
       outEl.setAttribute('data-juno-anchor', anc);
     }
+  } else if (tag === 'DIV') {
+    if ((el.getAttribute('data-juno-toc') || '').toLowerCase() === 'true') {
+      outEl.setAttribute('data-juno-toc', 'true');
+    }
+    const lang = (el.getAttribute('data-lang') || '').trim();
+    if (lang && /^[A-Za-z0-9_+.# -]{1,24}$/.test(lang)) {
+      outEl.setAttribute('data-lang', lang);
+    }
   } else if (tag === 'FONT') {
     const col = (el.getAttribute('color') || '').trim();
     if (/^#[0-9a-fA-F]{3,6}$/.test(col)) outEl.setAttribute('color', col);

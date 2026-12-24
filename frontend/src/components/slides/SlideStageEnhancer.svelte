@@ -29,6 +29,8 @@
     meta: DeckExtendedMeta;
     findingsByElement?: Record<string, GrammarFinding[]>;
     onSelect?: (id: string | null, additive?: boolean) => void;
+    onMarqueeSelect?: (ids: string[], additive: boolean) => void;
+    onAltCloneDrag?: (ids: string[]) => { primaryId: string; origins: Record<string, { x: number; y: number }> } | null;
     onSelectMedia?: (mediaId: string | null) => void;
     onUpdateElement?: (id: string, patch: Partial<SlideElement>, commit?: boolean) => void;
     onUpdateMedia?: (mediaId: string, patch: Partial<SlideMediaItem>) => void;
@@ -53,6 +55,8 @@
     meta,
     findingsByElement = {},
     onSelect,
+    onMarqueeSelect,
+    onAltCloneDrag,
     onSelectMedia,
     onUpdateElement,
     onUpdateMedia,
@@ -331,10 +335,13 @@
     {mini}
     revealStep={null}
     {findingsByElement}
+    hiddenElementIds={meta.hiddenElementIds ?? []}
     onSelect={(id, add) => {
       if (id) onSelectMedia?.(null);
       onSelect?.(id, add);
     }}
+    {onMarqueeSelect}
+    {onAltCloneDrag}
     {onUpdateElement}
     {onMoveGroup}
     {onQuickAction}
@@ -477,6 +484,10 @@
   .stage-enhancer {
     position: relative;
     width: 100%;
+    overflow: visible;
+  }
+  .stage-enhancer :global(.rot-handle) {
+    display: none;
   }
 
   /* Extended Element Animations applied cleanly to SlideCanvas .slide-el children */

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { getOfflineIcon } from '../lib/offlineIcons';
   import type {
     DeckThemeSpec,
     GrammarFinding,
@@ -18,7 +19,10 @@
     mini?: boolean;
     revealStep?: number | null;
     findingsByElement?: Record<string, GrammarFinding[]>;
+    hiddenElementIds?: string[];
     onSelect?: (id: string | null, additive?: boolean) => void;
+    onMarqueeSelect?: (ids: string[], additive: boolean) => void;
+    onAltCloneDrag?: (ids: string[]) => { primaryId: string; origins: Record<string, { x: number; y: number }> } | null;
     onUpdateElement?: (id: string, patch: Partial<SlideElement>, commit?: boolean) => void;
     onMoveGroup?: (deltas: Record<string, { x: number; y: number }>, commit?: boolean) => void;
     onQuickAction?: (action: 'duplicate' | 'front' | 'delete', id: string) => void;
@@ -36,7 +40,10 @@
     mini = false,
     revealStep = null,
     findingsByElement = {},
+    hiddenElementIds = [],
     onSelect,
+    onMarqueeSelect,
+    onAltCloneDrag,
     onUpdateElement,
     onMoveGroup,
     onQuickAction,
@@ -58,9 +65,30 @@
     return lum > 0.45 ? '#0b0b0d' : '#ffffff';
   }
 
-  // Magnetic snap guide lines in 0..100% coordinates
+  // Magnetic snap guide lines & equal-spacing guides in 0..100% coordinates
   let snapX = $state<number | null>(null);
   let snapY = $state<number | null>(null);
+  interface SpacingGuide {
+    axis: 'h' | 'v';
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    label: string;
+  }
+  let spacingGuides = $state<SpacingGuide[]>([]);
+
+  // Marquee (rubber-band) multi-select state
+  let marquee = $state<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    additive: boolean;
+    moved: boolean;
+  } | null>(null);
+  let suppressNextStageClick = false;
+  const hiddenSet = $derived.by(() => new Set(hiddenElementIds));
 
   // Pointer drag / resize / rotate interaction state
   type DragMode =
@@ -178,8 +206,10 @@
   function startDrag(e: PointerEvent, el: SlideElement, mode: DragMode) {
     if (readonly || mini) return;
     e.stopPropagation();
-    const additive = e.shiftKey && mode === 'move';
-    onSelect?.(el.id, additive);
+    const additive = e.shiftKey && mode === 'move' && !e.altKey;
+    if (!e.altKey) {
+      onSelect?.(el.id, additive);
+    }
     if (additive || el.locked) return;
     if (editingId === el.id && mode === 'move') return;
 
@@ -188,8 +218,23 @@
     const cx = rect.left + ((el.x + el.w / 2) / 100) * rect.width;
     const cy = rect.top + ((el.y + el.h / 2) / 100) * rect.height;
 
-    const groupOrigins: Record<string, { x: number; y: number }> = {};
-    if (mode === 'move' && activeSelectionSet.has(el.id) && activeSelectionSet.size > 1) {
+    let dragElId = el.id;
+    let groupOrigins: Record<string, { x: number; y: number }> = {};
+
+    // Alt + Drag: clone selected element(s) at drag start (1 undo snapshot) and drag the clone(s)
+    if (mode === 'move' && e.altKey && onAltCloneDrag) {
+      const idsToClone =
+        activeSelectionSet.has(el.id) && activeSelectionSet.size > 1
+          ? Array.from(activeSelectionSet)
+          : [el.id];
+      const cloned = onAltCloneDrag(idsToClone);
+      if (cloned) {
+        dragElId = cloned.primaryId;
+        if (Object.keys(cloned.origins).length > 1) {
+          groupOrigins = cloned.origins;
+        }
+      }
+    } else if (mode === 'move' && activeSelectionSet.has(el.id) && activeSelectionSet.size > 1) {
       for (const item of slide.elements ?? []) {
         if (activeSelectionSet.has(item.id) && !item.locked) {
           groupOrigins[item.id] = { x: item.x, y: item.y };
@@ -199,7 +244,7 @@
 
     dragState = {
       mode,
-      elId: el.id,
+      elId: dragElId,
       startClientX: e.clientX,
       startClientY: e.clientY,
       origX: el.x,
@@ -216,17 +261,73 @@
     window.addEventListener('pointerup', onPointerUp);
   }
 
+  function startMarquee(e: PointerEvent) {
+    if (readonly || mini || e.button !== 0 || !stageEl) return;
+    if (e.target !== stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const sx = ((e.clientX - rect.left) / rect.width) * 100;
+    const sy = ((e.clientY - rect.top) / rect.height) * 100;
+    marquee = {
+      startX: sx,
+      startY: sy,
+      curX: sx,
+      curY: sy,
+      additive: e.shiftKey,
+      moved: false
+    };
+    window.addEventListener('pointermove', onMarqueeMove);
+    window.addEventListener('pointerup', onMarqueeUp);
+  }
+
+  function onMarqueeMove(e: PointerEvent) {
+    if (!marquee || !stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const cx = ((e.clientX - rect.left) / rect.width) * 100;
+    const cy = ((e.clientY - rect.top) / rect.height) * 100;
+    const moved = marquee.moved || Math.abs(cx - marquee.startX) > 0.8 || Math.abs(cy - marquee.startY) > 0.8;
+    marquee = { ...marquee, curX: cx, curY: cy, moved };
+  }
+
+  function onMarqueeUp() {
+    window.removeEventListener('pointermove', onMarqueeMove);
+    window.removeEventListener('pointerup', onMarqueeUp);
+    if (!marquee) return;
+    const m = marquee;
+    marquee = null;
+    if (!m.moved) return;
+    suppressNextStageClick = true;
+    const minX = Math.min(m.startX, m.curX);
+    const maxX = Math.max(m.startX, m.curX);
+    const minY = Math.min(m.startY, m.curY);
+    const maxY = Math.max(m.startY, m.curY);
+    const hitIds: string[] = [];
+    for (const el of slide.elements ?? []) {
+      if (el.locked || hiddenSet.has(el.id)) continue;
+      const intersects = el.x < maxX && el.x + el.w > minX && el.y < maxY && el.y + el.h > minY;
+      if (intersects) hitIds.push(el.id);
+    }
+    if (onMarqueeSelect) {
+      onMarqueeSelect(hitIds, m.additive);
+    } else if (hitIds.length > 0) {
+      onSelect?.(hitIds[0], false);
+    }
+  }
+
   function computeSnappedMove(elId: string, x: number, y: number, w: number, h: number): { x: number; y: number } {
     const THRESH = 1.25;
+    const GAP_THRESH = 1.0;
     let nx = x;
     let ny = y;
     let foundX: number | null = null;
     let foundY: number | null = null;
+    const nextGuides: SpacingGuide[] = [];
 
+    const siblings = (slide.elements ?? []).filter((sib) => sib.id !== elId && !hiddenSet.has(sib.id));
     const xTargets: number[] = [50];
     const yTargets: number[] = [50];
-    for (const sib of slide.elements ?? []) {
-      if (sib.id === elId) continue;
+    for (const sib of siblings) {
       xTargets.push(sib.x, sib.x + sib.w / 2, sib.x + sib.w);
       yTargets.push(sib.y, sib.y + sib.h / 2, sib.y + sib.h);
     }
@@ -263,8 +364,108 @@
       if (foundY !== null) break;
     }
 
+    // Equal-spacing smart guides across 3+ horizontally overlapping siblings (within 1.0%)
+    const rowSibs = siblings
+      .filter((s) => s.y < ny + h && s.y + s.h > ny)
+      .sort((a, b) => a.x - b.x);
+    if (rowSibs.length >= 2) {
+      for (let i = 0; i < rowSibs.length - 1; i++) {
+        const a = rowSibs[i];
+        const b = rowSibs[i + 1];
+        const gapAB = b.x - (a.x + a.w);
+        if (gapAB < 0.5) continue;
+        const midY = Math.max(0, Math.min(100, ny + h / 2));
+        // Case 1: dragged is to the right of [a, b]
+        const rightTarget = b.x + b.w + gapAB;
+        if (Math.abs(nx - rightTarget) <= GAP_THRESH) {
+          nx = rightTarget;
+          const lbl = `${gapAB.toFixed(1)}%`;
+          nextGuides.push(
+            { axis: 'h', x1: a.x + a.w, y1: midY, x2: b.x, y2: midY, label: lbl },
+            { axis: 'h', x1: b.x + b.w, y1: midY, x2: nx, y2: midY, label: lbl }
+          );
+          break;
+        }
+        // Case 2: dragged is to the left of [a, b]
+        const leftTarget = a.x - gapAB - w;
+        if (Math.abs(nx - leftTarget) <= GAP_THRESH) {
+          nx = leftTarget;
+          const lbl = `${gapAB.toFixed(1)}%`;
+          nextGuides.push(
+            { axis: 'h', x1: nx + w, y1: midY, x2: a.x, y2: midY, label: lbl },
+            { axis: 'h', x1: a.x + a.w, y1: midY, x2: b.x, y2: midY, label: lbl }
+          );
+          break;
+        }
+        // Case 3: dragged is centered between [a, b]
+        const freeSpace = b.x - (a.x + a.w) - w;
+        if (freeSpace >= 1) {
+          const halfGap = freeSpace / 2;
+          const midTarget = a.x + a.w + halfGap;
+          if (Math.abs(nx - midTarget) <= GAP_THRESH) {
+            nx = midTarget;
+            const lbl = `${halfGap.toFixed(1)}%`;
+            nextGuides.push(
+              { axis: 'h', x1: a.x + a.w, y1: midY, x2: nx, y2: midY, label: lbl },
+              { axis: 'h', x1: nx + w, y1: midY, x2: b.x, y2: midY, label: lbl }
+            );
+            break;
+          }
+        }
+      }
+    }
+
+    // Equal-spacing smart guides across 3+ vertically overlapping siblings (within 1.0%)
+    const colSibs = siblings
+      .filter((s) => s.x < nx + w && s.x + s.w > nx)
+      .sort((a, b) => a.y - b.y);
+    if (colSibs.length >= 2) {
+      for (let i = 0; i < colSibs.length - 1; i++) {
+        const a = colSibs[i];
+        const b = colSibs[i + 1];
+        const gapAB = b.y - (a.y + a.h);
+        if (gapAB < 0.5) continue;
+        const midX = Math.max(0, Math.min(100, nx + w / 2));
+        const belowTarget = b.y + b.h + gapAB;
+        if (Math.abs(ny - belowTarget) <= GAP_THRESH) {
+          ny = belowTarget;
+          const lbl = `${gapAB.toFixed(1)}%`;
+          nextGuides.push(
+            { axis: 'v', x1: midX, y1: a.y + a.h, x2: midX, y2: b.y, label: lbl },
+            { axis: 'v', x1: midX, y1: b.y + b.h, x2: midX, y2: ny, label: lbl }
+          );
+          break;
+        }
+        const aboveTarget = a.y - gapAB - h;
+        if (Math.abs(ny - aboveTarget) <= GAP_THRESH) {
+          ny = aboveTarget;
+          const lbl = `${gapAB.toFixed(1)}%`;
+          nextGuides.push(
+            { axis: 'v', x1: midX, y1: ny + h, x2: midX, y2: a.y, label: lbl },
+            { axis: 'v', x1: midX, y1: a.y + a.h, x2: midX, y2: b.y, label: lbl }
+          );
+          break;
+        }
+        const freeSpace = b.y - (a.y + a.h) - h;
+        if (freeSpace >= 1) {
+          const halfGap = freeSpace / 2;
+          const midTarget = a.y + a.h + halfGap;
+          if (Math.abs(ny - midTarget) <= GAP_THRESH) {
+            ny = midTarget;
+            const lbl = `${halfGap.toFixed(1)}%`;
+            nextGuides.push(
+              { axis: 'v', x1: midX, y1: a.y + a.h, x2: midX, y2: ny, label: lbl },
+              { axis: 'v', x1: midX, y1: ny + h, x2: midX, y2: b.y, label: lbl }
+            );
+            break;
+          }
+        }
+      }
+    }
+
     snapX = foundX;
     snapY = foundY;
+    spacingGuides = nextGuides;
     return { x: Number(nx.toFixed(2)), y: Number(ny.toFixed(2)) };
   }
 
@@ -280,21 +481,28 @@
     }
 
     if (dragState.mode === 'move') {
+      // Shift + Drag: lock movement to the dominant horizontal or vertical axis
+      let moveDx = dxPct;
+      let moveDy = dyPct;
+      if (e.shiftKey) {
+        if (Math.abs(moveDx) >= Math.abs(moveDy)) moveDy = 0;
+        else moveDx = 0;
+      }
       const groupKeys = Object.keys(dragState.groupOrigins);
       if (groupKeys.length > 1 && onMoveGroup) {
         const nextMap: Record<string, { x: number; y: number }> = {};
         for (const id of groupKeys) {
           const orig = dragState.groupOrigins[id];
           nextMap[id] = {
-            x: Number(Math.max(-8, Math.min(96, orig.x + dxPct)).toFixed(2)),
-            y: Number(Math.max(-8, Math.min(96, orig.y + dyPct)).toFixed(2))
+            x: Number(Math.max(-120, Math.min(220, orig.x + moveDx)).toFixed(2)),
+            y: Number(Math.max(-120, Math.min(220, orig.y + moveDy)).toFixed(2))
           };
         }
         onMoveGroup(nextMap, false);
         return;
       }
-      const rawX = Math.max(-8, Math.min(96, dragState.origX + dxPct));
-      const rawY = Math.max(-8, Math.min(96, dragState.origY + dyPct));
+      const rawX = Math.max(-120, Math.min(220, dragState.origX + moveDx));
+      const rawY = Math.max(-120, Math.min(220, dragState.origY + moveDy));
       const snapped = computeSnappedMove(dragState.elId, rawX, rawY, dragState.origW, dragState.origH);
       onUpdateElement?.(dragState.elId, { x: snapped.x, y: snapped.y }, false);
       return;
@@ -315,17 +523,17 @@
     let w = dragState.origW;
     let h = dragState.origH;
     const m = dragState.mode;
-    if (m.includes('e')) w = Math.max(5, Math.min(100 - x, dragState.origW + dxPct));
-    if (m.includes('s')) h = Math.max(4, Math.min(100 - y, dragState.origH + dyPct));
+    if (m.includes('e')) w = Math.max(4, Math.min(240, dragState.origW + dxPct));
+    if (m.includes('s')) h = Math.max(4, Math.min(240, dragState.origH + dyPct));
     if (m.includes('w')) {
-      const maxShift = dragState.origW - 5;
-      const shift = Math.min(maxShift, Math.max(-dragState.origX, dxPct));
+      const maxShift = dragState.origW - 4;
+      const shift = Math.min(maxShift, Math.max(-120 - dragState.origX, dxPct));
       x = dragState.origX + shift;
       w = dragState.origW - shift;
     }
     if (m.includes('n')) {
       const maxShift = dragState.origH - 4;
-      const shift = Math.min(maxShift, Math.max(-dragState.origY, dyPct));
+      const shift = Math.min(maxShift, Math.max(-120 - dragState.origY, dyPct));
       y = dragState.origY + shift;
       h = dragState.origH - shift;
     }
@@ -354,23 +562,46 @@
     }
     snapX = null;
     snapY = null;
+    spacingGuides = [];
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
   }
 
   function handleStageClick(e: MouseEvent) {
     if (readonly || mini) return;
+    if (suppressNextStageClick) {
+      suppressNextStageClick = false;
+      return;
+    }
     if (e.target === stageEl) {
       editingId = null;
       onSelect?.(null);
     }
   }
 
-  function handleTableCellInput(el: SlideElement, rIdx: number, cIdx: number, val: string) {
+  function handleTableCellInput(el: SlideElement, rIdx: number, cIdx: number, val: string, commit = false) {
     const nextRows = (el.rows ?? []).map((row, ri) =>
       ri === rIdx ? row.map((cell, ci) => (ci === cIdx ? val : cell)) : [...row]
     );
-    onUpdateElement?.(el.id, { rows: nextRows }, true);
+    onUpdateElement?.(el.id, { rows: nextRows }, commit);
+  }
+
+  function mutateTableQuick(el: SlideElement, op: 'addRow' | 'delRow' | 'addCol' | 'delCol') {
+    const cur = (el.rows ?? [['Col 1', 'Col 2'], ['', '']]).map((r) => [...r]);
+    if (op === 'addRow') {
+      if (cur.length >= 16) return;
+      cur.push(Array(Math.max(1, cur[0]?.length ?? 2)).fill(''));
+    } else if (op === 'delRow') {
+      if (cur.length <= 2) return;
+      cur.pop();
+    } else if (op === 'addCol') {
+      if ((cur[0]?.length ?? 0) >= 10) return;
+      cur.forEach((r, i) => r.push(i === 0 ? `Col ${r.length + 1}` : ''));
+    } else if (op === 'delCol') {
+      if ((cur[0]?.length ?? 0) <= 2) return;
+      cur.forEach((r) => r.pop());
+    }
+    onUpdateElement?.(el.id, { rows: cur }, true);
   }
 
   // Pure-SVG Pie / Donut slice arc path helper
@@ -445,6 +676,10 @@
   }
 
   onMount(() => {
+    if (mini) {
+      stageWidth = 168;
+      return;
+    }
     if (stageEl && typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver((entries) => {
         const w = entries[0]?.contentRect?.width;
@@ -459,6 +694,8 @@
     ro?.disconnect();
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('pointermove', onMarqueeMove);
+    window.removeEventListener('pointerup', onMarqueeUp);
   });
 </script>
 
@@ -470,6 +707,7 @@
   class:is-mini={mini}
   class:is-readonly={readonly}
   style={stageBgStyle}
+  onpointerdown={startMarquee}
   onclick={handleStageClick}
 >
   <!-- Magnetic Snap Guides -->
@@ -480,7 +718,42 @@
     <div class="snap-guide-h" style="top: {snapY}%;"></div>
   {/if}
 
+  <!-- Equal-Spacing Smart Guides -->
+  {#if !readonly && !mini && spacingGuides.length > 0}
+    {#each spacingGuides as g, gi (gi)}
+      {#if g.axis === 'h'}
+        <div
+          class="space-guide-h"
+          style="left: {Math.min(g.x1, g.x2)}%; top: {g.y1}%; width: {Math.max(0.5, Math.abs(g.x2 - g.x1))}%;"
+        >
+          <span class="sg-pill">{g.label}</span>
+        </div>
+      {:else}
+        <div
+          class="space-guide-v"
+          style="left: {g.x1}%; top: {Math.min(g.y1, g.y2)}%; height: {Math.max(0.5, Math.abs(g.y2 - g.y1))}%;"
+        >
+          <span class="sg-pill">{g.label}</span>
+        </div>
+      {/if}
+    {/each}
+  {/if}
+
+  <!-- Marquee (Rubber-Band) Multi-Select Box -->
+  {#if marquee && marquee.moved}
+    <div
+      class="marquee-box"
+      style="
+        left: {Math.min(marquee.startX, marquee.curX)}%;
+        top: {Math.min(marquee.startY, marquee.curY)}%;
+        width: {Math.abs(marquee.curX - marquee.startX)}%;
+        height: {Math.abs(marquee.curY - marquee.startY)}%;
+      "
+    ></div>
+  {/if}
+
   {#each orderedElements as el (el.id)}
+    {#if !hiddenSet.has(el.id)}
     {@const isSel = !readonly && !mini && activeSelectionSet.has(el.id)}
     {@const isSingleSel = isSel && activeSelectionSet.size === 1}
     {@const isEditing = isSingleSel && editingId === el.id}
@@ -523,6 +796,7 @@
       {#if isSingleSel && !isEditing}
         <div
           class="el-mini-tb"
+          class:flip-top={el.y + el.h > 84}
           onpointerdown={(e) => e.stopPropagation()}
         >
           {#if el.kind === 'text'}
@@ -530,6 +804,11 @@
             <button type="button" class="mtb-btn" title="Italic" onclick={() => onUpdateElement?.(el.id, { italic: !el.italic }, true)}><em>I</em></button>
             <button type="button" class="mtb-btn" title="Smaller text" onclick={() => onUpdateElement?.(el.id, { font_size: Math.max(10, (el.font_size || 20) - 2) }, true)}>A−</button>
             <button type="button" class="mtb-btn" title="Larger text" onclick={() => onUpdateElement?.(el.id, { font_size: Math.min(84, (el.font_size || 20) + 2) }, true)}>A+</button>
+          {:else if el.kind === 'table'}
+            <button type="button" class="mtb-btn" title="Add Row" onclick={() => mutateTableQuick(el, 'addRow')}>+R</button>
+            <button type="button" class="mtb-btn" title="Remove Row" onclick={() => mutateTableQuick(el, 'delRow')}>−R</button>
+            <button type="button" class="mtb-btn" title="Add Column" onclick={() => mutateTableQuick(el, 'addCol')}>+C</button>
+            <button type="button" class="mtb-btn" title="Remove Column" onclick={() => mutateTableQuick(el, 'delCol')}>−C</button>
           {/if}
           <button type="button" class="mtb-btn" title="Duplicate (Ctrl+D)" onclick={() => onQuickAction?.('duplicate', el.id)}>⧉</button>
           <button type="button" class="mtb-btn" title="Bring to front" onclick={() => onQuickAction?.('front', el.id)}>↑</button>
@@ -563,6 +842,7 @@
         {:else}
           <div
             class="el-text-view"
+            class:is-code-block={el.role === 'code'}
             style="
               font-family: {sanitizeFontFamily(el.font_family)};
               font-size: {computeDisplayFontPx(el)}px;
@@ -608,17 +888,38 @@
           <div class="el-img-empty" style="color: {theme.muted};">Image Placeholder</div>
         {/if}
       {:else if el.kind === 'shape'}
+        {@const iconDef = getOfflineIcon(el.icon_id)}
+        {@const shapeFill = el.fill || theme.surface || '#1E3A5F'}
+        {@const shapeStroke = el.stroke ?? theme.accent ?? '#FF7A3D'}
+        {@const shapeStrokeW = el.stroke_width ?? 2}
+        {@const shapeRadius = Math.max(0, Math.min(54, el.radius ?? 16))}
+        {@const shapeInk = el.text_color || contrastInkForHex(shapeFill)}
         <div class="el-shape-wrap">
-          <svg class="el-shape-svg" viewBox="0 0 200 120" preserveAspectRatio="none">
+          {#if iconDef}
+            <svg
+              class="el-shape-svg is-icon-svg"
+              viewBox="0 0 24 24"
+              preserveAspectRatio="xMidYMid meet"
+              fill="none"
+              stroke={shapeStroke}
+              stroke-width={Math.max(1.5, Math.min(3.2, shapeStrokeW))}
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              {@html iconDef.body}
+            </svg>
+          {:else}
+          <svg class="el-shape-svg" viewBox="0 0 200 120" preserveAspectRatio="none" shape-rendering="geometricPrecision">
             {#if el.shape_kind === 'circle'}
               <ellipse
                 cx="100"
                 cy="60"
                 rx="95"
                 ry="55"
-                fill={el.fill || '#1E3A5F'}
-                stroke={el.stroke || '#FF7A3D'}
-                stroke-width={el.stroke_width ?? 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'rect'}
               <rect
@@ -626,9 +927,12 @@
                 y="3"
                 width="194"
                 height="114"
-                fill={el.fill || '#1E3A5F'}
-                stroke={el.stroke || '#FF7A3D'}
-                stroke-width={el.stroke_width ?? 2}
+                rx={el.radius ? shapeRadius : 2}
+                ry={el.radius ? shapeRadius : 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'line'}
               <line
@@ -636,44 +940,55 @@
                 y1="60"
                 x2="196"
                 y2="60"
-                stroke={el.fill || el.stroke || '#FF7A3D'}
-                stroke-width={Math.max(4, (el.stroke_width ?? 3) * 2)}
+                stroke={el.fill || shapeStroke}
+                stroke-width={Math.max(3, shapeStrokeW * 1.8)}
                 stroke-linecap="round"
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'arrow'}
               <polygon
                 points="6,36 132,36 132,12 194,60 132,108 132,84 6,84"
-                fill={el.fill || '#FF7A3D'}
-                stroke={el.stroke || '#FFFFFF'}
-                stroke-width={el.stroke_width ?? 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'callout'}
               <path
                 d="M14,8 H186 Q194,8 194,16 V80 Q194,88 186,88 H66 L36,114 L42,88 H14 Q6,88 6,80 V16 Q6,8 14,8 Z"
-                fill={el.fill || '#1E3A5F'}
-                stroke={el.stroke || '#FF7A3D'}
-                stroke-width={el.stroke_width ?? 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'triangle'}
               <polygon
                 points="100,6 194,114 6,114"
-                fill={el.fill || '#1E3A5F'}
-                stroke={el.stroke || '#FF7A3D'}
-                stroke-width={el.stroke_width ?? 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'diamond'}
               <polygon
                 points="100,6 194,60 100,114 6,60"
-                fill={el.fill || '#1E3A5F'}
-                stroke={el.stroke || '#FF7A3D'}
-                stroke-width={el.stroke_width ?? 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'star'}
               <polygon
                 points="100,6 124,42 168,46 136,74 146,114 100,92 54,114 64,74 32,46 76,42"
-                fill={el.fill || '#F59E0B'}
-                stroke={el.stroke || '#FFFFFF'}
-                stroke-width={el.stroke_width ?? 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
               />
             {:else if el.shape_kind === 'badge'}
               <rect
@@ -683,9 +998,10 @@
                 height="96"
                 rx="48"
                 ry="48"
-                fill={el.fill || '#1E3A5F'}
-                stroke={el.stroke || '#FF7A3D'}
-                stroke-width={el.stroke_width ?? 2}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                vector-effect="non-scaling-stroke"
               />
             {:else}
               <rect
@@ -693,20 +1009,22 @@
                 y="3"
                 width="194"
                 height="114"
-                rx="18"
-                ry="18"
-                fill={el.fill || '#1E3A5F'}
-                stroke={el.stroke || '#FF7A3D'}
-                stroke-width={el.stroke_width ?? 2}
+                rx={shapeRadius}
+                ry={shapeRadius}
+                fill={shapeFill}
+                stroke={shapeStroke}
+                stroke-width={shapeStrokeW}
+                vector-effect="non-scaling-stroke"
               />
             {/if}
           </svg>
+          {/if}
           {#if isEditing}
             <input
               type="text"
               class="shape-label-input"
               value={el.text ?? ''}
-              style="color: {el.text_color || '#F8FAFC'}; font-size: {Math.max(8, Math.round((el.font_size || 16) * scaleFactor))}px;"
+              style="color: {shapeInk}; font-size: {Math.max(8, Math.round((el.font_size || 16) * scaleFactor))}px;"
               onpointerdown={(e) => e.stopPropagation()}
               oninput={(e) =>
                 onUpdateElement?.(el.id, { text: (e.currentTarget as HTMLInputElement).value }, false)}
@@ -718,7 +1036,7 @@
           {:else if el.text}
             <div
               class="shape-label"
-              style="color: {el.text_color || '#F8FAFC'}; font-size: {Math.max(7, Math.round((el.font_size || 16) * scaleFactor))}px;"
+              style="color: {shapeInk}; font-size: {Math.max(7, Math.round((el.font_size || 16) * scaleFactor))}px;"
             >
               {el.text}
             </div>
@@ -735,15 +1053,20 @@
                   {#each row as cell, cIdx}
                     {#if rIdx === 0 && el.header_row !== false}
                       <th style="background: {hdrBg}; color: {hdrInk};">
-                        {#if isSel}
+                        {#if !readonly && !mini && !el.locked}
                           <input
                             type="text"
                             class="tbl-cell-input is-head"
                             style="color: {hdrInk};"
                             value={cell}
-                            onpointerdown={(e) => e.stopPropagation()}
-                            onchange={(e) =>
-                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value)}
+                            onpointerdown={(e) => {
+                              e.stopPropagation();
+                              if (!isSel) onSelect?.(el.id, false);
+                            }}
+                            oninput={(e) =>
+                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value, false)}
+                            onblur={(e) =>
+                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value, true)}
                           />
                         {:else}
                           {cell}
@@ -751,15 +1074,20 @@
                       </th>
                     {:else}
                       <td style="background: {rIdx % 2 === 0 ? 'rgba(128,128,128,0.08)' : 'rgba(128,128,128,0.16)'};">
-                        {#if isSel}
+                        {#if !readonly && !mini && !el.locked}
                           <input
                             type="text"
                             class="tbl-cell-input"
                             style="color: {theme.ink};"
                             value={cell}
-                            onpointerdown={(e) => e.stopPropagation()}
-                            onchange={(e) =>
-                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value)}
+                            onpointerdown={(e) => {
+                              e.stopPropagation();
+                              if (!isSel) onSelect?.(el.id, false);
+                            }}
+                            oninput={(e) =>
+                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value, false)}
+                            onblur={(e) =>
+                              handleTableCellInput(el, rIdx, cIdx, (e.currentTarget as HTMLInputElement).value, true)}
                           />
                         {:else}
                           {cell}
@@ -872,6 +1200,7 @@
         <div class="rz-handle w" onpointerdown={(e) => startDrag(e, el, 'w')}></div>
       {/if}
     </div>
+    {/if}
   {/each}
 
   <!-- Master Slide Footer & Slide Number -->
@@ -895,6 +1224,12 @@
     user-select: none;
     border-radius: 12px;
     box-shadow: 0 18px 46px rgba(0, 0, 0, 0.36);
+  }
+  /* Off-slide pasteboard in Editor mode so Morph objects can be staged freely outside slide edges */
+  .slide-stage:not(.is-mini):not(.is-readonly) {
+    overflow: visible;
+    outline: 1px solid rgba(var(--accent-rgb, 148, 163, 184), 0.38);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);
   }
   .slide-stage.is-mini {
     border-radius: 6px;
@@ -920,6 +1255,67 @@
     box-shadow: 0 0 6px #38bdf8;
     z-index: 999;
     pointer-events: none;
+  }
+  .space-guide-h {
+    position: absolute;
+    height: 0;
+    border-top: 1.5px dashed #f97316;
+    z-index: 998;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .space-guide-h::before,
+  .space-guide-h::after {
+    content: '';
+    position: absolute;
+    top: -4px;
+    width: 1.5px;
+    height: 8px;
+    background: #f97316;
+  }
+  .space-guide-h::before { left: 0; }
+  .space-guide-h::after { right: 0; }
+  .space-guide-v {
+    position: absolute;
+    width: 0;
+    border-left: 1.5px dashed #f97316;
+    z-index: 998;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .space-guide-v::before,
+  .space-guide-v::after {
+    content: '';
+    position: absolute;
+    left: -4px;
+    width: 8px;
+    height: 1.5px;
+    background: #f97316;
+  }
+  .space-guide-v::before { top: 0; }
+  .space-guide-v::after { bottom: 0; }
+  .sg-pill {
+    position: absolute;
+    background: #f97316;
+    color: #ffffff;
+    font-size: 9px;
+    font-weight: 700;
+    padding: 0 4px;
+    border-radius: 999px;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .marquee-box {
+    position: absolute;
+    z-index: 995;
+    pointer-events: none;
+    border: 1.5px solid #38bdf8;
+    background: rgba(56, 189, 248, 0.14);
+    border-radius: 3px;
   }
   .slide-el {
     position: absolute;
@@ -983,21 +1379,27 @@
     z-index: 25;
     pointer-events: none;
   }
+  /* Dock floating quick-action bar 12px below selection (flipping above clear of rotate stem near bottom edge) */
   .el-mini-tb {
     position: absolute;
-    top: -36px;
-    left: 0;
-    z-index: 40;
+    top: calc(100% + 12px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 45;
     background: var(--panel, #0f2342);
     color: var(--ink, #f8fafc);
-    border: 1px solid rgba(var(--accent-rgb, 185, 211, 238), 0.32);
+    border: 1px solid rgba(var(--accent-rgb, 185, 211, 238), 0.34);
     border-radius: 999px;
     padding: 2px 6px;
     display: flex;
     align-items: center;
     gap: 2px;
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44);
     white-space: nowrap;
+  }
+  .el-mini-tb.flip-top {
+    top: auto;
+    bottom: calc(100% + 44px);
   }
   .mtb-btn {
     font-size: 11px;
@@ -1176,5 +1578,16 @@
     border: 2px solid #ffffff;
     cursor: grab;
     z-index: 20;
+  }
+  .el-text-view.is-code-block {
+    border-radius: 10px;
+    padding: 10px 14px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    white-space: pre-wrap;
+    font-variant-ligatures: none;
+  }
+  .el-shape-svg.is-icon-svg {
+    padding: 8%;
+    box-sizing: border-box;
   }
 </style>

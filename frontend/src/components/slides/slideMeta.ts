@@ -97,10 +97,37 @@ export interface DeckExtendedMeta {
   sections?: SlideSectionDivider[];
   /** Selected Juno theme under Design -> Juno Themes subsection ('follow' tracks app theme) */
   junoThemeOverride?: ThemeKey | 'follow';
+  /** Element IDs toggled hidden via the Layer Pane */
+  hiddenElementIds?: string[];
+  /** Rehearsed duration in seconds keyed by slide ID */
+  slideTimings?: Record<string, number>;
+  /** Optional target talk duration in minutes (0 = off) */
+  targetTalkMinutes?: number;
+  /** Per-slide auto-advance seconds keyed by slide ID (0 = manual) */
+  autoAdvanceBySlide?: Record<string, number>;
+  /** Use rehearsed slideTimings for auto-advance during Present Mode */
+  useRehearsedTimings?: boolean;
+  /** Loop continuously back to first slide in Present Mode (kiosk loop) */
+  loopContinuously?: boolean;
+  /** Click-to-jump slide action links keyed by element ID -> target slide ID */
+  actionLinks?: Record<string, string>;
 }
 
 export function emptyDeckMeta(): DeckExtendedMeta {
-  return { anims: {}, crops: {}, mediaBySlide: {}, sections: [], junoThemeOverride: 'follow' };
+  return {
+    anims: {},
+    crops: {},
+    mediaBySlide: {},
+    sections: [],
+    junoThemeOverride: 'follow',
+    hiddenElementIds: [],
+    slideTimings: {},
+    targetTalkMinutes: 0,
+    autoAdvanceBySlide: {},
+    useRehearsedTimings: false,
+    loopContinuously: false,
+    actionLinks: {}
+  };
 }
 
 function storageKey(deckId: number): string {
@@ -118,7 +145,18 @@ export function loadDeckMeta(deckId: number | null): DeckExtendedMeta {
       crops: parsed.crops && typeof parsed.crops === 'object' ? parsed.crops : {},
       mediaBySlide: parsed.mediaBySlide && typeof parsed.mediaBySlide === 'object' ? parsed.mediaBySlide : {},
       sections: Array.isArray(parsed.sections) ? parsed.sections : [],
-      junoThemeOverride: parsed.junoThemeOverride ?? 'follow'
+      junoThemeOverride: parsed.junoThemeOverride ?? 'follow',
+      hiddenElementIds: Array.isArray(parsed.hiddenElementIds) ? parsed.hiddenElementIds : [],
+      slideTimings: parsed.slideTimings && typeof parsed.slideTimings === 'object' ? parsed.slideTimings : {},
+      targetTalkMinutes:
+        typeof parsed.targetTalkMinutes === 'number' && Number.isFinite(parsed.targetTalkMinutes)
+          ? Math.max(0, Math.min(240, parsed.targetTalkMinutes))
+          : 0,
+      autoAdvanceBySlide:
+        parsed.autoAdvanceBySlide && typeof parsed.autoAdvanceBySlide === 'object' ? parsed.autoAdvanceBySlide : {},
+      useRehearsedTimings: Boolean(parsed.useRehearsedTimings),
+      loopContinuously: Boolean(parsed.loopContinuously),
+      actionLinks: parsed.actionLinks && typeof parsed.actionLinks === 'object' ? parsed.actionLinks : {}
     };
   } catch {
     return emptyDeckMeta();

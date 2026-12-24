@@ -89,6 +89,7 @@ export interface SlideElement {
   radius?: number;
   // Shape properties
   shape_kind?: ShapeKind;
+  icon_id?: string;
   fill?: string;
   stroke?: string;
   stroke_width?: number;

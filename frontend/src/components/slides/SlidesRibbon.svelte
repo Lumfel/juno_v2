@@ -118,6 +118,10 @@
     onOpenMediaEmbed: () => void;
     onOpenWebEmbed: () => void;
     onOpenEquation: () => void;
+    onInsertCodeBlock?: () => void;
+    onOpenIconPicker?: () => void;
+    onOpenQuickInsert?: () => void;
+    onOpenFindReplace?: () => void;
     onInsertTable: () => void;
     onInsertChart: (kind: ChartKind) => void;
     onSelectTheme: (tk: DeckThemePreset) => void;
@@ -134,6 +138,15 @@
     onPlayFromStart: () => void;
     onPlayFromCurrent: () => void;
     onStartPresenterView: () => void;
+    onStartRehearsal?: () => void;
+    targetTalkMinutes?: number;
+    onTargetTalkMinutes?: (mins: number) => void;
+    autoAdvanceSec?: number;
+    onAutoAdvanceSec?: (sec: number) => void;
+    useRehearsedTimings?: boolean;
+    onToggleUseRehearsedTimings?: (enabled: boolean) => void;
+    loopContinuously?: boolean;
+    onToggleLoopContinuously?: (enabled: boolean) => void;
     onChangeDialect: (d: DialectCode) => void;
     onDictate?: () => void;
     onReadAloud?: () => void;
@@ -199,6 +212,10 @@
     onOpenMediaEmbed,
     onOpenWebEmbed,
     onOpenEquation,
+    onInsertCodeBlock,
+    onOpenIconPicker,
+    onOpenQuickInsert,
+    onOpenFindReplace,
     onInsertTable,
     onInsertChart,
     onSelectTheme,
@@ -212,6 +229,15 @@
     onPlayFromStart,
     onPlayFromCurrent,
     onStartPresenterView,
+    onStartRehearsal,
+    targetTalkMinutes = 0,
+    onTargetTalkMinutes,
+    autoAdvanceSec = 0,
+    onAutoAdvanceSec,
+    useRehearsedTimings = false,
+    onToggleUseRehearsedTimings,
+    loopContinuously = false,
+    onToggleLoopContinuously,
     onChangeDialect,
     onDictate,
     onReadAloud
@@ -437,6 +463,15 @@
           title="Toggle Speaker Notes drawer"
           aria-label="Toggle Speaker Notes"
         >📝 Notes</button>
+        {#if onOpenFindReplace}
+          <button
+            type="button"
+            class="rb ic inner-fill"
+            onclick={onOpenFindReplace}
+            title="Deck-Wide Find & Replace (Ctrl+H)"
+            aria-label="Find and Replace across deck"
+          >⌕</button>
+        {/if}
         {#if onDictate}
           <button
             type="button"
@@ -555,6 +590,15 @@
           📊 Chart ▾
         </button>
         <button type="button" class="rb inner-fill" onclick={onOpenEquation} title="Insert Equation Block" aria-label="Insert Equation Block">∑ Equation</button>
+        {#if onInsertCodeBlock}
+          <button type="button" class="rb inner-fill" onclick={onInsertCodeBlock} title="Insert Styled Monospace Code Block" aria-label="Insert Code Block">&lt;/&gt; Code</button>
+        {/if}
+        {#if onOpenIconPicker}
+          <button type="button" class="rb inner-fill" onclick={onOpenIconPicker} title="Insert Offline SVG Icon" aria-label="Insert Offline SVG Icon">✦ Icon</button>
+        {/if}
+        {#if onOpenQuickInsert}
+          <button type="button" class="rb inner-fill" onclick={onOpenQuickInsert} title="Quick Insert Palette (press /)" aria-label="Quick Insert">/ Insert</button>
+        {/if}
       </div>
 
     {:else if ribbonTab === 'design'}
@@ -766,7 +810,65 @@
       <div class="rib-group">
         <button type="button" class="orange-pop-cta rail-cta" onclick={onPlayFromStart} title="Start presentation from Slide 1">▶ From Start</button>
         <button type="button" class="rb inner-fill" onclick={onPlayFromCurrent} title="Start presentation from Slide {activeSlideIdx + 1}">▶ Slide {activeSlideIdx + 1}</button>
-        <button type="button" class="rb inner-fill" onclick={onStartPresenterView} title="Open Presenter View (Current + Next Slide + Speaker Notes + Live Timer)">◧ Presenter View</button>
+        <button type="button" class="rb inner-fill" onclick={onStartPresenterView} title="Open Presenter View (Current + Next Slide + Speaker Notes + Live Timer)">◧ Presenter</button>
+        {#if onStartRehearsal}
+          <button type="button" class="rb inner-fill" onclick={onStartRehearsal} title="Rehearse Timings — record per-slide seconds &amp; get a pacing report on exit">⏱ Rehearse Timings</button>
+        {/if}
+      </div>
+      <span class="rib-div"></span>
+      <div class="rib-group">
+        {#if onTargetTalkMinutes}
+          <label class="rib-num-lbl" title="Optional target talk duration in minutes (0 = off)">
+            <span>Target</span>
+            <input
+              type="number"
+              min="0"
+              max="240"
+              step="1"
+              class="rib-num inner-fill"
+              aria-label="Target talk duration in minutes"
+              value={targetTalkMinutes}
+              onchange={(e) => onTargetTalkMinutes(Math.max(0, Math.min(240, Number((e.currentTarget as HTMLInputElement).value) || 0)))}
+            />
+            <span>min</span>
+          </label>
+        {/if}
+        {#if onAutoAdvanceSec}
+          <label class="rib-num-lbl" title="Auto-advance this slide after N seconds (0 = manual)">
+            <span>Auto</span>
+            <input
+              type="number"
+              min="0"
+              max="600"
+              step="1"
+              class="rib-num inner-fill"
+              aria-label="Per-slide auto-advance seconds"
+              value={autoAdvanceSec}
+              onchange={(e) => onAutoAdvanceSec(Math.max(0, Math.min(600, Number((e.currentTarget as HTMLInputElement).value) || 0)))}
+            />
+            <span>s</span>
+          </label>
+        {/if}
+        {#if onToggleUseRehearsedTimings}
+          <label class="rib-chk" title="Auto-advance slides using your saved Rehearse Timings">
+            <input
+              type="checkbox"
+              checked={useRehearsedTimings}
+              onchange={(e) => onToggleUseRehearsedTimings((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>Use Timings</span>
+          </label>
+        {/if}
+        {#if onToggleLoopContinuously}
+          <label class="rib-chk" title="Loop continuously back to Slide 1 after the final slide (Kiosk mode)">
+            <input
+              type="checkbox"
+              checked={loopContinuously}
+              onchange={(e) => onToggleLoopContinuously((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>Loop</span>
+          </label>
+        {/if}
       </div>
       <span class="rib-div"></span>
       <div class="rib-group">
@@ -1033,33 +1135,35 @@
   .ribbon-strip {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
+    flex-wrap: wrap;
+    row-gap: 5px;
+    column-gap: 6px;
+    padding: 5px 10px;
     overflow-x: auto;
-    min-height: 42px;
+    min-height: 40px;
   }
   .rib-group {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
     flex-shrink: 0;
   }
   .rib-div {
     width: 1px;
-    height: 22px;
+    height: 20px;
     background: rgba(var(--accent-rgb), 0.22);
     flex-shrink: 0;
   }
   .rb {
-    padding: 4px 9px;
+    padding: 4px 7px;
     border-radius: 7px;
     font-size: 11.5px;
     color: var(--ink);
     white-space: nowrap;
   }
   .rb.ic {
-    min-width: 28px;
-    padding: 4px 6px;
+    min-width: 26px;
+    padding: 4px 5px;
     text-align: center;
   }
   .rb:disabled {

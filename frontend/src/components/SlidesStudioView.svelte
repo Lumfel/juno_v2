@@ -8,7 +8,11 @@
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
   import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
   import FontFamilyPicker from './shared/FontFamilyPicker.svelte';
+  import QuickInsertPalette, { type QuickInsertItem } from './shared/QuickInsertPalette.svelte';
+  import SvgIconPickerModal from './shared/SvgIconPickerModal.svelte';
   import type { SlidesGalleryTemplate } from './shared/TemplateGalleryStrip.svelte';
+  import FindReplaceBar from './word/FindReplaceBar.svelte';
+  import { getOfflineIcon, type OfflineIconDef } from '../lib/offlineIcons';
   import SlidesRibbon, {
     LAYOUT_SWITCHER_OPTIONS,
     type ArrangeAction,
@@ -208,6 +212,372 @@
   let showEquationModal = $state(false);
   let showMediaModal = $state(false);
   let showWebEmbedModal = $state(false);
+  let showSlidesIconPicker = $state(false);
+  let showSlidesQuickInsert = $state(false);
+  let slidesQuickInsertPos = $state({ x: 360, y: 190 });
+  let isStageDropActive = $state(false);
+
+  // Deck-Wide Find & Replace (`Ctrl+H` / `Ctrl+F`)
+  let showDeckFindBar = $state(false);
+  let deckFindQuery = $state('');
+  let deckReplaceQuery = $state('');
+  let deckFindCase = $state(false);
+  let deckFindWholeWord = $state(false);
+  let deckFindActiveIdx = $state(0);
+
+  interface DeckFindHit {
+    slideIdx: number;
+    slideId: string;
+    target: 'element' | 'table' | 'notes';
+    elId?: string;
+    rowIdx?: number;
+    colIdx?: number;
+    start: number;
+    end: number;
+  }
+
+  const SLIDES_QUICK_INSERT_ITEMS: QuickInsertItem[] = [
+    { id: 'text', label: 'Text Box', description: 'Editable typography box', icon: 'T', keywords: ['heading', 'paragraph'] },
+    { id: 'shape', label: 'Shape', description: 'Rounded card / vector shape', icon: '▢', keywords: ['box', 'rect', 'circle'] },
+    { id: 'code', label: 'Code Block', description: 'Styled monospace code card', icon: '</>', keywords: ['snippet', 'pre', 'program'] },
+    { id: 'equation', label: 'Equation', description: 'Math / Unicode formula block', icon: '∑', keywords: ['math', 'formula'] },
+    { id: 'table', label: 'Table', description: 'Inline-editable data grid', icon: '▦', keywords: ['grid', 'rows', 'columns'] },
+    { id: 'chart', label: 'Chart', description: 'Bar / Line / Donut data visual', icon: '📊', keywords: ['graph', 'metrics', 'kpi'] },
+    { id: 'image', label: 'Image', description: 'Upload local image from disk', icon: '🖼', keywords: ['photo', 'picture', 'upload'] },
+    { id: 'gallery', label: 'Juno Gallery', description: 'Insert artwork from 3D Gallery', icon: '🎨', keywords: ['art', '3d'] },
+    { id: 'icon', label: 'SVG Icon', description: '44 crisp offline stroke icons', icon: '✦', keywords: ['vector', 'symbol', 'graphic'] },
+    { id: 'web', label: 'Live Web', description: 'Interactive website embed card', icon: '🌐', keywords: ['iframe', 'demo', 'url'] }
+  ];
+
+  function buildDeckFindRegex(): RegExp | null {
+    if (!deckFindQuery) return null;
+    const escaped = deckFindQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = deckFindWholeWord ? `\\b${escaped}\\b` : escaped;
+    return new RegExp(pattern, deckFindCase ? 'g' : 'gi');
+  }
+
+  const deckFindMatches = $derived.by<DeckFindHit[]>(() => {
+    const re = buildDeckFindRegex();
+    if (!re) return [];
+    const hits: DeckFindHit[] = [];
+    const scanText = (
+      txt: string,
+      slideIdx: number,
+      slideId: string,
+      target: DeckFindHit['target'],
+      extra: Partial<DeckFindHit> = {}
+    ) => {
+      if (!txt) return;
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(txt)) !== null) {
+        hits.push({
+          slideIdx,
+          slideId,
+          target,
+          ...extra,
+          start: m.index,
+          end: m.index + m[0].length
+        });
+        if (m[0].length === 0) re.lastIndex += 1;
+        if (hits.length >= 2000) return;
+      }
+    };
+    for (let sIdx = 0; sIdx < slides.length; sIdx += 1) {
+      const s = slides[sIdx];
+      for (const el of s.elements ?? []) {
+        if ((el.kind === 'text' || el.kind === 'shape') && el.text) {
+          scanText(el.text, sIdx, s.id, 'element', { elId: el.id });
+        } else if (el.kind === 'table' && el.rows) {
+          for (let rIdx = 0; rIdx < el.rows.length; rIdx += 1) {
+            for (let cIdx = 0; cIdx < el.rows[rIdx].length; cIdx += 1) {
+              scanText(el.rows[rIdx][cIdx], sIdx, s.id, 'table', { elId: el.id, rowIdx: rIdx, colIdx: cIdx });
+            }
+          }
+        }
+        if (hits.length >= 2000) return hits;
+      }
+      if (s.notes) {
+        scanText(s.notes, sIdx, s.id, 'notes');
+      }
+      if (hits.length >= 2000) return hits;
+    }
+    return hits;
+  });
+
+  $effect(() => {
+    if (deckFindActiveIdx >= deckFindMatches.length) {
+      deckFindActiveIdx = 0;
+    }
+  });
+
+  function focusDeckFindMatch(idx: number) {
+    if (deckFindMatches.length === 0) return;
+    const safeIdx = ((idx % deckFindMatches.length) + deckFindMatches.length) % deckFindMatches.length;
+    deckFindActiveIdx = safeIdx;
+    const hit = deckFindMatches[safeIdx];
+    if (!hit) return;
+    activeSlideIdx = hit.slideIdx;
+    selectedSlideIds = [hit.slideId];
+    if (hit.target === 'notes') {
+      notesExpanded = true;
+      selectedElId = null;
+      selectedElIds = [];
+    } else if (hit.elId) {
+      selectedElId = hit.elId;
+      selectedElIds = [hit.elId];
+    }
+  }
+
+  function replaceCurrentDeckMatch() {
+    if (deckFindMatches.length === 0) return;
+    const hit = deckFindMatches[deckFindActiveIdx];
+    if (!hit) return;
+    pushUndoSnapshot();
+    slides = slides.map((s, sIdx) => {
+      if (sIdx !== hit.slideIdx) return s;
+      if (hit.target === 'notes') {
+        const txt = s.notes || '';
+        return { ...s, notes: txt.slice(0, hit.start) + deckReplaceQuery + txt.slice(hit.end) };
+      }
+      const nextEls = (s.elements ?? []).map((el) => {
+        if (el.id !== hit.elId) return el;
+        if (hit.target === 'element') {
+          const txt = el.text || '';
+          return { ...el, text: txt.slice(0, hit.start) + deckReplaceQuery + txt.slice(hit.end) };
+        }
+        if (hit.target === 'table' && hit.rowIdx !== undefined && hit.colIdx !== undefined && el.rows) {
+          const nextRows = el.rows.map((row, ri) =>
+            ri === hit.rowIdx
+              ? row.map((cell, ci) =>
+                  ci === hit.colIdx ? cell.slice(0, hit.start) + deckReplaceQuery + cell.slice(hit.end) : cell
+                )
+              : [...row]
+          );
+          return { ...el, rows: nextRows };
+        }
+        return el;
+      });
+      return { ...s, elements: nextEls };
+    });
+    scheduleSave();
+    queueMicrotask(() => {
+      if (deckFindMatches.length > 0) focusDeckFindMatch(deckFindActiveIdx);
+    });
+  }
+
+  function replaceAllDeckMatches() {
+    const re = buildDeckFindRegex();
+    if (!re || deckFindMatches.length === 0) return;
+    const total = deckFindMatches.length;
+    const touchedSlides = new Set<number>();
+    pushUndoSnapshot();
+    const doReplace = (txt: string, sIdx: number): string => {
+      re.lastIndex = 0;
+      if (!re.test(txt)) return txt;
+      touchedSlides.add(sIdx);
+      re.lastIndex = 0;
+      return txt.replace(re, () => deckReplaceQuery);
+    };
+    slides = slides.map((s, sIdx) => {
+      const nextNotes = s.notes ? doReplace(s.notes, sIdx) : s.notes;
+      const nextEls = (s.elements ?? []).map((el) => {
+        if ((el.kind === 'text' || el.kind === 'shape') && el.text) {
+          return { ...el, text: doReplace(el.text, sIdx) };
+        }
+        if (el.kind === 'table' && el.rows) {
+          return { ...el, rows: el.rows.map((row) => row.map((cell) => doReplace(cell, sIdx))) };
+        }
+        return el;
+      });
+      return { ...s, notes: nextNotes, elements: nextEls };
+    });
+    scheduleSave();
+    onNotify(`Replaced ${total} occurrence${total === 1 ? '' : 's'} across ${touchedSlides.size} slide${touchedSlides.size === 1 ? '' : 's'}.`);
+  }
+
+  function insertCodeBlockOnSlide() {
+    addElementToSlide({
+      kind: 'text',
+      role: 'code',
+      x: 14,
+      y: 24,
+      w: 72,
+      h: 44,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      shadow: true,
+      text: '// typescript\nexport function runJuno(input: string) {\n  return input.trim();\n}',
+      font_family: 'Consolas, monospace',
+      font_size: 15,
+      line_height: 1.45,
+      color: '#e2e8f0',
+      bg_color: '#0f172a',
+      align: 'left'
+    });
+  }
+
+  function insertOfflineIconOnSlide(icon: OfflineIconDef, color: string) {
+    showSlidesIconPicker = false;
+    addElementToSlide({
+      kind: 'shape',
+      shape_kind: 'rounded',
+      icon_id: icon.id,
+      x: 42,
+      y: 34,
+      w: 14,
+      h: 24,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      fill: 'transparent',
+      stroke: color,
+      stroke_width: 2,
+      text: '',
+      text_color: color,
+      font_size: 14
+    });
+    onNotify(`Inserted "${icon.label}" SVG icon.`);
+  }
+
+  async function uploadAndInsertSlideImages(files: File[]) {
+    const allowed = files.filter((f) =>
+      ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes((f.type || '').toLowerCase()) ||
+      /\.(png|jpe?g|webp|gif)$/i.test(f.name || '')
+    );
+    if (allowed.length === 0) return;
+    let count = 0;
+    for (const rawFile of allowed) {
+      try {
+        const ext = (rawFile.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '') || 'png';
+        const named = rawFile.name && rawFile.name.includes('.')
+          ? rawFile
+          : new File([rawFile], `slide_paste_${Date.now()}_${count}.${ext}`, { type: rawFile.type || 'image/png' });
+        const res = await uploadDocumentMedia(named);
+        addElementToSlide({
+          kind: 'image',
+          x: Math.min(54, 22 + count * 4),
+          y: Math.min(44, 16 + count * 4),
+          w: 52,
+          h: 60,
+          rotation: 0,
+          opacity: 1,
+          locked: false,
+          src_kind: 'media',
+          filename: res.media.filename,
+          fit: 'contain',
+          radius: 10
+        });
+        count += 1;
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Image upload failed.');
+      }
+    }
+    if (count > 0) {
+      onNotify(`Inserted ${count} image${count === 1 ? '' : 's'} onto slide.`);
+    }
+  }
+
+  function handleSlidesPaste(e: ClipboardEvent) {
+    if (presenting || sorterMode) return;
+    const active = document.activeElement as HTMLElement | null;
+    const tag = active?.tagName;
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(active?.isContentEditable);
+    if (typing) return;
+
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imgs: File[] = [];
+    for (const it of items) {
+      if (it.kind === 'file' && it.type.startsWith('image/')) {
+        const f = it.getAsFile();
+        if (f) imgs.push(f);
+      }
+    }
+    if (imgs.length > 0) {
+      e.preventDefault();
+      void uploadAndInsertSlideImages(imgs);
+      return;
+    }
+    if (clipboardEls.length > 0) {
+      e.preventDefault();
+      pasteClipboardElements();
+    }
+  }
+
+  function handleStageDragOver(e: DragEvent) {
+    if (presenting || sorterMode) return;
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    if (types.includes('Files')) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      isStageDropActive = true;
+    }
+  }
+
+  function handleStageDragLeave(e: DragEvent) {
+    const rel = e.relatedTarget as Node | null;
+    if (!rel || !(e.currentTarget as HTMLElement).contains(rel)) {
+      isStageDropActive = false;
+    }
+  }
+
+  function handleStageDrop(e: DragEvent) {
+    isStageDropActive = false;
+    if (presenting || sorterMode) return;
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
+    if (imgs.length > 0) {
+      e.preventDefault();
+      void uploadAndInsertSlideImages(imgs);
+    }
+  }
+
+  function openSlidesQuickInsert() {
+    const rect = editorStageFrameEl?.getBoundingClientRect();
+    slidesQuickInsertPos = {
+      x: rect ? rect.left + Math.max(24, rect.width * 0.5 - 155) : Math.round(window.innerWidth * 0.5 - 155),
+      y: rect ? Math.max(88, rect.top + 48) : 180
+    };
+    showSlidesQuickInsert = true;
+  }
+
+  function handleSlidesQuickInsertSelect(item: QuickInsertItem) {
+    showSlidesQuickInsert = false;
+    switch (item.id) {
+      case 'text':
+        insertTextBox();
+        break;
+      case 'shape':
+        insertShape('rounded');
+        break;
+      case 'code':
+        insertCodeBlockOnSlide();
+        break;
+      case 'equation':
+        showEquationModal = true;
+        break;
+      case 'table':
+        insertTable();
+        break;
+      case 'chart':
+        insertChart('bar');
+        break;
+      case 'image':
+        imgInputEl?.click();
+        break;
+      case 'gallery':
+        void openGalleryModal();
+        break;
+      case 'icon':
+        showSlidesIconPicker = true;
+        break;
+      case 'web':
+        webDraftErr = '';
+        showWebEmbedModal = true;
+        break;
+    }
+  }
   let webDraftUrl = $state('http://localhost:3000');
   let webDraftTitle = $state('');
   let webDraftZoom = $state(100);
@@ -262,6 +632,10 @@
   let showRulers = $state(false);
   let notesExpanded = $state(false);
   let aspectRatio = $state<'16:9' | '4:3'>('16:9');
+  let stageZoom = $state<number>(100);
+  let showLayersPane = $state(false);
+  let dragLayerId = $state<string | null>(null);
+  let nudgeUndoTimer: ReturnType<typeof setTimeout> | null = null;
   const hasEyeDropper = typeof window !== 'undefined' && 'EyeDropper' in window;
   let highlighterMode = $state(false);
   let highlighterColor = $state('#fde047');
@@ -296,7 +670,71 @@
   let pptxInputEl = $state<HTMLInputElement | null>(null);
   let imgInputEl = $state<HTMLInputElement | null>(null);
 
-  // Grammar & Hover Diff Card state
+  const SLIDES_UI_PREFS_KEY = 'juno_slides_ui_v1';
+  function loadSlidesUiPrefs(): { showLeft: boolean; showRight: boolean; focus: boolean } {
+    if (typeof localStorage === 'undefined') return { showLeft: false, showRight: false, focus: false };
+    try {
+      const raw = JSON.parse(localStorage.getItem(SLIDES_UI_PREFS_KEY) || '{}') as Record<string, unknown>;
+      return {
+        showLeft: raw.showLeft === true,
+        showRight: raw.showRight === true,
+        focus: raw.focus === true
+      };
+    } catch {
+      return { showLeft: false, showRight: false, focus: false };
+    }
+  }
+  const initialUiPrefs = loadSlidesUiPrefs();
+  let showLeftSidebar = $state(initialUiPrefs.showLeft);
+  let showRightSidebar = $state(initialUiPrefs.showRight);
+  let focusMode = $state(initialUiPrefs.focus);
+
+  function persistSlidesUiPrefs() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(
+        SLIDES_UI_PREFS_KEY,
+        JSON.stringify({ showLeft: showLeftSidebar, showRight: showRightSidebar, focus: focusMode })
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  function setLeftSidebarOpen(next: boolean) {
+    showLeftSidebar = next;
+    if (next && focusMode) focusMode = false;
+    persistSlidesUiPrefs();
+  }
+
+  function setRightSidebarOpen(next: boolean) {
+    showRightSidebar = next;
+    if (next && focusMode) focusMode = false;
+    persistSlidesUiPrefs();
+    if (next && sidebarTab === 'grammar') {
+      void runSlideGrammar();
+    } else if (next && sidebarTab === 'translate') {
+      void runSlideTranslate();
+    }
+  }
+
+  function toggleFocusMode() {
+    focusMode = !focusMode;
+    persistSlidesUiPrefs();
+  }
+
+  function openInspectorTab(tab: 'format' | 'grammar' | 'dictionary' | 'translate') {
+    sidebarTab = tab;
+    if (focusMode) focusMode = false;
+    if (!showRightSidebar) showRightSidebar = true;
+    persistSlidesUiPrefs();
+    if (tab === 'grammar') void runSlideGrammar();
+    else if (tab === 'translate') void runSlideTranslate();
+  }
+
+  let selectedSlideIds = $state<string[]>([]);
+  let lastClickedSlideIdx = $state(0);
+
   let grammarResult = $state<GrammarCheckResult | null>(null);
   let grammarMs = $state('0.0');
   let ignoredKeys = $state<string[]>([]);
@@ -304,6 +742,15 @@
   let hoveredFinding = $state<{ elementId: string; finding: GrammarFinding; x: number; y: number } | null>(null);
   let pointerInCard = false;
   let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let grammarRunId = 0;
+  const slideGrammarCache = new Map<
+    string,
+    {
+      result: GrammarCheckResult;
+      findingsByElement: Record<string, GrammarFinding[]>;
+      targetMap: Record<string, { targetId: string; start: number; end: number }>;
+    }
+  >();
 
   // Translate state
   let trSource = $state<LangCode>('en');
@@ -319,10 +766,62 @@
   let revealStep = $state(0);
   let laserMode = $state(false);
   let inkMode = $state(false);
+  let spotlightMode = $state(false);
+  let magnifyMode = $state(false);
   let presenterOverlayRef = $state<{ clearInk: () => void } | null>(null);
   let presentSeconds = $state(0);
+  let slideSeconds = $state(0);
   let timerPaused = $state(false);
+  let rehearsing = $state(false);
+  let rehearsalDraftTimings = $state<Record<string, number>>({});
+  let rehearsalSummary = $state<{
+    totalSec: number;
+    targetSec: number;
+    timings: Record<string, number>;
+  } | null>(null);
+  let jumpBuffer = $state('');
+  let jumpBufferTimer: ReturnType<typeof setTimeout> | null = null;
   let presentTimerHandle: ReturnType<typeof setInterval> | null = null;
+
+  const activeSlideBudgetSec = $derived.by(() => {
+    if (!activeSlide) return 0;
+    if (deckMeta.useRehearsedTimings) {
+      const rehearsed = deckMeta.slideTimings?.[activeSlide.id] ?? 0;
+      if (rehearsed > 0) return rehearsed;
+    }
+    const targetMin = deckMeta.targetTalkMinutes ?? 0;
+    if (targetMin > 0) {
+      const visCount = Math.max(1, slides.filter((s) => !s.hidden).length);
+      return (targetMin * 60) / visCount;
+    }
+    const autoSec = deckMeta.autoAdvanceBySlide?.[activeSlide.id] ?? 0;
+    if (autoSec > 0) return autoSec;
+    if (rehearsing) return 60;
+    return 0;
+  });
+
+  function formatSecClock(sec: number): string {
+    const s = Math.max(0, Math.round(sec));
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+
+  function setElementActionLink(elId: string, targetSlideId: string) {
+    const nextLinks = { ...(deckMeta.actionLinks ?? {}) };
+    if (targetSlideId) nextLinks[elId] = targetSlideId;
+    else delete nextLinks[elId];
+    persistDeckMeta({ ...deckMeta, actionLinks: nextLinks });
+  }
+
+  function saveRehearsedTimings() {
+    if (!rehearsalSummary) return;
+    const merged = { ...(deckMeta.slideTimings ?? {}), ...rehearsalSummary.timings };
+    persistDeckMeta({ ...deckMeta, slideTimings: merged });
+    const count = Object.keys(rehearsalSummary.timings).length;
+    rehearsalSummary = null;
+    onNotify(`Saved rehearsed timings for ${count} slide${count === 1 ? '' : 's'}.`);
+  }
 
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let grammarTimer: ReturnType<typeof setTimeout> | null = null;
@@ -357,6 +856,10 @@
   const activeWebEmbeds = $derived<ExtSlideElement[]>(
     ((activeSlide?.elements ?? []) as unknown as ExtSlideElement[]).filter((e) => e.kind === 'web_embed')
   );
+  const layersTopDown = $derived.by<ExtSlideElement[]>(() =>
+    [...((activeSlide?.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (b.z ?? 0) - (a.z ?? 0))
+  );
+  const hiddenElIdSet = $derived.by(() => new Set(deckMeta.hiddenElementIds ?? []));
   const fullSizeWebEl = $derived<ExtSlideElement | null>(
     fullSizeWebElId ? activeWebEmbeds.find((e) => e.id === fullSizeWebElId) ?? null : null
   );
@@ -577,14 +1080,32 @@
   }
 
   // ------------------------------------------------------------------
-  // PowerPoint-Style Morph Transition Engine (WAAPI GPU Interpolation)
+  // PowerPoint-Style Morph Transition Engine (WAAPI GPU + SVG Shape Interpolation)
   // ------------------------------------------------------------------
+  function contrastInkHex(color: string | undefined): string {
+    const raw = (color || '').trim().replace(/^#/, '');
+    const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+    if (!/^[0-9a-fA-F]{6}$/.test(full)) return '#ffffff';
+    const r = parseInt(full.slice(0, 2), 16) / 255;
+    const g = parseInt(full.slice(2, 4), 16) / 255;
+    const b = parseInt(full.slice(4, 6), 16) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.45 ? '#0b0b0d' : '#ffffff';
+  }
+
   function getMorphMatchKey(el: ExtSlideElement): string {
     const lbl = (el.label || '').trim();
     if (lbl.startsWith('!!') && lbl.length > 2) {
       return `label:${lbl.toLowerCase()}`;
     }
     return `id:${(el.morph_id || el.id).trim()}`;
+  }
+
+  function getMorphRoleFallbackKey(el: ExtSlideElement): string | null {
+    if (el.kind === 'text' && el.role) return `role:text:${el.role}`;
+    if (el.kind === 'shape') return `role:shape:${el.shape_kind || 'rounded'}`;
+    if (el.kind === 'image' && el.filename) return `role:img:${el.filename}`;
+    if (el.kind === 'table' || el.kind === 'chart') return `role:${el.kind}`;
+    return null;
   }
 
   function resolveSlideBgCss(s: SlideData): string {
@@ -605,27 +1126,52 @@
     const fromEls = [...((fromSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
     const toEls = [...((toSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
 
-    const fromMap = new Map<string, ExtSlideElement>();
-    for (const fe of fromEls) {
-      const k = getMorphMatchKey(fe);
-      if (!fromMap.has(k)) fromMap.set(k, fe);
-    }
-    const matchedKeys = new Set<string>();
+    // Tiered matching: 1) explicit !!morphName -> 2) morph_id / id -> 3) same kind + role
+    const usedFromIds = new Set<string>();
+    const matchedToIds = new Set<string>();
     const items: MorphTrackItem[] = [];
 
+    const tryMatchByKey = (keyFn: (e: ExtSlideElement) => string | null) => {
+      const fMap = new Map<string, ExtSlideElement[]>();
+      for (const fe of fromEls) {
+        if (usedFromIds.has(fe.id)) continue;
+        const k = keyFn(fe);
+        if (!k) continue;
+        const list = fMap.get(k) ?? [];
+        list.push(fe);
+        fMap.set(k, list);
+      }
+      for (const te of toEls) {
+        if (matchedToIds.has(te.id)) continue;
+        const k = keyFn(te);
+        if (!k) continue;
+        const list = fMap.get(k);
+        if (list && list.length > 0) {
+          const fe = list.shift()!;
+          usedFromIds.add(fe.id);
+          matchedToIds.add(te.id);
+          items.push({ key: `m_${fe.id}_${te.id}`, role: 'matched', fromEl: fe, toEl: te });
+        }
+      }
+    };
+
+    // Tier 1: explicit !!name
+    tryMatchByKey((el) => {
+      const lbl = (el.label || '').trim();
+      return lbl.startsWith('!!') && lbl.length > 2 ? `label:${lbl.toLowerCase()}` : null;
+    });
+    // Tier 2: shared morph_id or id
+    tryMatchByKey((el) => `id:${(el.morph_id || el.id).trim()}`);
+    // Tier 3: same kind + role / shape_kind
+    tryMatchByKey(getMorphRoleFallbackKey);
+
     for (const te of toEls) {
-      const k = getMorphMatchKey(te);
-      const fe = fromMap.get(k);
-      if (fe && !matchedKeys.has(k)) {
-        matchedKeys.add(k);
-        items.push({ key: `m_${k}_${te.id}`, role: 'matched', fromEl: fe, toEl: te });
-      } else {
+      if (!matchedToIds.has(te.id)) {
         items.push({ key: `in_${te.id}`, role: 'enter', fromEl: null, toEl: te });
       }
     }
     for (const fe of fromEls) {
-      const k = getMorphMatchKey(fe);
-      if (!matchedKeys.has(k)) {
+      if (!usedFromIds.has(fe.id)) {
         items.push({ key: `out_${fe.id}`, role: 'exit', fromEl: fe, toEl: null });
       }
     }
@@ -646,7 +1192,7 @@
     morphClearTimer = setTimeout(() => {
       morphOverlay = null;
       morphClearTimer = null;
-    }, durationMs + 50);
+    }, durationMs + 60);
   }
 
   function animateMorphElement(
@@ -655,18 +1201,20 @@
   ) {
     const { item, durationMs, easing, stageWidth } = params;
     const scale = Math.max(0.2, stageWidth / 960);
+    const anims: Animation[] = [];
 
     const resolveBg = (el: ExtSlideElement): string => {
-      if (el.kind === 'shape') return el.fill || activeTheme.surface;
       if (el.kind === 'text') return el.bg_color || 'transparent';
       if (el.kind === 'web_embed') return activeTheme.surface;
       return 'transparent';
     };
     const resolveInk = (el: ExtSlideElement): string => {
-      if (el.kind === 'shape') return el.text_color || activeTheme.ink;
+      if (el.kind === 'shape') return el.text_color || contrastInkHex(el.fill || activeTheme.surface);
       if (el.color && el.color.trim()) return el.color;
       return activeTheme.ink;
     };
+    const resolveShadow = (el: ExtSlideElement): string =>
+      el.shadow ? 'drop-shadow(0 10px 18px rgba(0, 0, 0, 0.36))' : 'drop-shadow(0 0 0 rgba(0, 0, 0, 0))';
 
     let kf: Keyframe[] = [];
     if (item.role === 'matched' && item.fromEl && item.toEl) {
@@ -682,7 +1230,9 @@
           opacity: String(f.opacity ?? 1),
           fontSize: `${Math.max(8, Math.round((f.font_size || 20) * scale))}px`,
           color: resolveInk(f),
-          backgroundColor: resolveBg(f)
+          backgroundColor: resolveBg(f),
+          borderRadius: `${Math.round((f.radius ?? 0) * scale)}px`,
+          filter: resolveShadow(f)
         },
         {
           left: `${t.x}%`,
@@ -693,9 +1243,34 @@
           opacity: String(t.opacity ?? 1),
           fontSize: `${Math.max(8, Math.round((t.font_size || 20) * scale))}px`,
           color: resolveInk(t),
-          backgroundColor: resolveBg(t)
+          backgroundColor: resolveBg(t),
+          borderRadius: `${Math.round((t.radius ?? 0) * scale)}px`,
+          filter: resolveShadow(t)
         }
       ];
+
+      // Interpolate SVG shape fill, stroke, and strokeWidth directly on inner SVG geometry
+      if (f.kind === 'shape' && t.kind === 'shape') {
+        const svgShape = node.querySelector<SVGElement>('[data-morph-shape]');
+        if (svgShape && typeof svgShape.animate === 'function') {
+          const isLine = (t.shape_kind || f.shape_kind) === 'line';
+          const fFill = f.fill || activeTheme.surface || '#1E3A5F';
+          const tFill = t.fill || activeTheme.surface || '#1E3A5F';
+          const fStroke = isLine ? (f.fill || f.stroke || activeTheme.accent) : (f.stroke ?? activeTheme.accent);
+          const tStroke = isLine ? (t.fill || t.stroke || activeTheme.accent) : (t.stroke ?? activeTheme.accent);
+          const fSw = isLine ? Math.max(3, (f.stroke_width ?? 2) * 1.8) : (f.stroke_width ?? 2);
+          const tSw = isLine ? Math.max(3, (t.stroke_width ?? 2) * 1.8) : (t.stroke_width ?? 2);
+          anims.push(
+            svgShape.animate(
+              [
+                { fill: fFill, stroke: fStroke, strokeWidth: `${fSw}px` },
+                { fill: tFill, stroke: tStroke, strokeWidth: `${tSw}px` }
+              ],
+              { duration: durationMs, easing, fill: 'forwards' }
+            )
+          );
+        }
+      }
     } else if (item.role === 'enter' && item.toEl) {
       const t = item.toEl;
       kf = [
@@ -710,16 +1285,18 @@
       ];
     }
 
-    const anim = kf.length >= 2 && typeof node.animate === 'function'
-      ? node.animate(kf, { duration: durationMs, easing, fill: 'forwards' })
-      : null;
+    if (kf.length >= 2 && typeof node.animate === 'function') {
+      anims.push(node.animate(kf, { duration: durationMs, easing, fill: 'forwards' }));
+    }
 
     return {
       destroy() {
-        try {
-          anim?.cancel();
-        } catch {
-          // ignore
+        for (const a of anims) {
+          try {
+            a.cancel();
+          } catch {
+            // ignore
+          }
         }
       }
     };
@@ -930,12 +1507,14 @@
   });
 
   // ------------------------------------------------------------------
-  // Undo / Redo & Persistence
+  // Undo / Redo & Persistence (capped at 20 snapshots, never called on slide nav)
   // ------------------------------------------------------------------
+  const MAX_UNDO_HISTORY = 20;
+
   function pushUndoSnapshot() {
     const snap = JSON.stringify(slides);
     if (undoStack.length > 0 && undoStack[undoStack.length - 1] === snap) return;
-    undoStack = [...undoStack.slice(-39), snap];
+    undoStack = [...undoStack.slice(-(MAX_UNDO_HISTORY - 1)), snap];
     redoStack = [];
   }
 
@@ -944,9 +1523,10 @@
     const currentSnap = JSON.stringify(slides);
     const prevSnap = undoStack[undoStack.length - 1];
     undoStack = undoStack.slice(0, -1);
-    redoStack = [...redoStack.slice(-39), currentSnap];
+    redoStack = [...redoStack.slice(-(MAX_UNDO_HISTORY - 1)), currentSnap];
     slides = JSON.parse(prevSnap) as SlideData[];
     activeSlideIdx = Math.min(activeSlideIdx, Math.max(0, slides.length - 1));
+    selectedSlideIds = slides[activeSlideIdx] ? [slides[activeSlideIdx].id] : [];
     scheduleSave();
     scheduleGrammarCheck();
   }
@@ -956,9 +1536,10 @@
     const currentSnap = JSON.stringify(slides);
     const nextSnap = redoStack[redoStack.length - 1];
     redoStack = redoStack.slice(0, -1);
-    undoStack = [...undoStack.slice(-39), currentSnap];
+    undoStack = [...undoStack.slice(-(MAX_UNDO_HISTORY - 1)), currentSnap];
     slides = JSON.parse(nextSnap) as SlideData[];
     activeSlideIdx = Math.min(activeSlideIdx, Math.max(0, slides.length - 1));
+    selectedSlideIds = slides[activeSlideIdx] ? [slides[activeSlideIdx].id] : [];
     scheduleSave();
     scheduleGrammarCheck();
   }
@@ -1001,12 +1582,19 @@
       elements: (s.elements ?? []).map((el) => ({ ...el }))
     }));
     activeSlideIdx = 0;
+    selectedSlideIds = slides[0] ? [slides[0].id] : [];
+    lastClickedSlideIdx = 0;
     selectedElId = null;
     selectedElIds = [];
     selectedMediaId = null;
     elementGroups = {};
     previewRevealStep = null;
     clearPreviewTimers();
+    slideGrammarCache.clear();
+    grammarRunId += 1;
+    grammarResult = null;
+    findingsByElement = {};
+    findingTargetMap = {};
     deckMeta = loadDeckMeta(deck.id);
     try {
       const savedAr = localStorage.getItem(`juno_slides_aspect_v1_${deck.id}`);
@@ -1017,8 +1605,8 @@
     undoStack = [];
     redoStack = [];
     saveState = 'saved';
-    void runSlideGrammar();
-    if (sidebarTab === 'translate') void runSlideTranslate();
+    if (showRightSidebar && sidebarTab === 'grammar') void runSlideGrammar();
+    if (showRightSidebar && sidebarTab === 'translate') void runSlideTranslate();
   }
 
   async function handleNewDeck() {
@@ -1533,25 +2121,90 @@
     scheduleGrammarCheck();
   }
 
-  function duplicateActiveSlide() {
-    if (!activeSlide) return;
+  function getSelectedSlideIndices(): number[] {
+    if (selectedSlideIds.length > 0) {
+      const set = new Set(selectedSlideIds);
+      const idxs = slides.map((s, i) => (set.has(s.id) ? i : -1)).filter((i) => i >= 0);
+      if (idxs.length > 0) return idxs;
+    }
+    return slides[activeSlideIdx] ? [activeSlideIdx] : [];
+  }
+
+  function handleSlideThumbClick(idx: number, e: MouseEvent) {
+    const targetSlide = slides[idx];
+    if (!targetSlide) return;
+
+    if (e.shiftKey) {
+      const start = Math.max(0, Math.min(lastClickedSlideIdx, idx));
+      const end = Math.min(slides.length - 1, Math.max(lastClickedSlideIdx, idx));
+      selectedSlideIds = slides.slice(start, end + 1).map((s) => s.id);
+    } else if (e.ctrlKey || e.metaKey) {
+      if (selectedSlideIds.includes(targetSlide.id)) {
+        const remaining = selectedSlideIds.filter((id) => id !== targetSlide.id);
+        selectedSlideIds = remaining.length > 0 ? remaining : [targetSlide.id];
+      } else {
+        selectedSlideIds = [...selectedSlideIds, targetSlide.id];
+      }
+      lastClickedSlideIdx = idx;
+    } else {
+      selectedSlideIds = [targetSlide.id];
+      lastClickedSlideIdx = idx;
+    }
+
+    if (activeSlideIdx !== idx || sorterMode) {
+      activeSlideIdx = idx;
+      sorterMode = false;
+      selectedElId = null;
+      selectedElIds = [];
+      grammarRunId += 1; // Cancel any in-flight grammar check from previous slide immediately
+      if (showRightSidebar && sidebarTab === 'grammar') {
+        void runSlideGrammar();
+      } else {
+        // Hydrate instantly from cache if available without hitting backend
+        const hit = slideGrammarCache.get(slideGrammarCacheKey(targetSlide));
+        if (hit) {
+          grammarResult = hit.result;
+          findingsByElement = hit.findingsByElement;
+          findingTargetMap = hit.targetMap;
+        } else {
+          findingsByElement = {};
+        }
+      }
+      if (showRightSidebar && sidebarTab === 'translate') void runSlideTranslate();
+    }
+  }
+
+  function duplicateSelectedSlides() {
+    const idxs = getSelectedSlideIndices();
+    if (idxs.length === 0) return;
     pushUndoSnapshot();
-    const clone: SlideData = JSON.parse(JSON.stringify(activeSlide));
-    clone.id = uid('s');
-    clone.elements = (clone.elements ?? []).map((e) => {
-      const ext = e as unknown as ExtSlideElement;
-      return {
-        ...ext,
-        id: uid('el'),
-        morph_id: ext.morph_id || ext.id
-      } as unknown as SlideElement;
+    const clones: SlideData[] = idxs.map((i) => {
+      const clone: SlideData = JSON.parse(JSON.stringify(slides[i]));
+      clone.id = uid('s');
+      clone.elements = (clone.elements ?? []).map((e) => {
+        const ext = e as unknown as ExtSlideElement;
+        return {
+          ...ext,
+          id: uid('el'),
+          morph_id: ext.morph_id || ext.id
+        } as unknown as SlideElement;
+      });
+      return clone;
     });
+    const insertAt = idxs[idxs.length - 1] + 1;
     const next = [...slides];
-    next.splice(activeSlideIdx + 1, 0, clone);
+    next.splice(insertAt, 0, ...clones);
     slides = next;
-    activeSlideIdx = activeSlideIdx + 1;
+    activeSlideIdx = insertAt;
+    selectedSlideIds = clones.map((c) => c.id);
+    lastClickedSlideIdx = insertAt;
     selectedElId = null;
+    selectedElIds = [];
     scheduleSave();
+  }
+
+  function duplicateActiveSlide() {
+    duplicateSelectedSlides();
   }
 
   function moveSlide(idx: number, dir: -1 | 1) {
@@ -1563,10 +2216,36 @@
     next.splice(target, 0, moved);
     slides = next;
     activeSlideIdx = target;
+    selectedSlideIds = [moved.id];
+    lastClickedSlideIdx = target;
     scheduleSave();
   }
 
+  function deleteSelectedSlides() {
+    const idxs = getSelectedSlideIndices();
+    if (idxs.length === 0) return;
+    if (slides.length - idxs.length < 1) {
+      onNotify('A deck must contain at least one slide.');
+      return;
+    }
+    pushUndoSnapshot();
+    const dropSet = new Set(idxs);
+    slides = slides.filter((_, i) => !dropSet.has(i));
+    activeSlideIdx = Math.max(0, Math.min(idxs[0], slides.length - 1));
+    selectedSlideIds = slides[activeSlideIdx] ? [slides[activeSlideIdx].id] : [];
+    lastClickedSlideIdx = activeSlideIdx;
+    selectedElId = null;
+    selectedElIds = [];
+    scheduleSave();
+    scheduleGrammarCheck();
+  }
+
   function deleteSlideAt(idx: number) {
+    const target = slides[idx];
+    if (target && selectedSlideIds.length > 1 && selectedSlideIds.includes(target.id)) {
+      deleteSelectedSlides();
+      return;
+    }
     if (slides.length <= 1) {
       onNotify('A deck must contain at least one slide.');
       return;
@@ -1574,6 +2253,8 @@
     pushUndoSnapshot();
     slides = slides.filter((_, i) => i !== idx);
     activeSlideIdx = Math.max(0, Math.min(activeSlideIdx, slides.length - 1));
+    selectedSlideIds = slides[activeSlideIdx] ? [slides[activeSlideIdx].id] : [];
+    lastClickedSlideIdx = activeSlideIdx;
     selectedElId = null;
     scheduleSave();
     scheduleGrammarCheck();
@@ -1965,6 +2646,7 @@
   }
 
   function insertShape(shapeKind: ShapeKind) {
+    const fillHex = shapeKind === 'star' ? '#F59E0B' : shapeKind === 'arrow' ? activeTheme.accent : activeTheme.surface;
     addElementToSlide({
       kind: 'shape',
       x: 32,
@@ -1975,11 +2657,13 @@
       opacity: 1,
       locked: false,
       shape_kind: shapeKind,
-      fill: activeTheme.surface,
-      stroke: activeTheme.accent,
-      stroke_width: 3,
+      fill: fillHex,
+      stroke: shapeKind === 'arrow' || shapeKind === 'star' ? '#FFFFFF' : activeTheme.accent,
+      stroke_width: 2,
+      radius: shapeKind === 'rounded' ? 16 : 0,
+      shadow: shapeKind !== 'line',
       text: shapeKind === 'line' ? '' : shapeKind === 'callout' ? 'Key Insight' : '',
-      text_color: activeTheme.ink,
+      text_color: contrastInkHex(fillHex),
       font_size: 16
     });
   }
@@ -2279,6 +2963,94 @@
     if (selectedElId && sidebarTab !== 'format') sidebarTab = 'format';
   }
 
+  function handleMarqueeSelect(ids: string[], additive: boolean) {
+    if (additive) {
+      const merged = [...new Set([...selectedElIds, ...ids])];
+      selectedElIds = merged;
+      selectedElId = merged[merged.length - 1] ?? null;
+    } else {
+      selectedElIds = [...ids];
+      selectedElId = ids[ids.length - 1] ?? null;
+    }
+  }
+
+  function handleAltCloneDrag(
+    ids: string[]
+  ): { primaryId: string; origins: Record<string, { x: number; y: number }> } | null {
+    if (!activeSlide || ids.length === 0) return null;
+    const idSet = new Set(ids);
+    const originals = (activeSlide.elements ?? []).filter((e) => idSet.has(e.id) && !e.locked);
+    if (originals.length === 0) return null;
+
+    pushUndoSnapshot();
+    let maxZ = Math.max(0, ...(activeSlide.elements ?? []).map((e) => e.z ?? 0));
+    const origins: Record<string, { x: number; y: number }> = {};
+    const clones: SlideElement[] = originals.map((orig) => {
+      maxZ += 1;
+      const ext = orig as unknown as ExtSlideElement;
+      const cloned = JSON.parse(JSON.stringify(ext)) as ExtSlideElement;
+      cloned.id = uid('el');
+      cloned.z = maxZ;
+      cloned.morph_id = ext.morph_id || ext.id;
+      origins[cloned.id] = { x: cloned.x, y: cloned.y };
+      return cloned as unknown as SlideElement;
+    });
+
+    slides = slides.map((s, idx) =>
+      idx === activeSlideIdx ? { ...s, elements: [...(s.elements ?? []), ...clones] } : s
+    );
+    const cloneIds = clones.map((c) => c.id);
+    selectedElIds = cloneIds;
+    selectedElId = cloneIds[0] ?? null;
+    scheduleSave();
+    return { primaryId: cloneIds[0], origins };
+  }
+
+  function toggleLayerVisibility(elId: string) {
+    const cur = new Set(deckMeta.hiddenElementIds ?? []);
+    if (cur.has(elId)) cur.delete(elId);
+    else cur.add(elId);
+    persistDeckMeta({ ...deckMeta, hiddenElementIds: Array.from(cur) });
+  }
+
+  function reorderLayerTopDown(sourceId: string, targetId: string) {
+    if (!activeSlide || sourceId === targetId) return;
+    const list = [...layersTopDown];
+    const fromIdx = list.findIndex((e) => e.id === sourceId);
+    const toIdx = list.findIndex((e) => e.id === targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    pushUndoSnapshot();
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    // Top-down list index 0 gets highest z-index
+    const total = list.length;
+    const zMap = new Map<string, number>();
+    list.forEach((el, i) => zMap.set(el.id, total - i));
+    slides = slides.map((s, idx) =>
+      idx === activeSlideIdx
+        ? {
+            ...s,
+            elements: (s.elements ?? []).map((el) => ({ ...el, z: zMap.get(el.id) ?? (el.z ?? 1) }))
+          }
+        : s
+    );
+    scheduleSave();
+  }
+
+  function isElementOffSlide(el: ExtSlideElement): boolean {
+    return el.x + el.w < 0 || el.x > 100 || el.y + el.h < 0 || el.y > 100;
+  }
+
+  function layerKindIcon(kind: string): string {
+    if (kind === 'text') return 'T';
+    if (kind === 'shape') return '▢';
+    if (kind === 'image') return '🖼';
+    if (kind === 'table') return '▦';
+    if (kind === 'chart') return '📊';
+    if (kind === 'web_embed') return '🌐';
+    return '◆';
+  }
+
   function handleSlideStageContextMenu(e: MouseEvent) {
     if (!activeSlide || sorterMode) return;
     e.preventDefault();
@@ -2443,22 +3215,29 @@
     e.preventDefault();
     e.stopPropagation();
 
+    if (!selectedSlideIds.includes(slideItem.id)) {
+      selectedSlideIds = [slideItem.id];
+      activeSlideIdx = idx;
+      lastClickedSlideIdx = idx;
+    }
+    const selIndices = getSelectedSlideIndices();
+    const multiCount = selIndices.length;
+    const isMulti = multiCount > 1;
+    const allHidden = selIndices.every((i) => Boolean(slides[i]?.hidden));
+
     const items: ContextMenuItem[] = [
       {
         icon: '＋',
         label: 'New Slide After',
         action: () => {
-          activeSlideIdx = idx;
+          activeSlideIdx = selIndices[selIndices.length - 1];
           addSlide('title_body');
         }
       },
       {
         icon: '❐',
-        label: 'Duplicate Slide',
-        action: () => {
-          activeSlideIdx = idx;
-          duplicateActiveSlide();
-        }
+        label: isMulti ? `Duplicate ${multiCount} Slides` : 'Duplicate Slide',
+        action: () => duplicateSelectedSlides()
       },
       {
         icon: '§',
@@ -2470,24 +3249,26 @@
         }
       },
       { type: 'divider' },
-      { icon: '↑', label: 'Move Up', disabled: idx === 0, action: () => moveSlide(idx, -1) },
-      { icon: '↓', label: 'Move Down', disabled: idx >= slides.length - 1, action: () => moveSlide(idx, 1) },
+      { icon: '↑', label: 'Move Up', disabled: isMulti || idx === 0, action: () => moveSlide(idx, -1) },
+      { icon: '↓', label: 'Move Down', disabled: isMulti || idx >= slides.length - 1, action: () => moveSlide(idx, 1) },
       {
-        icon: slideItem.hidden ? '👁' : '⊘',
-        label: slideItem.hidden ? 'Show Slide' : 'Hide Slide',
+        icon: allHidden ? '👁' : '⊘',
+        label: isMulti ? (allHidden ? `Show ${multiCount} Slides` : `Hide ${multiCount} Slides`) : slideItem.hidden ? 'Show Slide' : 'Hide Slide',
         action: () => {
           pushUndoSnapshot();
-          slides = slides.map((sl, i) => (i === idx ? { ...sl, hidden: !sl.hidden } : sl));
+          const set = new Set(selIndices);
+          const nextHidden = !allHidden;
+          slides = slides.map((sl, i) => (set.has(i) ? { ...sl, hidden: nextHidden } : sl));
           scheduleSave();
         }
       },
       { type: 'divider' },
       {
         icon: '🗑',
-        label: 'Delete Slide',
-        disabled: slides.length <= 1,
+        label: isMulti ? `Delete ${multiCount} Slides` : 'Delete Slide',
+        disabled: slides.length - multiCount < 1,
         danger: true,
-        action: () => deleteSlideAt(idx)
+        action: () => deleteSelectedSlides()
       }
     ];
     ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
@@ -2556,7 +3337,16 @@
     if (!activeSlide) return;
     const ids = new Set(selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : []);
     if (ids.size === 0) return;
-    pushUndoSnapshot();
+    // Debounced undo snapshot: record once at the start of an arrow-key nudge burst
+    if (!nudgeUndoTimer) {
+      pushUndoSnapshot();
+    } else {
+      clearTimeout(nudgeUndoTimer);
+    }
+    nudgeUndoTimer = setTimeout(() => {
+      nudgeUndoTimer = null;
+    }, 500);
+
     slides = slides.map((s, i) =>
       i === activeSlideIdx
         ? {
@@ -2565,8 +3355,8 @@
               ids.has(el.id) && !el.locked
                 ? {
                     ...el,
-                    x: Number(Math.max(-8, Math.min(96, el.x + dx)).toFixed(2)),
-                    y: Number(Math.max(-8, Math.min(96, el.y + dy)).toFixed(2))
+                    x: Number(Math.max(-120, Math.min(220, el.x + dx)).toFixed(2)),
+                    y: Number(Math.max(-120, Math.min(220, el.y + dy)).toFixed(2))
                   }
                 : el
             )
@@ -2940,45 +3730,79 @@
 
   let findingTargetMap = $state<Record<string, { targetId: string; start: number; end: number }>>({});
 
-  async function runSlideGrammar() {
-    if (!activeSlide) {
+  function slideGrammarCacheKey(s: SlideData): string {
+    const elHash = (s.elements ?? [])
+      .filter((e) => e.kind === 'text' || (e.kind === 'shape' && e.text))
+      .map((e) => `${e.id}:${e.text || ''}`)
+      .join('\u0001');
+    return `${s.id}::${dialect}|${grammarRegister}|${ignoredKeys.join(',')}|${elHash}|${s.notes || ''}`;
+  }
+
+  async function runSlideGrammar(force = false) {
+    const targetSlide = activeSlide;
+    if (!targetSlide) {
       grammarResult = null;
       findingsByElement = {};
       findingTargetMap = {};
       return;
     }
+    if (!force && (!showRightSidebar || sidebarTab !== 'grammar')) {
+      return;
+    }
+
+    const cacheKey = slideGrammarCacheKey(targetSlide);
+    if (!force) {
+      const cached = slideGrammarCache.get(cacheKey);
+      if (cached) {
+        grammarResult = cached.result;
+        findingsByElement = cached.findingsByElement;
+        findingTargetMap = cached.targetMap;
+        grammarMs = '0.1';
+        return;
+      }
+    }
+
+    const myRun = ++grammarRunId;
     const t0 = performance.now();
     try {
       const combined = activeSlideAllText();
-      const baseRes = await checkGrammar(combined, dialect, grammarRegister);
-      const ignored = new Set(ignoredKeys);
+      const textEls = (targetSlide.elements ?? []).filter(
+        (el) => (el.kind === 'text' || el.kind === 'shape') && Boolean(el.text?.trim())
+      );
+      const hasNotes = Boolean(targetSlide.notes?.trim());
 
-      // Check each text-bearing element & speaker notes individually so every sidebar & hover fix
-      // maps to an exact `(targetId, utf16Start, utf16End)` span (zero substring corruption).
+      // Run all grammar checks concurrently via Promise.all instead of sequential awaits
+      const [baseRes, elResults, notesRes] = await Promise.all([
+        checkGrammar(combined, dialect, grammarRegister),
+        Promise.all(textEls.map((el) => checkGrammar(el.text || '', dialect, grammarRegister))),
+        hasNotes ? checkGrammar(targetSlide.notes || '', dialect, grammarRegister) : Promise.resolve(null)
+      ]);
+
+      // Discard stale in-flight check if the user switched slides or edited text
+      if (myRun !== grammarRunId) return;
+
+      const ignored = new Set(ignoredKeys);
       const nextMap: Record<string, GrammarFinding[]> = {};
       const nextTargetMap: Record<string, { targetId: string; start: number; end: number }> = {};
       const aggregated: GrammarFinding[] = [];
 
-      for (const el of activeSlide.elements ?? []) {
-        if ((el.kind === 'text' || el.kind === 'shape') && el.text?.trim()) {
-          const rEl = await checkGrammar(el.text, dialect, grammarRegister);
-          const filtered = rEl.findings.filter(
-            (f) => !ignored.has(`${f.rule_id}::${f.original.toLowerCase()}`)
-          );
-          if (filtered.length > 0 && el.kind === 'text') {
-            nextMap[el.id] = filtered;
-          }
-          for (const f of filtered) {
-            const scopedId = `${el.id}::${f.id}`;
-            nextTargetMap[scopedId] = { targetId: el.id, start: f.start, end: f.end };
-            aggregated.push({ ...f, id: scopedId });
-          }
+      textEls.forEach((el, idx) => {
+        const rEl = elResults[idx];
+        const filtered = rEl.findings.filter(
+          (f) => !ignored.has(`${f.rule_id}::${f.original.toLowerCase()}`)
+        );
+        if (filtered.length > 0 && el.kind === 'text') {
+          nextMap[el.id] = filtered;
         }
-      }
+        for (const f of filtered) {
+          const scopedId = `${el.id}::${f.id}`;
+          nextTargetMap[scopedId] = { targetId: el.id, start: f.start, end: f.end };
+          aggregated.push({ ...f, id: scopedId });
+        }
+      });
 
-      if (activeSlide.notes?.trim()) {
-        const rNotes = await checkGrammar(activeSlide.notes, dialect, grammarRegister);
-        const filteredNotes = rNotes.findings.filter(
+      if (notesRes) {
+        const filteredNotes = notesRes.findings.filter(
           (f) => !ignored.has(`${f.rule_id}::${f.original.toLowerCase()}`)
         );
         for (const f of filteredNotes) {
@@ -3003,12 +3827,24 @@
         dialect: aggregated.filter((f) => f.ui_group === 'dialect').length
       };
 
-      grammarResult = {
+      const finalResult: GrammarCheckResult = {
         ...baseRes,
         findings: aggregated,
         counts,
         group_counts
       };
+
+      if (slideGrammarCache.size >= 60) {
+        const oldestKey = slideGrammarCache.keys().next().value;
+        if (oldestKey) slideGrammarCache.delete(oldestKey);
+      }
+      slideGrammarCache.set(cacheKey, {
+        result: finalResult,
+        findingsByElement: nextMap,
+        targetMap: nextTargetMap
+      });
+
+      grammarResult = finalResult;
       findingsByElement = nextMap;
       findingTargetMap = nextTargetMap;
       grammarMs = Math.max(0.1, performance.now() - t0).toFixed(1);
@@ -3019,9 +3855,10 @@
 
   function scheduleGrammarCheck() {
     if (grammarTimer) clearTimeout(grammarTimer);
+    if (!showRightSidebar || sidebarTab !== 'grammar') return;
     grammarTimer = setTimeout(() => {
       void runSlideGrammar();
-    }, 260);
+    }, 350);
   }
 
   function applyGrammarFixOnSlide(finding: GrammarFinding, replacement: string, targetElementId?: string) {
@@ -3144,8 +3981,43 @@
     return null;
   }
 
-  function startPresenter(fromStart: boolean, cockpit = false) {
+  function recordCurrentSlideRehearsalTime() {
+    if (!rehearsing || !activeSlide || slideSeconds <= 0) return;
+    rehearsalDraftTimings = {
+      ...rehearsalDraftTimings,
+      [activeSlide.id]: (rehearsalDraftTimings[activeSlide.id] ?? 0) + slideSeconds
+    };
+  }
+
+  function clearJumpBuffer() {
+    jumpBuffer = '';
+    if (jumpBufferTimer) {
+      clearTimeout(jumpBufferTimer);
+      jumpBufferTimer = null;
+    }
+  }
+
+  function jumpToPresenterSlide(idx: number) {
+    if (idx < 0 || idx >= slides.length) return;
+    recordCurrentSlideRehearsalTime();
+    const fromSlide = slides[activeSlideIdx];
+    const toSlide = slides[idx];
+    const changed = idx !== activeSlideIdx;
+    syncPresentStageRect();
+    activeSlideIdx = idx;
+    revealStep = 0;
+    slideSeconds = 0;
+    showPresenterGrid = false;
+    presenterOverlayRef?.clearInk();
+    clearHighlighterCanvas();
+    if (changed && fromSlide && toSlide && (toSlide as unknown as ExtSlideData).transition === 'morph') {
+      triggerMorphTransition(fromSlide, toSlide, 'present');
+    }
+  }
+
+  function startPresenter(fromStart: boolean, cockpit = false, rehearse = false) {
     clearPreviewTimers();
+    clearJumpBuffer();
     previewRevealStep = null;
     if (fromStart) {
       const firstVis = slides.findIndex((s) => !s.hidden);
@@ -3153,16 +4025,43 @@
     }
     presenting = true;
     presenterCockpit = cockpit;
+    rehearsing = rehearse;
+    rehearsalDraftTimings = {};
+    rehearsalSummary = null;
     showPresenterGrid = false;
     screenBlank = 'none';
     revealStep = 0;
     laserMode = false;
     inkMode = false;
+    highlighterMode = false;
+    spotlightMode = false;
+    magnifyMode = false;
     presentSeconds = 0;
+    slideSeconds = 0;
     timerPaused = false;
     if (presentTimerHandle) clearInterval(presentTimerHandle);
     presentTimerHandle = setInterval(() => {
-      if (!timerPaused) presentSeconds += 1;
+      if (timerPaused) return;
+      presentSeconds += 1;
+      slideSeconds += 1;
+      if (
+        !rehearsing &&
+        !inkMode &&
+        !highlighterMode &&
+        !spotlightMode &&
+        !magnifyMode &&
+        !showPresenterGrid &&
+        screenBlank === 'none' &&
+        !fullSizeWebElId &&
+        activeSlide
+      ) {
+        const autoSec = deckMeta.useRehearsedTimings
+          ? (deckMeta.slideTimings?.[activeSlide.id] ?? 0)
+          : (deckMeta.autoAdvanceBySlide?.[activeSlide.id] ?? 0);
+        if (autoSec > 0 && slideSeconds >= autoSec) {
+          presenterAdvance();
+        }
+      }
     }, 1000);
   }
 
@@ -3176,16 +4075,23 @@
       revealStep += 1;
       return;
     }
-    const nxt = findNextVisibleSlideIdx(activeSlideIdx, 1);
+    let nxt = findNextVisibleSlideIdx(activeSlideIdx, 1);
+    if (nxt === null && deckMeta.loopContinuously) {
+      const firstVis = slides.findIndex((s) => !s.hidden);
+      if (firstVis >= 0) nxt = firstVis;
+    }
     if (nxt !== null) {
+      recordCurrentSlideRehearsalTime();
       const fromSlide = slides[activeSlideIdx];
       const toSlide = slides[nxt];
+      const changed = nxt !== activeSlideIdx;
       syncPresentStageRect();
       activeSlideIdx = nxt;
       revealStep = 0;
+      slideSeconds = 0;
       presenterOverlayRef?.clearInk();
       clearHighlighterCanvas();
-      if (fromSlide && toSlide && (toSlide as unknown as ExtSlideData).transition === 'morph') {
+      if (changed && fromSlide && toSlide && (toSlide as unknown as ExtSlideData).transition === 'morph') {
         triggerMorphTransition(fromSlide, toSlide, 'present');
       }
     }
@@ -3199,11 +4105,13 @@
     }
     const prev = findNextVisibleSlideIdx(activeSlideIdx, -1);
     if (prev !== null) {
+      recordCurrentSlideRehearsalTime();
       const fromSlide = slides[activeSlideIdx];
       const toSlide = slides[prev];
       syncPresentStageRect();
       activeSlideIdx = prev;
       revealStep = 99;
+      slideSeconds = 0;
       presenterOverlayRef?.clearInk();
       clearHighlighterCanvas();
       if (fromSlide && toSlide && (fromSlide as unknown as ExtSlideData).transition === 'morph') {
@@ -3213,13 +4121,27 @@
   }
 
   function stopPresenter() {
+    const wasRehearsing = rehearsing;
+    if (wasRehearsing) {
+      recordCurrentSlideRehearsalTime();
+      rehearsalSummary = {
+        totalSec: presentSeconds,
+        targetSec: Math.round((deckMeta.targetTalkMinutes ?? 0) * 60),
+        timings: { ...rehearsalDraftTimings }
+      };
+    }
     presenting = false;
     presenterCockpit = false;
+    rehearsing = false;
     showPresenterGrid = false;
     screenBlank = 'none';
     laserMode = false;
     inkMode = false;
     highlighterMode = false;
+    spotlightMode = false;
+    magnifyMode = false;
+    slideSeconds = 0;
+    clearJumpBuffer();
     clearHighlighterCanvas();
     fullSizeWebElId = null;
     morphOverlay = null;
@@ -3238,11 +4160,40 @@
       if (e.key === 'Escape') {
         if (fullSizeWebElId) {
           fullSizeWebElId = null;
-        } else if (showPresenterGrid) showPresenterGrid = false;
-        else if (screenBlank !== 'none') screenBlank = 'none';
-        else stopPresenter();
+        } else if (jumpBuffer) {
+          clearJumpBuffer();
+        } else if (spotlightMode) {
+          spotlightMode = false;
+        } else if (magnifyMode) {
+          magnifyMode = false;
+        } else if (showPresenterGrid) {
+          showPresenterGrid = false;
+        } else if (screenBlank !== 'none') {
+          screenBlank = 'none';
+        } else {
+          stopPresenter();
+        }
       } else if (fullSizeWebElId) {
         return;
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        jumpBuffer = (jumpBuffer + e.key).slice(0, 3);
+        if (jumpBufferTimer) clearTimeout(jumpBufferTimer);
+        jumpBufferTimer = setTimeout(() => {
+          jumpBuffer = '';
+          jumpBufferTimer = null;
+        }, 1500);
+      } else if (e.key === 'Backspace' && jumpBuffer) {
+        e.preventDefault();
+        jumpBuffer = jumpBuffer.slice(0, -1);
+      } else if (e.key === 'Enter' && jumpBuffer) {
+        e.preventDefault();
+        const num = Number.parseInt(jumpBuffer, 10);
+        clearJumpBuffer();
+        if (Number.isFinite(num) && slides.length > 0) {
+          const targetIdx = Math.max(0, Math.min(slides.length - 1, num - 1));
+          jumpToPresenterSlide(targetIdx);
+        }
       } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
         e.preventDefault();
         presenterAdvance();
@@ -3254,18 +4205,40 @@
         if (laserMode) {
           inkMode = false;
           highlighterMode = false;
+          spotlightMode = false;
+          magnifyMode = false;
         }
       } else if (e.key.toLowerCase() === 'p') {
         inkMode = !inkMode;
         if (inkMode) {
           laserMode = false;
           highlighterMode = false;
+          spotlightMode = false;
+          magnifyMode = false;
         }
       } else if (e.key.toLowerCase() === 'h') {
         highlighterMode = !highlighterMode;
         if (highlighterMode) {
           laserMode = false;
           inkMode = false;
+          spotlightMode = false;
+          magnifyMode = false;
+        }
+      } else if (e.key.toLowerCase() === 's') {
+        spotlightMode = !spotlightMode;
+        if (spotlightMode) {
+          laserMode = false;
+          inkMode = false;
+          highlighterMode = false;
+          magnifyMode = false;
+        }
+      } else if (e.key.toLowerCase() === 'z') {
+        magnifyMode = !magnifyMode;
+        if (magnifyMode) {
+          laserMode = false;
+          inkMode = false;
+          highlighterMode = false;
+          spotlightMode = false;
         }
       } else if (e.key.toLowerCase() === 'c') {
         presenterOverlayRef?.clearInk();
@@ -3300,19 +4273,28 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       copySelectedElements();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+    } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) {
       e.preventDefault();
-      pasteClipboardElements();
+      showDeckFindBar = true;
+    } else if (e.key === '/' && !e.altKey) {
+      e.preventDefault();
+      openSlidesQuickInsert();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
       e.preventDefault();
       const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
       if (ids.length > 0) duplicateElementIds(ids);
-      else duplicateActiveSlide();
+      else duplicateSelectedSlides();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (selectedElId || selectedElIds.length > 0) {
         e.preventDefault();
         deleteSelectedElement();
+      } else if (selectedSlideIds.length > 0 && slides.length - selectedSlideIds.length >= 1) {
+        e.preventDefault();
+        deleteSelectedSlides();
       }
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      toggleFocusMode();
     } else if (e.key === 'ArrowLeft' && (selectedElId || selectedElIds.length > 0)) {
       e.preventDefault();
       nudgeSelected(e.shiftKey ? -2 : -0.5, 0);
@@ -3353,44 +4335,170 @@
     if (saveTimer) clearTimeout(saveTimer);
     if (grammarTimer) clearTimeout(grammarTimer);
     if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
+    if (nudgeUndoTimer) clearTimeout(nudgeUndoTimer);
+    if (jumpBufferTimer) clearTimeout(jumpBufferTimer);
     if (presentTimerHandle) clearInterval(presentTimerHandle);
   });
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onpaste={handleSlidesPaste} />
 
-<section class="slides-studio" class:aspect-4-3={aspectRatio === '4:3'}>
-  <!-- 1. Left Rail: Deck Selector + Visual 16:9 Slide Thumbnails -->
+{#snippet renderMorphCloneBody(refEl: ExtSlideElement, stageW: number)}
+  {@const mScale = Math.max(0.2, stageW / 960)}
+  {#if refEl.kind === 'image' && refEl.filename}
+    <img
+      src={resolveImageAssetUrl(refEl as unknown as SlideElement)}
+      alt={refEl.filename}
+      class="morph-img"
+      style="object-fit: {refEl.fit || 'contain'}; border-radius: {Math.round((refEl.radius ?? 0) * mScale)}px;"
+    />
+  {:else if refEl.kind === 'shape'}
+    {@const mIcon = getOfflineIcon(refEl.icon_id)}
+    {@const sFill = refEl.fill || activeTheme.surface || '#1E3A5F'}
+    {@const sStroke = refEl.stroke ?? activeTheme.accent ?? '#FF7A3D'}
+    {@const sSw = refEl.stroke_width ?? 2}
+    {@const sRad = Math.max(0, Math.min(54, refEl.radius ?? 16))}
+    {@const sInk = refEl.text_color || contrastInkHex(sFill)}
+    <div class="morph-shape-wrap">
+      {#if mIcon}
+        <svg class="morph-shape-svg" viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet" fill="none" stroke={sStroke} stroke-width={Math.max(1.5, Math.min(3.2, sSw))} stroke-linecap="round" stroke-linejoin="round">
+          {@html mIcon.body}
+        </svg>
+      {:else}
+      <svg class="morph-shape-svg" viewBox="0 0 200 120" preserveAspectRatio="none" shape-rendering="geometricPrecision">
+        {#if refEl.shape_kind === 'circle'}
+          <ellipse data-morph-shape cx="100" cy="60" rx="95" ry="55" fill={sFill} stroke={sStroke} stroke-width={sSw} vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'rect'}
+          <rect data-morph-shape x="3" y="3" width="194" height="114" rx={refEl.radius ? sRad : 2} ry={refEl.radius ? sRad : 2} fill={sFill} stroke={sStroke} stroke-width={sSw} vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'line'}
+          <line data-morph-shape x1="4" y1="60" x2="196" y2="60" stroke={refEl.fill || sStroke} stroke-width={Math.max(3, sSw * 1.8)} stroke-linecap="round" vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'arrow'}
+          <polygon data-morph-shape points="6,36 132,36 132,12 194,60 132,108 132,84 6,84" fill={sFill} stroke={sStroke} stroke-width={sSw} stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'callout'}
+          <path data-morph-shape d="M14,8 H186 Q194,8 194,16 V80 Q194,88 186,88 H66 L36,114 L42,88 H14 Q6,88 6,80 V16 Q6,8 14,8 Z" fill={sFill} stroke={sStroke} stroke-width={sSw} stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'triangle'}
+          <polygon data-morph-shape points="100,6 194,114 6,114" fill={sFill} stroke={sStroke} stroke-width={sSw} stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'diamond'}
+          <polygon data-morph-shape points="100,6 194,60 100,114 6,60" fill={sFill} stroke={sStroke} stroke-width={sSw} stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'star'}
+          <polygon data-morph-shape points="100,6 124,42 168,46 136,74 146,114 100,92 54,114 64,74 32,46 76,42" fill={sFill} stroke={sStroke} stroke-width={sSw} stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+        {:else if refEl.shape_kind === 'badge'}
+          <rect data-morph-shape x="4" y="12" width="192" height="96" rx="48" ry="48" fill={sFill} stroke={sStroke} stroke-width={sSw} vector-effect="non-scaling-stroke" />
+        {:else}
+          <rect data-morph-shape x="3" y="3" width="194" height="114" rx={sRad} ry={sRad} fill={sFill} stroke={sStroke} stroke-width={sSw} vector-effect="non-scaling-stroke" />
+        {/if}
+      </svg>
+      {/if}
+      {#if refEl.text}
+        <div class="morph-shape-lbl" style="color: {sInk}; font-size: {Math.max(8, Math.round((refEl.font_size || 16) * mScale))}px;">
+          {refEl.text}
+        </div>
+      {/if}
+    </div>
+  {:else if refEl.kind === 'table'}
+    {@const hdrBg = refEl.accent_color || activeTheme.accent}
+    <table class="morph-tbl" style="font-size: {Math.max(7, Math.round(12 * mScale))}px; color: {activeTheme.ink};">
+      <tbody>
+        {#each (refEl.rows ?? []).slice(0, 6) as row, rIdx}
+          <tr>
+            {#each row.slice(0, 6) as cell}
+              <td style={rIdx === 0 && refEl.header_row !== false ? `background:${hdrBg}; color:${contrastInkHex(hdrBg)}; font-weight:700;` : ''}>
+                {cell}
+              </td>
+            {/each}
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {:else if refEl.kind === 'chart'}
+    {@const vals = (refEl.values ?? [40, 65, 85]).map((v) => Number(v) || 0)}
+    {@const mx = Math.max(1, ...vals.map((v) => Math.abs(v)))}
+    <div class="morph-chart" style="background: {activeTheme.surface}; color: {activeTheme.ink};">
+      <svg viewBox="0 0 240 120" class="morph-shape-svg" preserveAspectRatio="xMidYMid meet">
+        {#each vals as v, i}
+          {@const bw = Math.max(12, Math.min(34, 180 / Math.max(1, vals.length) - 8))}
+          {@const bh = Math.max(6, (Math.abs(v) / mx) * 86)}
+          <rect
+            x={24 + i * (192 / Math.max(1, vals.length))}
+            y={104 - bh}
+            width={bw}
+            height={bh}
+            rx="4"
+            fill={i === vals.length - 1 ? (refEl.color || activeTheme.accent) : '#38bdf8'}
+          />
+        {/each}
+      </svg>
+    </div>
+  {:else if refEl.kind === 'web_embed'}
+    <div class="morph-web-pill">🌐 {refEl.title || refEl.url}</div>
+  {:else}
+    <div
+      class="morph-txt"
+      style="
+        font-family: {sanitizeSlideFontFamily(refEl.font_family)};
+        font-weight: {refEl.bold ? 700 : 400};
+        font-style: {refEl.italic ? 'italic' : 'normal'};
+        text-decoration: {refEl.underline ? 'underline' : 'none'};
+        text-align: {refEl.align || 'left'};
+      "
+    >
+      {refEl.text || refEl.title || ''}
+    </div>
+  {/if}
+{/snippet}
+
+<section
+  class="slides-studio"
+  class:aspect-4-3={aspectRatio === '4:3'}
+  class:has-left={!focusMode && showLeftSidebar}
+  class:has-right={!focusMode && showRightSidebar}
+  class:is-focus={focusMode}
+>
+  <input
+    bind:this={pptxInputEl}
+    type="file"
+    accept=".pptx"
+    class="hidden-file"
+    onchange={handleImportPptx}
+  />
+  <input
+    bind:this={imgInputEl}
+    type="file"
+    accept="image/png,image/jpeg,image/webp,image/gif"
+    class="hidden-file"
+    onchange={handleUploadImage}
+  />
+
+  <!-- 1. Left Rail: Deck Selector + Visual 16:9 Slide Thumbnails (default hidden, lazy-mounted) -->
+  {#if !focusMode && showLeftSidebar}
   <aside class="aerogel-rain deck-rail">
     <div class="rail-head hairline-b">
       <div class="rail-title-row">
         <h2 class="rail-title font-juno-serif">Juno Slides</h2>
-        <button
-          type="button"
-          class="mini-act"
-          title="Add collapsible section divider before active slide"
-          onclick={() => activeSlide && addSectionAtSlide(activeSlide.id)}
-        >+ Section</button>
+        <div class="rail-title-acts">
+          {#if selectedSlideIds.length > 1}
+            <span class="sel-count-pill">{selectedSlideIds.length} sel</span>
+          {/if}
+          <button
+            type="button"
+            class="mini-act"
+            title="Add collapsible section divider before active slide"
+            onclick={() => activeSlide && addSectionAtSlide(activeSlide.id)}
+          >+ Section</button>
+          <button
+            type="button"
+            class="mini-act"
+            title="Hide slide strip"
+            aria-label="Hide slide strip"
+            onclick={() => setLeftSidebarOpen(false)}
+          >✕</button>
+        </div>
       </div>
       <div class="rail-actions">
         <button type="button" class="orange-pop-cta rail-cta" onclick={handleNewDeck}>+ Deck</button>
         <button type="button" class="pill-btn inner-fill" onclick={() => pptxInputEl?.click()}>
           Import .pptx
         </button>
-        <input
-          bind:this={pptxInputEl}
-          type="file"
-          accept=".pptx"
-          class="hidden-file"
-          onchange={handleImportPptx}
-        />
-        <input
-          bind:this={imgInputEl}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          class="hidden-file"
-          onchange={handleUploadImage}
-        />
       </div>
 
       <div class="deck-switcher">
@@ -3456,6 +4564,7 @@
         <div
           class="thumb-card inner-fill"
           class:active={idx === activeSlideIdx}
+          class:multi-selected={selectedSlideIds.length > 1 && selectedSlideIds.includes(s.id)}
           class:is-hidden={Boolean(s.hidden)}
           draggable="true"
           role="listitem"
@@ -3469,33 +4578,11 @@
         >
           <div class="thumb-top">
             <span class="thumb-num">{idx + 1}{#if s.hidden} · Hidden{/if}</span>
-            <div class="thumb-btns">
-              <button
-                type="button"
-                class="mini-act"
-                title={s.hidden ? 'Show slide' : 'Hide slide in presentation'}
-                onclick={() => {
-                  pushUndoSnapshot();
-                  slides = slides.map((sl, i) => (i === idx ? { ...sl, hidden: !sl.hidden } : sl));
-                  scheduleSave();
-                }}
-              >{s.hidden ? '👁' : '⊘'}</button>
-              <button type="button" class="mini-act" title="Move up" onclick={() => moveSlide(idx, -1)}>↑</button>
-              <button type="button" class="mini-act" title="Move down" onclick={() => moveSlide(idx, 1)}>↓</button>
-              <button type="button" class="mini-act del" title="Delete slide" onclick={() => deleteSlideAt(idx)}>×</button>
-            </div>
           </div>
           <button
             type="button"
             class="thumb-preview-btn"
-            onclick={() => {
-              activeSlideIdx = idx;
-              sorterMode = false;
-              selectedElId = null;
-              selectedElIds = [];
-              void runSlideGrammar();
-              if (sidebarTab === 'translate') void runSlideTranslate();
-            }}
+            onclick={(e) => handleSlideThumbClick(idx, e)}
           >
             <SlideCanvas slide={s} theme={activeTheme} slideNumber={idx + 1} totalSlides={slides.length} mini={true} readonly={true} />
           </button>
@@ -3505,11 +4592,25 @@
       {/each}
     </div>
   </aside>
+  {/if}
 
   <!-- 2. Center PowerPoint Pro Shell (Title + Ribbon + 16:9 Direct Canvas + Speaker Notes) -->
   <div class="aerogel-rain stage-shell">
     <!-- Top Deck Bar -->
     <div class="stage-top hairline-b">
+      {#if !focusMode}
+        <button
+          type="button"
+          class="edge-pill inner-fill"
+          class:active-pill={showLeftSidebar}
+          onclick={() => setLeftSidebarOpen(!showLeftSidebar)}
+          title={showLeftSidebar ? 'Hide slide strip' : 'Show slide strip'}
+          aria-label="Toggle slide strip"
+        >
+          <span class="ep-ic">◧</span>
+          <span class="ep-cnt">{activeSlideIdx + 1}/{slides.length}</span>
+        </button>
+      {/if}
       <input
         type="text"
         bind:value={deckTitle}
@@ -3524,15 +4625,27 @@
         <button
           type="button"
           class="pill-btn inner-fill"
+          class:active-pill={focusMode}
+          onclick={toggleFocusMode}
+          title={focusMode ? 'Exit Focus Mode (F)' : 'Focus Mode — hide sidebars, ribbon & notes (F)'}
+        >
+          {focusMode ? '✕ Exit Focus' : '⛶ Focus'}
+        </button>
+        {#if !focusMode}
+        <button
+          type="button"
+          class="pill-btn inner-fill"
           class:active-pill={sorterMode}
           onclick={() => (sorterMode = !sorterMode)}
           title="Toggle Slide Sorter Grid View"
         >
           {sorterMode ? 'Normal View' : '▦ Sorter'}
         </button>
+        {/if}
         <button type="button" class="orange-pop-cta rail-cta" onclick={() => startPresenter(false, false)}>
           ▶ Present
         </button>
+        {#if !focusMode}
         <button
           type="button"
           class="pill-btn inner-fill"
@@ -3555,10 +4668,25 @@
         >
           Ask Juno AI →
         </button>
+        <button
+          type="button"
+          class="edge-pill inner-fill"
+          class:active-pill={showRightSidebar}
+          onclick={() => setRightSidebarOpen(!showRightSidebar)}
+          title={showRightSidebar ? 'Hide Inspector (Format, Grammar, Dict, Translate)' : 'Open Inspector (Format, Grammar, Dict, Translate)'}
+          aria-label="Toggle right inspector"
+        >
+          <span class="ep-ic">◨</span>
+          {#if visibleFindings.length > 0}
+            <span class="ep-dot">{visibleFindings.length}</span>
+          {/if}
+        </button>
+        {/if}
       </div>
     </div>
 
-    <!-- Clean Icon-First PowerPoint Ribbon (extracted component) -->
+    <!-- Clean Icon-First PowerPoint Ribbon (hidden in Focus Mode) -->
+    {#if !focusMode}
     <SlidesRibbon
       {ribbonTab}
       {activeSlide}
@@ -3634,6 +4762,10 @@
         showWebEmbedModal = true;
       }}
       onOpenEquation={() => (showEquationModal = true)}
+      onInsertCodeBlock={insertCodeBlockOnSlide}
+      onOpenIconPicker={() => (showSlidesIconPicker = true)}
+      onOpenQuickInsert={openSlidesQuickInsert}
+      onOpenFindReplace={() => (showDeckFindBar = !showDeckFindBar)}
       onInsertTable={insertTable}
       onInsertChart={insertChart}
       onSelectTheme={(tk) => {
@@ -3673,9 +4805,31 @@
         onNotify(`Applied ${tr.toUpperCase()} transition to all slides.`);
       }}
       onPreviewTransition={previewActiveTransition}
-      onPlayFromStart={() => startPresenter(true, false)}
-      onPlayFromCurrent={() => startPresenter(false, false)}
-      onStartPresenterView={() => startPresenter(false, true)}
+      onPlayFromStart={() => startPresenter(true, false, false)}
+      onPlayFromCurrent={() => startPresenter(false, false, false)}
+      onStartPresenterView={() => startPresenter(false, true, false)}
+      onStartRehearsal={() => startPresenter(true, true, true)}
+      targetTalkMinutes={deckMeta.targetTalkMinutes ?? 0}
+      onTargetTalkMinutes={(mins) => {
+        persistDeckMeta({ ...deckMeta, targetTalkMinutes: Math.max(0, Math.min(300, Math.round(mins))) });
+      }}
+      autoAdvanceSec={activeSlide ? (deckMeta.autoAdvanceBySlide?.[activeSlide.id] ?? 0) : 0}
+      onAutoAdvanceSec={(sec) => {
+        if (!activeSlide) return;
+        const clamped = Math.max(0, Math.min(600, Math.round(sec)));
+        const nextMap = { ...(deckMeta.autoAdvanceBySlide ?? {}) };
+        if (clamped > 0) nextMap[activeSlide.id] = clamped;
+        else delete nextMap[activeSlide.id];
+        persistDeckMeta({ ...deckMeta, autoAdvanceBySlide: nextMap });
+      }}
+      useRehearsedTimings={Boolean(deckMeta.useRehearsedTimings)}
+      onToggleUseRehearsedTimings={(enabled) => {
+        persistDeckMeta({ ...deckMeta, useRehearsedTimings: enabled });
+      }}
+      loopContinuously={Boolean(deckMeta.loopContinuously)}
+      onToggleLoopContinuously={(enabled) => {
+        persistDeckMeta({ ...deckMeta, loopContinuously: enabled });
+      }}
       onChangeDialect={(d) => {
         dialect = d;
         scheduleSave();
@@ -3701,10 +4855,42 @@
         );
       }}
     />
+    {/if}
+
+    <!-- Deck-Wide Find & Replace Bar (`Ctrl+H` / `Ctrl+F`) -->
+    <FindReplaceBar
+      open={showDeckFindBar && !presenting}
+      placeholder="Find across all slides & notes…"
+      findQuery={deckFindQuery}
+      replaceQuery={deckReplaceQuery}
+      caseSensitive={deckFindCase}
+      wholeWord={deckFindWholeWord}
+      matchCount={deckFindMatches.length}
+      activeMatchIdx={deckFindActiveIdx}
+      onFindChange={(q) => {
+        deckFindQuery = q;
+        deckFindActiveIdx = 0;
+      }}
+      onReplaceChange={(r) => (deckReplaceQuery = r)}
+      onToggleCase={() => (deckFindCase = !deckFindCase)}
+      onToggleWholeWord={() => (deckFindWholeWord = !deckFindWholeWord)}
+      onFindPrev={() => focusDeckFindMatch(deckFindActiveIdx - 1)}
+      onFindNext={() => focusDeckFindMatch(deckFindActiveIdx + 1)}
+      onReplaceOne={replaceCurrentDeckMatch}
+      onReplaceAll={replaceAllDeckMatches}
+      onClose={() => (showDeckFindBar = false)}
+    />
 
     <!-- Main 16:9 Interactive Stage OR Slide Sorter Light-Table -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="stage-viewport" oncontextmenu={handleSlideStageContextMenu}>
+    <div
+      class="stage-viewport"
+      class:is-drop-target={isStageDropActive}
+      oncontextmenu={handleSlideStageContextMenu}
+      ondragover={handleStageDragOver}
+      ondragleave={handleStageDragLeave}
+      ondrop={handleStageDrop}
+    >
       {#if sorterMode}
         <div class="sorter-grid">
           {#each slides as s, idx (s.id)}
@@ -3737,7 +4923,12 @@
         </div>
       {:else if activeSlide}
         <SlideRulers enabled={showRulers} selectionRect={selectedElBounds}>
-          <div bind:this={editorStageFrameEl} class="stage-frame" class:grid-active={snapToGrid}>
+          <div
+            bind:this={editorStageFrameEl}
+            class="stage-frame"
+            class:grid-active={snapToGrid}
+            style="--stage-zoom: {stageZoom / 100};"
+          >
             <SlideStageEnhancer
               slide={activeSlide}
               theme={activeTheme}
@@ -3751,12 +4942,14 @@
               meta={deckMeta}
               {findingsByElement}
               onSelect={handleSelectElement}
+              onMarqueeSelect={handleMarqueeSelect}
+              onAltCloneDrag={handleAltCloneDrag}
               onSelectMedia={(mid) => {
                 selectedMediaId = mid;
                 if (mid) {
                   selectedElId = null;
                   selectedElIds = [];
-                  sidebarTab = 'format';
+                  openInspectorTab('format');
                 }
               }}
               onUpdateElement={handleUpdateElement}
@@ -3907,15 +5100,7 @@
                       style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
                       use:animateMorphElement={{ item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: morphOverlay.stageWidth }}
                     >
-                      {#if refEl.kind === 'image' && refEl.filename}
-                        <img src={resolveImageAssetUrl(refEl as unknown as SlideElement)} alt={refEl.filename} class="morph-img" />
-                      {:else if refEl.kind === 'web_embed'}
-                        <div class="morph-web-pill">🌐 {refEl.title || refEl.url}</div>
-                      {:else}
-                        <div class="morph-txt" style="font-family:{sanitizeSlideFontFamily(refEl.font_family)}; font-weight:{refEl.bold ? 700 : 400}; text-align:{refEl.align || 'left'};">
-                          {refEl.text || refEl.title || ''}
-                        </div>
-                      {/if}
+                      {@render renderMorphCloneBody(refEl, morphOverlay.stageWidth)}
                     </div>
                   {/if}
                 {/each}
@@ -3926,8 +5111,89 @@
       {/if}
     </div>
 
-    <!-- Collapsible Speaker Notes Drawer (exported natively to .pptx slide notes) -->
-    {#if activeSlide}
+    <!-- Compact Floating Layer / Selection Pane (top-to-bottom z-order, drag-to-reorder) -->
+    {#if activeSlide && showLayersPane && !focusMode}
+      <div class="layers-drawer aerogel-rain no-print" role="region" aria-label="Slide Layers">
+        <div class="ld-head hairline-b">
+          <span class="ld-title">Layers ({layersTopDown.length})</span>
+          <button type="button" class="ld-x" onclick={() => (showLayersPane = false)} aria-label="Close layers">✕</button>
+        </div>
+        <div class="ld-list">
+          {#if layersTopDown.length === 0}
+            <div class="ld-empty">No elements on this slide.</div>
+          {:else}
+            {#each layersTopDown as el (el.id)}
+              {@const isSel = selectedElIds.includes(el.id) || selectedElId === el.id}
+              {@const isHid = hiddenElIdSet.has(el.id)}
+              {@const offSlide = isElementOffSlide(el)}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+              <div
+                class="ld-row inner-fill"
+                class:selected={isSel}
+                class:is-hid={isHid}
+                draggable="true"
+                role="listitem"
+                ondragstart={() => (dragLayerId = el.id)}
+                ondragover={(e) => e.preventDefault()}
+                ondrop={() => {
+                  if (dragLayerId) reorderLayerTopDown(dragLayerId, el.id);
+                  dragLayerId = null;
+                }}
+                onclick={(e) => handleSelectElement(el.id, e.shiftKey || e.ctrlKey || e.metaKey)}
+                onkeydown={(e) => e.key === 'Enter' && handleSelectElement(el.id, false)}
+              >
+                <span class="ld-grip" title="Drag to reorder z-index">⋮⋮</span>
+                <span class="ld-ic">{layerKindIcon(el.kind)}</span>
+                <input
+                  type="text"
+                  class="ld-name"
+                  value={el.label ?? ''}
+                  placeholder={(el.text || el.title || el.shape_kind || el.kind).slice(0, 24)}
+                  title="Rename layer (use !!name to link Morph transitions)"
+                  aria-label="Layer name or morph name"
+                  onclick={(e) => e.stopPropagation()}
+                  oninput={(e) =>
+                    handleUpdateElement(
+                      el.id,
+                      { label: (e.currentTarget as HTMLInputElement).value } as unknown as Partial<SlideElement>,
+                      false
+                    )}
+                  onblur={() => handleUpdateElement(el.id, {}, true)}
+                />
+                {#if offSlide}
+                  <span class="ld-off-badge" title="Element is staged outside the slide frame">Off-slide</span>
+                {/if}
+                <button
+                  type="button"
+                  class="ld-act"
+                  class:on={Boolean(el.locked)}
+                  title={el.locked ? 'Unlock layer' : 'Lock layer'}
+                  aria-label={el.locked ? 'Unlock layer' : 'Lock layer'}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    handleUpdateElement(el.id, { locked: !el.locked }, true);
+                  }}
+                >{el.locked ? '🔒' : '🔓'}</button>
+                <button
+                  type="button"
+                  class="ld-act"
+                  class:on={isHid}
+                  title={isHid ? 'Show layer' : 'Hide layer'}
+                  aria-label={isHid ? 'Show layer' : 'Hide layer'}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    toggleLayerVisibility(el.id);
+                  }}
+                >{isHid ? '⊘' : '👁'}</button>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    <!-- Collapsible Speaker Notes Drawer + Bottom Zoom Status Bar (hidden in Focus Mode) -->
+    {#if activeSlide && !focusMode}
       <SpeakerNotesDrawer
         slideNumber={activeSlideIdx + 1}
         totalSlides={slides.length}
@@ -3938,32 +5204,85 @@
           scheduleGrammarCheck();
         }}
       />
+      <div class="slides-statusbar hairline-t no-print">
+        <div class="ssb-left">
+          <button
+            type="button"
+            class="ssb-layers-btn inner-fill"
+            class:active-pill={showLayersPane}
+            onclick={() => (showLayersPane = !showLayersPane)}
+            title="Toggle Layer &amp; Selection Pane (z-order, !!morphName, lock, visibility)"
+          >
+            ☰ Layers ({layersTopDown.length})
+          </button>
+          <span class="ssb-info">
+            Slide {activeSlideIdx + 1} of {slides.length} · {aspectRatio}
+          </span>
+        </div>
+        <div class="ssb-zoom" role="group" aria-label="Slide zoom">
+          <button
+            type="button"
+            class="ssb-btn"
+            onclick={() => (stageZoom = Math.max(50, stageZoom - 10))}
+            title="Zoom out (reveal off-slide pasteboard)"
+            aria-label="Zoom out"
+          >−</button>
+          <input
+            type="range"
+            min="50"
+            max="150"
+            step="5"
+            bind:value={stageZoom}
+            class="ssb-slider"
+            aria-label="Stage zoom percentage"
+          />
+          <button
+            type="button"
+            class="ssb-btn"
+            onclick={() => (stageZoom = Math.min(150, stageZoom + 10))}
+            title="Zoom in"
+            aria-label="Zoom in"
+          >+</button>
+          <span class="ssb-pct">{stageZoom}%</span>
+          <button
+            type="button"
+            class="ssb-fit inner-fill"
+            onclick={() => (stageZoom = 100)}
+            title="Reset zoom to Fit (100%)"
+          >Fit</button>
+        </div>
+      </div>
     {/if}
   </div>
 
-  <!-- 3. Right Inspector Rail: Format Object | Grammar | Dictionary | Translate -->
+  <!-- 3. Right Inspector Rail: Format Object | Grammar | Dictionary | Translate (default hidden, lazy-mounted) -->
+  {#if !focusMode && showRightSidebar}
   <aside class="aerogel-rain inspector-rail">
     <div class="insp-tabs hairline-b">
-      <button type="button" class="insp-tab" class:active={sidebarTab === 'format'} onclick={() => (sidebarTab = 'format')}>
+      <button type="button" class="insp-tab" class:active={sidebarTab === 'format'} onclick={() => openInspectorTab('format')}>
         Format
       </button>
-      <button type="button" class="insp-tab" class:active={sidebarTab === 'grammar'} onclick={() => (sidebarTab = 'grammar')}>
+      <button type="button" class="insp-tab" class:active={sidebarTab === 'grammar'} onclick={() => openInspectorTab('grammar')}>
         Grammar ({visibleFindings.length})
       </button>
-      <button type="button" class="insp-tab" class:active={sidebarTab === 'dictionary'} onclick={() => (sidebarTab = 'dictionary')}>
+      <button type="button" class="insp-tab" class:active={sidebarTab === 'dictionary'} onclick={() => openInspectorTab('dictionary')}>
         Dict
       </button>
       <button
         type="button"
         class="insp-tab"
         class:active={sidebarTab === 'translate'}
-        onclick={() => {
-          sidebarTab = 'translate';
-          void runSlideTranslate();
-        }}
+        onclick={() => openInspectorTab('translate')}
       >
         Translate
       </button>
+      <button
+        type="button"
+        class="insp-close-btn"
+        title="Hide Inspector"
+        aria-label="Hide Inspector"
+        onclick={() => setRightSidebarOpen(false)}
+      >✕</button>
     </div>
 
     {#if sidebarTab === 'format'}
@@ -4064,6 +5383,22 @@
                 <span class="morph-dot" title={morphMatchHint}>✦</span>
               {/if}
             </div>
+            {#if selectedEl.kind === 'text' || selectedEl.kind === 'shape'}
+              <label class="action-link-field">
+                <span>Action Link (Present Click)</span>
+                <select
+                  class="rib-sel inner-fill"
+                  aria-label="Action link target slide"
+                  value={deckMeta.actionLinks?.[selectedEl.id] ?? ''}
+                  onchange={(e) => setElementActionLink(selectedEl.id, (e.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="">None</option>
+                  {#each slides as s, idx (s.id)}
+                    <option value={s.id}>Slide {idx + 1}: {s.heading || `Slide ${idx + 1}`}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
           </div>
 
           <div class="prop-card inner-fill">
@@ -4444,6 +5779,7 @@
       </div>
     {/if}
   </aside>
+  {/if}
 </section>
 
 <!-- Unclipped Fixed-Position New Slide Layout Picker -->
@@ -4478,6 +5814,23 @@
 </div>
 
 <!-- Local Juno Gallery Image Picker Modal (shared component) -->
+<QuickInsertPalette
+  open={showSlidesQuickInsert && !presenting}
+  x={slidesQuickInsertPos.x}
+  y={slidesQuickInsertPos.y}
+  title="Insert on Slide"
+  items={SLIDES_QUICK_INSERT_ITEMS}
+  onSelect={handleSlidesQuickInsertSelect}
+  onClose={() => (showSlidesQuickInsert = false)}
+/>
+
+<SvgIconPickerModal
+  open={showSlidesIconPicker}
+  defaultColor={activeTheme.accent || '#F97316'}
+  onSelect={insertOfflineIconOnSlide}
+  onClose={() => (showSlidesIconPicker = false)}
+/>
+
 <GalleryImagePickerModal
   open={showGalleryModal}
   items={galleryItems}
@@ -4607,15 +5960,22 @@
   {revealStep}
   maxBuildStep={maxBuildStepOnSlide}
   {presentSeconds}
+  {slideSeconds}
+  {rehearsing}
+  slideBudgetSec={activeSlideBudgetSec}
+  {jumpBuffer}
   {timerPaused}
   {laserMode}
   {inkMode}
+  {spotlightMode}
+  {magnifyMode}
   showGrid={showPresenterGrid}
   {screenBlank}
   onToggleCockpit={() => (presenterCockpit = !presenterCockpit)}
   onTogglePauseTimer={() => (timerPaused = !timerPaused)}
   onResetTimer={() => {
     presentSeconds = 0;
+    slideSeconds = 0;
     timerPaused = false;
   }}
   onToggleLaser={() => {
@@ -4623,6 +5983,8 @@
     if (laserMode) {
       inkMode = false;
       highlighterMode = false;
+      spotlightMode = false;
+      magnifyMode = false;
     }
   }}
   onToggleInk={() => {
@@ -4630,17 +5992,31 @@
     if (inkMode) {
       laserMode = false;
       highlighterMode = false;
+      spotlightMode = false;
+      magnifyMode = false;
+    }
+  }}
+  onToggleSpotlight={() => {
+    spotlightMode = !spotlightMode;
+    if (spotlightMode) {
+      laserMode = false;
+      inkMode = false;
+      highlighterMode = false;
+      magnifyMode = false;
+    }
+  }}
+  onToggleMagnify={() => {
+    magnifyMode = !magnifyMode;
+    if (magnifyMode) {
+      laserMode = false;
+      inkMode = false;
+      highlighterMode = false;
+      spotlightMode = false;
     }
   }}
   onToggleGrid={() => (showPresenterGrid = !showPresenterGrid)}
   onSetBlank={(mode) => (screenBlank = mode)}
-  onJumpSlide={(idx) => {
-    activeSlideIdx = idx;
-    revealStep = 0;
-    showPresenterGrid = false;
-    presenterOverlayRef?.clearInk();
-    clearHighlighterCanvas();
-  }}
+  onJumpSlide={jumpToPresenterSlide}
   onPrev={presenterRetreat}
   onNext={presenterAdvance}
   onResetBuilds={() => {
@@ -4649,6 +6025,87 @@
   onExit={stopPresenter}
 />
 </div>
+
+<!-- Rehearsal Summary Modal -->
+{#if rehearsalSummary}
+  {@const sum = rehearsalSummary}
+  {@const pacingPct = sum.targetSec > 0 ? Math.round((sum.totalSec / sum.targetSec) * 100) : 0}
+  {@const slideRows = Object.entries(sum.timings)
+    .map(([sid, sec]) => {
+      const idx = slides.findIndex((s) => s.id === sid);
+      return {
+        id: sid,
+        num: idx >= 0 ? idx + 1 : 0,
+        title: idx >= 0 ? (slides[idx].heading || `Slide ${idx + 1}`) : 'Removed slide',
+        sec
+      };
+    })
+    .sort((a, b) => b.sec - a.sec)}
+  {@const maxRowSec = Math.max(1, ...slideRows.map((r) => r.sec))}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="web-modal-backdrop" onclick={() => (rehearsalSummary = null)}>
+    <div class="web-modal rehearsal-modal aerogel-rain" onclick={(e) => e.stopPropagation()}>
+      <div class="web-modal-head hairline-b">
+        <div>
+          <h3 class="font-juno-serif">Rehearsal Pacing Summary</h3>
+          <p class="web-modal-sub">Review per-slide timing before saving to this deck</p>
+        </div>
+        <button type="button" class="fmt-btn inner-fill" onclick={() => (rehearsalSummary = null)}>✕</button>
+      </div>
+      <div class="web-modal-body">
+        <div class="reh-metrics">
+          <div class="reh-kpi inner-fill">
+            <span class="reh-kpi-lbl">Total Time</span>
+            <strong class="reh-kpi-val">{formatSecClock(sum.totalSec)}</strong>
+          </div>
+          <div class="reh-kpi inner-fill">
+            <span class="reh-kpi-lbl">Target</span>
+            <strong class="reh-kpi-val">{sum.targetSec > 0 ? formatSecClock(sum.targetSec) : 'None'}</strong>
+          </div>
+          {#if sum.targetSec > 0}
+            <div
+              class="reh-kpi inner-fill"
+              class:reh-ok={pacingPct <= 100}
+              class:reh-warn={pacingPct > 100 && pacingPct <= 125}
+              class:reh-over={pacingPct > 125}
+            >
+              <span class="reh-kpi-lbl">Pace</span>
+              <strong class="reh-kpi-val">{pacingPct}%</strong>
+            </div>
+          {/if}
+        </div>
+        <div class="reh-list-head">Slowest Slides ({slideRows.length} recorded)</div>
+        {#if slideRows.length === 0}
+          <p class="web-modal-sub">No slide durations recorded.</p>
+        {:else}
+          <div class="reh-rows">
+            {#each slideRows as row (row.id)}
+              <div class="reh-row inner-fill">
+                <div class="reh-row-top">
+                  <span class="reh-row-title">{row.num > 0 ? `${row.num}. ` : ''}{row.title}</span>
+                  <strong class="reh-row-sec">{formatSecClock(row.sec)}</strong>
+                </div>
+                <div class="reh-bar-track">
+                  <div class="reh-bar-fill" style="width:{Math.max(4, Math.round((row.sec / maxRowSec) * 100))}%;"></div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+      <div class="web-modal-foot hairline-t">
+        <button type="button" class="fmt-btn inner-fill" onclick={() => (rehearsalSummary = null)}>Discard</button>
+        <button
+          type="button"
+          class="orange-pop-cta rail-cta"
+          disabled={slideRows.length === 0}
+          onclick={saveRehearsedTimings}
+        >Save Timings</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- Present Mode Highlighter Canvas & Floating Highlighter Pill (alongside Laser & Ink Pen) -->
 {#if presenting && !showPresenterGrid && screenBlank === 'none' && presentStageRect && !fullSizeWebEl}
@@ -4675,6 +6132,8 @@
         if (highlighterMode) {
           laserMode = false;
           inkMode = false;
+          spotlightMode = false;
+          magnifyMode = false;
         }
       }}
     >
@@ -4710,15 +6169,7 @@
           style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
           use:animateMorphElement={{ item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: presentStageRect.width }}
         >
-          {#if refEl.kind === 'image' && refEl.filename}
-            <img src={resolveImageAssetUrl(refEl as unknown as SlideElement)} alt={refEl.filename} class="morph-img" />
-          {:else if refEl.kind === 'web_embed'}
-            <div class="morph-web-pill">🌐 {refEl.title || refEl.url}</div>
-          {:else}
-            <div class="morph-txt" style="font-family:{sanitizeSlideFontFamily(refEl.font_family)}; font-weight:{refEl.bold ? 700 : 400}; text-align:{refEl.align || 'left'};">
-              {refEl.text || refEl.title || ''}
-            </div>
-          {/if}
+          {@render renderMorphCloneBody(refEl, presentStageRect.width)}
         </div>
       {/if}
     {/each}
@@ -4792,11 +6243,72 @@
     padding: 8px 14px 10px;
     box-sizing: border-box;
     display: grid;
-    grid-template-columns: 216px minmax(0, 1fr) 296px;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
-    max-width: 1600px;
+    max-width: 1640px;
     margin: 0 auto;
     overflow: hidden;
+  }
+  .slides-studio.has-left {
+    grid-template-columns: 216px minmax(0, 1fr);
+  }
+  .slides-studio.has-right {
+    grid-template-columns: minmax(0, 1fr) 296px;
+  }
+  .slides-studio.has-left.has-right {
+    grid-template-columns: 216px minmax(0, 1fr) 296px;
+  }
+  .slides-studio.is-focus {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rail-title-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .sel-count-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--brand);
+    color: var(--brand-ink);
+  }
+  .edge-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--ink);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .ep-ic {
+    font-size: 12px;
+    line-height: 1;
+  }
+  .ep-cnt {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+  .ep-dot {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--pop-orange, #f97316);
+    color: #ffffff;
+  }
+  .insp-close-btn {
+    padding: 0 9px;
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .insp-close-btn:hover {
+    color: var(--ink);
   }
   .thumb-card.is-hidden,
   .sorter-card.is-hidden {
@@ -4902,6 +6414,7 @@
   .deck-rail,
   .stage-shell,
   .inspector-rail {
+    position: relative;
     border-radius: 20px;
     display: flex;
     flex-direction: column;
@@ -5001,9 +6514,15 @@
     flex-direction: column;
     gap: 5px;
     border: 1.5px solid transparent;
+    content-visibility: auto;
+    contain: layout style paint;
   }
   .thumb-card.active {
     border-color: var(--accent, #f97316);
+  }
+  .thumb-card.multi-selected {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px rgba(var(--brand-rgb), 0.28);
   }
   .thumb-top {
     display: flex;
@@ -5014,10 +6533,6 @@
   }
   .thumb-num {
     font-weight: 700;
-  }
-  .thumb-btns {
-    display: flex;
-    gap: 3px;
   }
   .mini-act {
     background: rgba(255, 255, 255, 0.08);
@@ -5129,22 +6644,189 @@
     color: var(--ink);
   }
 
-  /* 16:9 Stage Viewport + Snap Grid & Smart Center Guides */
+  /* 16:9 Stage Viewport with Off-Slide Pasteboard Padding + Zoom Scaling */
   .stage-viewport {
     flex: 1;
     min-height: 0;
-    padding: 12px 18px;
+    padding: 64px 96px;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(8, 12, 22, 0.22);
+    background-color: rgba(8, 12, 22, 0.24);
+    background-image: radial-gradient(circle, rgba(var(--accent-rgb), 0.14) 1px, transparent 1px);
+    background-size: 20px 20px;
     overflow: auto;
   }
   .stage-frame {
     position: relative;
-    width: 100%;
-    max-width: min(100%, calc((100vh - 290px) * 1.777));
+    width: calc(min(100%, (100vh - 320px) * 1.777) * var(--stage-zoom, 1));
+    min-width: 280px;
+    flex-shrink: 0;
     margin: auto;
+  }
+  .slides-statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 12px;
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(var(--bg-rgb), 0.22);
+    flex-shrink: 0;
+  }
+  .ssb-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ssb-layers-btn {
+    padding: 2px 8px;
+    border-radius: 7px;
+    font-size: 11px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .ssb-info {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Floating Layer / Selection Pane */
+  .layers-drawer {
+    position: absolute;
+    left: 12px;
+    bottom: 72px;
+    z-index: 65;
+    width: min(304px, calc(100% - 24px));
+    max-height: 320px;
+    border-radius: 14px;
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.96));
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .ld-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 10px;
+  }
+  .ld-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--accent);
+  }
+  .ld-x {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 0 4px;
+    cursor: pointer;
+  }
+  .ld-list {
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .ld-empty {
+    font-size: 11.5px;
+    color: var(--muted);
+    padding: 10px;
+    text-align: center;
+  }
+  .ld-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .ld-row.selected {
+    border-color: var(--brand);
+    background: rgba(var(--brand-rgb), 0.2);
+  }
+  .ld-row.is-hid {
+    opacity: 0.48;
+  }
+  .ld-grip {
+    font-size: 10px;
+    color: var(--muted);
+    cursor: grab;
+    user-select: none;
+  }
+  .ld-ic {
+    font-size: 11px;
+    width: 16px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+  .ld-name {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--ink);
+    font-size: 11.5px;
+  }
+  .ld-off-badge {
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(249, 115, 22, 0.22);
+    color: var(--pop-orange, #f97316);
+    white-space: nowrap;
+  }
+  .ld-act {
+    font-size: 11px;
+    padding: 1px 4px;
+    border-radius: 5px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .ld-act.on {
+    color: var(--accent);
+  }
+  .ssb-zoom {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .ssb-btn {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    color: var(--ink);
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ssb-btn:hover {
+    background: rgba(var(--accent-rgb), 0.16);
+  }
+  .ssb-slider {
+    width: 82px;
+    accent-color: var(--brand);
+    cursor: pointer;
+  }
+  .ssb-pct {
+    min-width: 34px;
+    text-align: right;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .ssb-fit {
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    color: var(--ink);
   }
   .stage-grid-overlay {
     position: absolute;
@@ -5354,8 +7036,51 @@
     position: absolute;
     box-sizing: border-box;
     border-radius: 8px;
-    overflow: hidden;
+    overflow: visible;
     will-change: left, top, width, height, transform, opacity;
+  }
+  .morph-shape-wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .morph-shape-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .morph-shape-lbl {
+    position: relative;
+    z-index: 2;
+    text-align: center;
+    font-weight: 600;
+    padding: 4px 10px;
+    width: 90%;
+  }
+  .morph-tbl {
+    width: 100%;
+    height: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .morph-tbl td {
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    padding: 3px 5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .morph-chart {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
   }
   .morph-img {
     width: 100%;
@@ -5659,6 +7384,107 @@
     width: 100%;
     border: none;
     background: #ffffff;
+  }
+
+  .action-link-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .action-link-field select {
+    width: 100%;
+  }
+  .rehearsal-modal {
+    max-width: 520px;
+  }
+  .reh-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: 8px;
+  }
+  .reh-kpi {
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border: 1px solid var(--line);
+  }
+  .reh-kpi-lbl {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .reh-kpi-val {
+    font-size: 17px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+  .reh-kpi.reh-ok .reh-kpi-val {
+    color: #16a34a;
+  }
+  .reh-kpi.reh-warn .reh-kpi-val {
+    color: #d97706;
+  }
+  .reh-kpi.reh-over .reh-kpi-val {
+    color: #dc2626;
+  }
+  .reh-list-head {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+  .reh-rows {
+    max-height: 240px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .reh-row {
+    border-radius: 8px;
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    border: 1px solid var(--line);
+  }
+  .reh-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .reh-row-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .reh-row-sec {
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .reh-bar-track {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .reh-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--brand, #f97316);
+  }
+  .stage-viewport.is-drop-target {
+    outline: 2.5px dashed var(--brand, #f97316);
+    outline-offset: -8px;
   }
 
   @media (max-width: 1120px) {

@@ -16,9 +16,15 @@
     revealStep: number;
     maxBuildStep: number;
     presentSeconds: number;
+    slideSeconds?: number;
+    rehearsing?: boolean;
+    slideBudgetSec?: number;
+    jumpBuffer?: string;
     timerPaused: boolean;
     laserMode: boolean;
     inkMode: boolean;
+    spotlightMode?: boolean;
+    magnifyMode?: boolean;
     showGrid: boolean;
     screenBlank: 'none' | 'black' | 'white';
     onToggleCockpit: () => void;
@@ -26,6 +32,8 @@
     onResetTimer: () => void;
     onToggleLaser: () => void;
     onToggleInk: () => void;
+    onToggleSpotlight?: () => void;
+    onToggleMagnify?: () => void;
     onToggleGrid: () => void;
     onSetBlank: (mode: 'none' | 'black' | 'white') => void;
     onJumpSlide: (idx: number) => void;
@@ -47,9 +55,15 @@
     revealStep,
     maxBuildStep,
     presentSeconds,
+    slideSeconds = 0,
+    rehearsing = false,
+    slideBudgetSec = 0,
+    jumpBuffer = '',
     timerPaused,
     laserMode,
     inkMode,
+    spotlightMode = false,
+    magnifyMode = false,
     showGrid,
     screenBlank,
     onToggleCockpit,
@@ -57,6 +71,8 @@
     onResetTimer,
     onToggleLaser,
     onToggleInk,
+    onToggleSpotlight,
+    onToggleMagnify,
     onToggleGrid,
     onSetBlank,
     onJumpSlide,
@@ -68,10 +84,42 @@
 
   let notesFontPx = $state(15);
   let laserPos = $state<{ x: number; y: number } | null>(null);
+  let spotlightPos = $state<{ x: number; y: number } | null>(null);
+  let magnifyOrigin = $state<{ xPct: number; yPct: number } | null>(null);
   let inkCanvasEl = $state<HTMLCanvasElement | null>(null);
   let inkDrawing = false;
   let clockStr = $state('');
   let clockTimer: ReturnType<typeof setInterval> | null = null;
+
+  const pacingRatio = $derived.by(() => {
+    if (slideBudgetSec <= 0) return 0;
+    return slideSeconds / slideBudgetSec;
+  });
+
+  const pacingTone = $derived.by<'green' | 'amber' | 'red'>(() => {
+    if (pacingRatio > 1.25) return 'red';
+    if (pacingRatio > 1.0) return 'amber';
+    return 'green';
+  });
+
+  const activeActionHotspots = $derived.by(() => {
+    if (!activeSlide || !meta.actionLinks) return [];
+    const links = meta.actionLinks;
+    return (activeSlide.elements ?? [])
+      .filter((el) => Boolean(links[el.id]))
+      .map((el) => {
+        const targetId = links[el.id];
+        const targetIdx = slides.findIndex((s) => s.id === targetId);
+        return targetIdx >= 0 ? { el, targetIdx, targetTitle: slides[targetIdx]?.heading || `Slide ${targetIdx + 1}` } : null;
+      })
+      .filter((x): x is { el: NonNullable<SlideData['elements']>[number]; targetIdx: number; targetTitle: string } => x !== null);
+  });
+
+  $effect(() => {
+    if (!magnifyMode) {
+      magnifyOrigin = null;
+    }
+  });
 
   function formatTimer(sec: number): string {
     const h = Math.floor(sec / 3600);
@@ -98,6 +146,7 @@
     const _id = activeSlide?.id;
     void _id;
     clearInk();
+    magnifyOrigin = null;
   });
 
   function handlePointerMove(e: PointerEvent) {
@@ -105,6 +154,7 @@
     const x = e.clientX - box.left;
     const y = e.clientY - box.top;
     if (laserMode) laserPos = { x, y };
+    if (spotlightMode) spotlightPos = { x, y };
     if (inkMode && inkDrawing && inkCanvasEl) {
       const ctx = inkCanvasEl.getContext('2d');
       if (ctx) {
@@ -118,6 +168,17 @@
   }
 
   function handlePointerDown(e: PointerEvent) {
+    if (magnifyMode) {
+      const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      if (magnifyOrigin) {
+        magnifyOrigin = null;
+      } else if (box.width > 0 && box.height > 0) {
+        const xPct = Math.max(0, Math.min(100, ((e.clientX - box.left) / box.width) * 100));
+        const yPct = Math.max(0, Math.min(100, ((e.clientY - box.top) / box.height) * 100));
+        magnifyOrigin = { xPct, yPct };
+      }
+      return;
+    }
     if (!inkMode || !inkCanvasEl) return;
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const x = ((e.clientX - box.left) / box.width) * inkCanvasEl.width;
@@ -145,16 +206,19 @@
     <!-- Top Presenter HUD -->
     <div class="pres-hud">
       <div class="pres-left">
-        <span class="pres-mode-pill">{presenterCockpit ? 'PRESENTER VIEW' : 'SLIDE SHOW'}</span>
+        <span class="pres-mode-pill" class:rehearsing>
+          {rehearsing ? '● REHEARSING' : presenterCockpit ? 'PRESENTER VIEW' : 'SLIDE SHOW'}
+        </span>
         <span class="pres-badge">Slide {activeSlideIdx + 1} / {slides.length}</span>
         {#if maxBuildStep > 0}
           <span class="pres-step">Build {Math.min(revealStep, maxBuildStep)}/{maxBuildStep}</span>
         {/if}
-        <span class="pres-timer" title="Elapsed presentation time">{formatTimer(presentSeconds)}</span>
+        <span class="pres-timer slide-t" title="Current slide timer">Slide {formatTimer(slideSeconds)}</span>
+        <span class="pres-timer" title="Total elapsed presentation time">Total {formatTimer(presentSeconds)}</span>
         <button type="button" class="pres-btn" onclick={onTogglePauseTimer} title="Pause/Resume timer">
           {timerPaused ? '▶' : '⏸'}
         </button>
-        <button type="button" class="pres-btn" onclick={onResetTimer} title="Reset timer">↺</button>
+        <button type="button" class="pres-btn" onclick={onResetTimer} title="Reset timers">↺</button>
         {#if clockStr}
           <span class="pres-clock" title="Current local time">{clockStr}</span>
         {/if}
@@ -162,10 +226,16 @@
 
       <div class="pres-center">
         <button type="button" class="pres-btn" class:active={presenterCockpit} onclick={onToggleCockpit} title="Toggle Presenter View (N)">
-          {presenterCockpit ? '◧ Presenter View' : '⛶ Fullscreen'}
+          {presenterCockpit ? '◧ Presenter' : '⛶ Fullscreen'}
         </button>
         <button type="button" class="pres-btn" class:active={laserMode} onclick={onToggleLaser} title="Laser Pointer (L)">🔴 Laser</button>
         <button type="button" class="pres-btn" class:active={inkMode} onclick={onToggleInk} title="Ink Pen (P)">✏ Ink</button>
+        {#if onToggleSpotlight}
+          <button type="button" class="pres-btn" class:active={spotlightMode} onclick={onToggleSpotlight} title="Spotlight Lens (S)">🔦 Spot</button>
+        {/if}
+        {#if onToggleMagnify}
+          <button type="button" class="pres-btn" class:active={magnifyMode} onclick={onToggleMagnify} title="Live Magnify 2× — click a region to zoom (Z)">🔍 Zoom</button>
+        {/if}
         <button type="button" class="pres-btn" onclick={clearInk} title="Clear Ink (C)">Clear</button>
         <button type="button" class="pres-btn" class:active={showGrid} onclick={onToggleGrid} title="Jump Grid (G)">▦ Grid</button>
         <button type="button" class="pres-btn" class:active={screenBlank === 'black'} onclick={() => onSetBlank(screenBlank === 'black' ? 'none' : 'black')} title="Blackout (B)">⬛</button>
@@ -219,18 +289,24 @@
             class="pres-stage-wrap"
             class:cursor-laser={laserMode}
             class:cursor-ink={inkMode}
+            class:cursor-zoom={magnifyMode}
             onpointermove={handlePointerMove}
             onpointerdown={handlePointerDown}
             onpointerup={() => (inkDrawing = false)}
             onpointerleave={() => {
               inkDrawing = false;
               laserPos = null;
+              spotlightPos = null;
             }}
           >
             {#key activeSlide.id}
               <div
                 class="pres-anim tr-{activeSlide.transition || 'fade'}"
-                style="animation-duration: {activeSlide.transition_ms ?? 420}ms;"
+                class:is-magnified={Boolean(magnifyOrigin)}
+                style="
+                  animation-duration: {activeSlide.transition_ms ?? 420}ms;
+                  {magnifyOrigin ? `transform-origin: ${magnifyOrigin.xPct}% ${magnifyOrigin.yPct}%; transform: scale(2);` : ''}
+                "
               >
                 <SlideStageEnhancer
                   slide={activeSlide}
@@ -241,13 +317,43 @@
                   {revealStep}
                   readonly={true}
                 />
+
+                <!-- Clickable Slide Action Link Hotspots in Present Mode -->
+                {#if !inkMode && !spotlightMode && !magnifyMode && activeActionHotspots.length > 0}
+                  {#each activeActionHotspots as hs (hs.el.id)}
+                    <button
+                      type="button"
+                      class="action-link-hotspot"
+                      style="left:{hs.el.x}%; top:{hs.el.y}%; width:{hs.el.w}%; height:{hs.el.h}%;"
+                      title="Jump to Slide {hs.targetIdx + 1}: {hs.targetTitle}"
+                      aria-label="Jump to Slide {hs.targetIdx + 1}: {hs.targetTitle}"
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        onJumpSlide(hs.targetIdx);
+                      }}
+                    ></button>
+                  {/each}
+                {/if}
               </div>
             {/key}
 
             <canvas bind:this={inkCanvasEl} class="ink-layer" width="1280" height="720"></canvas>
 
+            {#if spotlightMode}
+              <div
+                class="spotlight-veil"
+                style={spotlightPos
+                  ? `background: radial-gradient(circle 138px at ${spotlightPos.x}px ${spotlightPos.y}px, rgba(0,0,0,0) 0%, rgba(0,0,0,0.06) 62%, rgba(4,8,18,0.8) 100%);`
+                  : 'background: radial-gradient(circle 138px at 50% 50%, rgba(0,0,0,0) 0%, rgba(4,8,18,0.78) 100%);'}
+              ></div>
+            {/if}
+
             {#if laserMode && laserPos}
               <div class="laser-dot" style="left:{laserPos.x}px; top:{laserPos.y}px;"></div>
+            {/if}
+
+            {#if jumpBuffer}
+              <div class="jump-num-badge" role="status">Go to: {jumpBuffer} ↵</div>
             {/if}
 
             {#if screenBlank !== 'none'}
@@ -330,6 +436,19 @@
         {/if}
       {/if}
     </div>
+
+    <!-- Subtle Bottom Pacing Bar (green on pace, amber >100% budget, red >125%) -->
+    {#if slideBudgetSec > 0}
+      <div
+        class="pacing-track"
+        title="Slide pacing: {formatTimer(slideSeconds)} / {formatTimer(Math.round(slideBudgetSec))} budget"
+      >
+        <div
+          class="pacing-fill tone-{pacingTone}"
+          style="width: {Math.min(100, Math.round(pacingRatio * 100))}%;"
+        ></div>
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -370,6 +489,72 @@
     background: var(--brand, #f97316);
     color: var(--brand-ink, #ffffff);
   }
+  .pres-mode-pill.rehearsing {
+    background: #ef4444;
+    color: #ffffff;
+  }
+  .pres-timer.slide-t {
+    color: var(--accent);
+  }
+  .cursor-zoom {
+    cursor: zoom-in;
+  }
+  .pres-anim {
+    position: relative;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .pres-anim.is-magnified {
+    cursor: zoom-out;
+  }
+  .action-link-hotspot {
+    position: absolute;
+    z-index: 24;
+    background: transparent;
+    border: 1.5px solid transparent;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .action-link-hotspot:hover {
+    border-color: var(--accent, #38bdf8);
+    background: rgba(56, 189, 248, 0.12);
+  }
+  .spotlight-veil {
+    position: absolute;
+    inset: 0;
+    z-index: 28;
+    border-radius: 12px;
+    pointer-events: none;
+  }
+  .jump-num-badge {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    z-index: 42;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    color: #f8fafc;
+    font-family: Consolas, monospace;
+    font-size: 14px;
+    font-weight: 700;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    pointer-events: none;
+  }
+  .pacing-track {
+    height: 4px;
+    width: 100%;
+    background: rgba(255, 255, 255, 0.1);
+    flex-shrink: 0;
+  }
+  .pacing-fill {
+    height: 100%;
+    transition: width 0.45s linear, background-color 0.3s ease;
+  }
+  .pacing-fill.tone-green { background: #10b981; }
+  .pacing-fill.tone-amber { background: #f59e0b; }
+  .pacing-fill.tone-red { background: #ef4444; }
   .pres-badge {
     font-size: 12px;
     font-weight: 700;

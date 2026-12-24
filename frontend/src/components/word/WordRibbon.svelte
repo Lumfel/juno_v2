@@ -89,6 +89,9 @@
     onOpenShapeBar: () => void;
     onOpenChartBar: () => void;
     onOpenEquationBar: () => void;
+    onOpenCodeBar?: () => void;
+    onOpenIconPicker?: () => void;
+    onOpenQuickInsert?: () => void;
     onToggleDropCap: () => void;
     onOpenBookmarkBar: () => void;
     onOpenCrossRefBar: () => void;
@@ -120,6 +123,7 @@
     onFooterText: (t: string) => void;
     onTogglePageNumbers: () => void;
     onInsertToc: () => void;
+    onRefreshToc?: () => void;
     onOpenFootnote: () => void;
     onOpenEndnote: () => void;
     onOpenCitations: () => void;
@@ -208,6 +212,9 @@
     onOpenShapeBar,
     onOpenChartBar,
     onOpenEquationBar,
+    onOpenCodeBar,
+    onOpenIconPicker,
+    onOpenQuickInsert,
     onToggleDropCap,
     onOpenBookmarkBar,
     onOpenCrossRefBar,
@@ -239,6 +246,7 @@
     onFooterText,
     onTogglePageNumbers,
     onInsertToc,
+    onRefreshToc,
     onOpenFootnote,
     onOpenEndnote,
     onOpenCitations,
@@ -444,10 +452,19 @@
       <span class="rib-div"></span>
       <div class="rib-grp">
         <button type="button" class="rb inner-fill" onclick={onOpenShapeBar} title="Insert SVG vector shape (Rect, Rounded, Arrow, Line, Callout)">Shape ▾</button>
+        {#if onOpenIconPicker}
+          <button type="button" class="rb inner-fill" onclick={onOpenIconPicker} title="Insert crisp offline SVG icon">SVG Icon</button>
+        {/if}
+        {#if onOpenCodeBar}
+          <button type="button" class="rb inner-fill" onclick={onOpenCodeBar} title="Insert styled monospace Code Block">&lt;/&gt; Code</button>
+        {/if}
         <button type="button" class="rb inner-fill" onclick={onOpenChartBar} title="Insert inline Bar or Line chart from table data">Chart ▾</button>
         <button type="button" class="rb inner-fill" onclick={onOpenEquationBar} title="Insert math / Unicode equation block">Equation</button>
         <button type="button" class="rb inner-fill" onclick={onToggleDropCap} title="Toggle Drop Cap on current paragraph">Drop Cap</button>
         <button type="button" class="rb inner-fill" onclick={onOpenDateTimeBar} title="Insert current Date & Time">Date &amp; Time</button>
+        {#if onOpenQuickInsert}
+          <button type="button" class="rb inner-fill" onclick={onOpenQuickInsert} title="Open Quick Insert palette (type / or Ctrl+/)">/ Insert</button>
+        {/if}
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
@@ -635,7 +652,10 @@
 
     {:else if ribbonTab === 'references'}
       <div class="rib-grp">
-        <button type="button" class="rb inner-fill" onclick={onInsertToc} title="Insert Table of Contents from headings">TOC</button>
+        <button type="button" class="rb inner-fill" onclick={onInsertToc} title="Insert Auto Table of Contents from H1/H2/H3 headings">TOC</button>
+        {#if onRefreshToc}
+          <button type="button" class="rb inner-fill" onclick={onRefreshToc} title="Refresh existing Table of Contents from current headings">↻ Refresh TOC</button>
+        {/if}
         <button type="button" class="rb inner-fill" onclick={onOpenFootnote} title="Insert footnote">Footnote</button>
         <button type="button" class="rb inner-fill" onclick={onOpenEndnote} title="Insert endnote (Roman numeral)">Endnote</button>
         <button type="button" class="rb inner-fill" onclick={onOpenBookmarkBar} title="Insert or jump to internal Bookmark">Bookmark</button>

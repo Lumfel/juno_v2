@@ -679,6 +679,12 @@ class _StrictHtmlSanitizer(HTMLParser):
             anc = amap.get("data-juno-anchor", "").strip()
             if anc and re.match(r"^[A-Za-z0-9_-]{2,48}$", anc):
                 safe_attrs.append(f'data-juno-anchor="{anc}"')
+        elif t == "div":
+            if amap.get("data-juno-toc", "").lower() == "true":
+                safe_attrs.append('data-juno-toc="true"')
+            lang = amap.get("data-lang", "").strip()
+            if lang and re.match(r"^[A-Za-z0-9_+.# -]{1,24}$", lang):
+                safe_attrs.append(f'data-lang="{html.escape(lang, quote=True)}"')
         elif t == "font":
             col = amap.get("color", "").strip()
             if re.match(r"^#[0-9a-fA-F]{3,6}$", col):

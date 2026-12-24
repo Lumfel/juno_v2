@@ -1168,11 +1168,9 @@
     // Middle click, Space+click, or left-click directly on empty canvas surface starts pan
     const target = e.target as HTMLElement | null;
     const clickedOnInteractive = Boolean(
-      target?.closest('.sb-node-card') ||
-        target?.closest('.edge-popover') ||
-        target?.closest('.sb-group-head') ||
-        target?.closest('.sb-group-resize') ||
-        target?.closest('.sb-minimap')
+      target?.closest(
+        '.sb-node-card, .edge-popover, .sb-group-head, .sb-group-resize, .sb-minimap, .sb-empty-card, button, input, textarea, select, a'
+      )
     );
     const shouldPan = e.button === 1 || (spacePressed && e.button === 0) || (!clickedOnInteractive && e.button === 0);
 

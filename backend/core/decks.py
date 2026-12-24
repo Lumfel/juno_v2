@@ -284,6 +284,8 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         shape_kind = str(raw.get("shape_kind", "rounded")).lower()
         if shape_kind not in VALID_SHAPE_KINDS:
             shape_kind = "rounded"
+        raw_icon = str(raw.get("icon_id", "")).strip().lower()
+        icon_id = raw_icon if re.match(r"^[a-z0-9-]{1,32}$", raw_icon) else ""
         base.update(
             {
                 "shape_kind": shape_kind,
@@ -293,6 +295,7 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "text": str(raw.get("text", "")),
                 "text_color": str(raw.get("text_color", "#F8FAFC")),
                 "font_size": int(_clamp(raw.get("font_size"), 10, 48, 16)),
+                **({"icon_id": icon_id} if icon_id else {}),
             }
         )
     elif kind == "table":

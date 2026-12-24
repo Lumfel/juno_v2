@@ -16,7 +16,10 @@
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
   import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
+  import QuickInsertPalette, { type QuickInsertItem } from './shared/QuickInsertPalette.svelte';
+  import SvgIconPickerModal from './shared/SvgIconPickerModal.svelte';
   import type { WordGalleryTemplate } from './shared/TemplateGalleryStrip.svelte';
+  import { buildOfflineIconSvg, type OfflineIconDef } from '../lib/offlineIcons';
   import { engineScheduler } from '../lib/engineScheduler';
   import { escapeHtml, isSafeHref, isSafeLocalImgSrc, sanitizeDocumentHtml } from '../lib/sanitizeHtml';
   import {
@@ -209,6 +212,31 @@
   ]);
   let showEquationBar = $state(false);
   let equationDraft = $state('x = (-b ± √(b² - 4ac)) / 2a');
+  let showCodeBar = $state(false);
+  let codeDraftLang = $state('typescript');
+  let codeDraftSnippet = $state('');
+  let showIconPicker = $state(false);
+  let showQuickInsert = $state(false);
+  let quickInsertPos = $state({ x: 240, y: 180 });
+  let quickInsertSlashTrigger = $state(false);
+  let isPaperDropActive = $state(false);
+  const CODE_LANGS = ['typescript', 'javascript', 'python', 'sql', 'html', 'css', 'json', 'bash', 'plaintext'];
+  const WORD_QUICK_INSERT_ITEMS: QuickInsertItem[] = [
+    { id: 'h1', label: 'Heading 1', description: 'Large section title', icon: 'H1', keywords: ['title', 'header'] },
+    { id: 'h2', label: 'Heading 2', description: 'Sub-section heading', icon: 'H2', keywords: ['subtitle', 'header'] },
+    { id: 'h3', label: 'Heading 3', description: 'Minor heading', icon: 'H3', keywords: ['header'] },
+    { id: 'table', label: 'Table (3×3)', description: 'Structured data grid', icon: '⊞', keywords: ['grid', 'rows', 'columns'] },
+    { id: 'callout', label: 'Callout', description: 'Highlighted note box', icon: '❝', keywords: ['note', 'tip', 'box'] },
+    { id: 'code', label: 'Code Block', description: 'Monospace code with language tag', icon: '</>', keywords: ['snippet', 'pre', 'program'] },
+    { id: 'equation', label: 'Equation', description: 'Math / Unicode formula block', icon: '∑', keywords: ['math', 'formula'] },
+    { id: 'checklist', label: 'Checklist', description: 'Interactive task checkboxes', icon: '☑', keywords: ['todo', 'tasks'] },
+    { id: 'divider', label: 'Divider', description: 'Horizontal rule separator', icon: '—', keywords: ['hr', 'line', 'rule'] },
+    { id: 'image', label: 'Image', description: 'Upload local image from disk', icon: '🖼', keywords: ['photo', 'picture', 'upload'] },
+    { id: 'gallery', label: 'Juno Gallery', description: 'Insert artwork from 3D Gallery', icon: '🎨', keywords: ['art', '3d'] },
+    { id: 'icon', label: 'SVG Icon', description: '44 crisp offline stroke icons', icon: '✦', keywords: ['vector', 'symbol', 'graphic'] },
+    { id: 'pagebreak', label: 'Page Break', description: 'Start a new page', icon: '⤓', shortcut: 'Ctrl+↵', keywords: ['break', 'sheet'] },
+    { id: 'toc', label: 'Auto Table of Contents', description: 'Linked H1/H2/H3 outline with 1-click refresh', icon: '☰', keywords: ['contents', 'index', 'outline'] }
+  ];
   let showCitationsBar = $state(false);
   interface CitationEntry {
     id: string;
@@ -1558,16 +1586,197 @@
     showGalleryModal = false;
   }
 
+  function buildTocBodyHtml(): string {
+    const itemsHtml = outlineItems
+      .map(
+        (h) =>
+          `<p class="juno-toc-item juno-toc-l${h.level}" style="margin-left:${(h.level - 1) * 18}px;"><a class="juno-toc-link" href="#toc-${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></p>`
+      )
+      .join('');
+    return `<div class="juno-toc-head"><strong>Table of Contents</strong> <a class="juno-toc-refresh" href="#toc-refresh">↻ Refresh</a></div>${itemsHtml}`;
+  }
+
   function insertTableOfContents() {
     refreshOutlineAndCounts();
     if (outlineItems.length === 0) {
-      onNotify('Add Heading 1 or Heading 2 titles first to build a Table of Contents.');
+      onNotify('Add Heading 1, 2, or 3 titles first to build a Table of Contents.');
       return;
     }
-    const itemsHtml = outlineItems
-      .map((h) => `<p style="margin-left:${(h.level - 1) * 18}px;">${escapeHtml(h.text)}</p>`)
-      .join('');
-    insertHtmlAtCaret(`<div class="doc-callout"><strong>Table of Contents</strong>${itemsHtml}</div><p><br></p>`);
+    insertHtmlAtCaret(`<div class="juno-toc" data-juno-toc="true">${buildTocBodyHtml()}</div><p><br></p>`);
+    onNotify(`Inserted Auto TOC (${outlineItems.length} headings).`);
+  }
+
+  function refreshTableOfContents() {
+    if (!editorEl) return;
+    refreshOutlineAndCounts();
+    const tocNodes = Array.from(editorEl.querySelectorAll<HTMLElement>('.juno-toc, [data-juno-toc="true"]'));
+    if (tocNodes.length === 0) {
+      insertTableOfContents();
+      return;
+    }
+    if (outlineItems.length === 0) {
+      onNotify('No H1/H2/H3 headings found to populate Table of Contents.');
+      return;
+    }
+    const nextInner = buildTocBodyHtml();
+    for (const toc of tocNodes) {
+      toc.setAttribute('data-juno-toc', 'true');
+      toc.classList.add('juno-toc');
+      toc.innerHTML = nextInner;
+    }
+    refreshOutlineAndCounts();
+    scheduleSave();
+    onNotify(`Refreshed Table of Contents (${outlineItems.length} headings).`);
+  }
+
+  function insertCodeBlock(lang = 'plaintext', snippet = '') {
+    const safeLang = (lang || 'plaintext').replace(/[^A-Za-z0-9_+.# -]/g, '').slice(0, 24) || 'plaintext';
+    const body = snippet.trim() ? escapeHtml(snippet) : '// Write code here…';
+    insertHtmlAtCaret(
+      `<div class="juno-code-block" data-lang="${escapeHtml(safeLang)}"><div class="juno-code-hdr">${escapeHtml(safeLang)}</div><pre><code>${body}</code></pre></div><p><br></p>`
+    );
+  }
+
+  async function handleInsertSvgIcon(icon: OfflineIconDef, color: string) {
+    showIconPicker = false;
+    const svg = buildOfflineIconSvg(icon.id, color, 96);
+    if (!svg) return;
+    try {
+      await rasterizeSvgAndInsert(
+        svg,
+        `icon_${icon.id}_${Date.now()}.png`,
+        96,
+        96,
+        icon.label,
+        10
+      );
+      onNotify(`Inserted "${icon.label}" icon.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not insert SVG icon.');
+    }
+  }
+
+  async function uploadAndInsertImageFiles(files: File[]) {
+    const allowed = files.filter((f) =>
+      ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes((f.type || '').toLowerCase()) ||
+      /\.(png|jpe?g|webp|gif)$/i.test(f.name || '')
+    );
+    if (allowed.length === 0) return;
+    let inserted = 0;
+    for (const rawFile of allowed) {
+      try {
+        const ext = (rawFile.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '') || 'png';
+        const namedFile = rawFile.name && rawFile.name.includes('.')
+          ? rawFile
+          : new File([rawFile], `pasted_${Date.now()}.${ext}`, { type: rawFile.type || 'image/png' });
+        const res = await uploadDocumentMedia(namedFile);
+        if (!isSafeLocalImgSrc(res.media.url)) throw new Error('Invalid local media URL.');
+        const safeUrl = escapeHtml(res.media.url);
+        const safeAlt = escapeHtml(namedFile.name);
+        insertHtmlAtCaret(
+          `<figure data-align="center" style="text-align:center;"><img src="${safeUrl}" alt="${safeAlt}" data-w="72" style="width:72%;" /></figure><p><br></p>`
+        );
+        inserted += 1;
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Image upload failed.');
+      }
+    }
+    if (inserted > 0) {
+      onNotify(`Inserted ${inserted} image${inserted === 1 ? '' : 's'} into document.`);
+    }
+  }
+
+  function openWordQuickInsert(fromSlash = false) {
+    let x = 260;
+    let y = 180;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editorEl?.contains(sel.anchorNode)) {
+      const r = sel.getRangeAt(0).cloneRange();
+      savedSelectionRange = r;
+      const rect = r.getBoundingClientRect();
+      if (rect && (rect.left > 0 || rect.top > 0)) {
+        x = rect.left;
+        y = rect.bottom + 8;
+      }
+    } else if (editorEl) {
+      const er = editorEl.getBoundingClientRect();
+      x = er.left + 48;
+      y = Math.max(120, er.top + 48);
+    }
+    quickInsertPos = { x, y };
+    quickInsertSlashTrigger = fromSlash;
+    showQuickInsert = true;
+  }
+
+  function removePrecedingSlashIfNeeded() {
+    if (!quickInsertSlashTrigger) return;
+    quickInsertSlashTrigger = false;
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (range.collapsed && range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+      const tn = range.startContainer as Text;
+      if (tn.data[range.startOffset - 1] === '/') {
+        tn.deleteData(range.startOffset - 1, 1);
+        const nextRange = document.createRange();
+        nextRange.setStart(tn, Math.max(0, range.startOffset - 1));
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        savedSelectionRange = nextRange.cloneRange();
+      }
+    }
+  }
+
+  function handleWordQuickInsertSelect(item: QuickInsertItem) {
+    showQuickInsert = false;
+    removePrecedingSlashIfNeeded();
+    restoreSavedSelection();
+    switch (item.id) {
+      case 'h1':
+        applyStylePreset('h1');
+        break;
+      case 'h2':
+        applyStylePreset('h2');
+        break;
+      case 'h3':
+        execFormat('formatBlock', 'H3');
+        break;
+      case 'table':
+        insertTable(3, 3);
+        break;
+      case 'callout':
+        insertHtmlAtCaret('<div class="doc-callout"><strong>Note</strong><p>Callout text…</p></div><p><br></p>');
+        break;
+      case 'code':
+        insertCodeBlock(codeDraftLang, '');
+        break;
+      case 'equation':
+        showEquationBar = true;
+        break;
+      case 'checklist':
+        insertHtmlAtCaret('<ul class="doc-checklist"><li><input type="checkbox" /> Task item</li></ul><p><br></p>');
+        break;
+      case 'divider':
+        insertHtmlAtCaret('<hr /><p><br></p>');
+        break;
+      case 'image':
+        mediaInputEl?.click();
+        break;
+      case 'gallery':
+        void openGalleryModal();
+        break;
+      case 'icon':
+        showIconPicker = true;
+        break;
+      case 'pagebreak':
+        insertHtmlAtCaret('<hr class="juno-page-break" data-page-break="true" /><p><br></p>');
+        break;
+      case 'toc':
+        insertTableOfContents();
+        break;
+    }
   }
 
   function confirmInsertLink() {
@@ -2205,8 +2414,21 @@
     onNotify(`Replaced ${count} occurrences.`);
   }
 
-  // Editor Events (strict C-01 paste sanitization)
+  // Editor Events (strict C-01 paste sanitization + offline clipboard image upload)
   function handleEditorPaste(e: ClipboardEvent) {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imgFiles: File[] = [];
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      void uploadAndInsertImageFiles(imgFiles);
+      return;
+    }
     e.preventDefault();
     const html = e.clipboardData?.getData('text/html');
     const plain = e.clipboardData?.getData('text/plain') || '';
@@ -2220,6 +2442,32 @@
     scheduleGrammar();
   }
 
+  function handlePaperDragOver(e: DragEvent) {
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    if (types.includes('Files')) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      isPaperDropActive = true;
+    }
+  }
+
+  function handlePaperDragLeave(e: DragEvent) {
+    const rel = e.relatedTarget as Node | null;
+    if (!rel || !(e.currentTarget as HTMLElement).contains(rel)) {
+      isPaperDropActive = false;
+    }
+  }
+
+  function handlePaperDrop(e: DragEvent) {
+    isPaperDropActive = false;
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name));
+    if (imgs.length > 0) {
+      e.preventDefault();
+      void uploadAndInsertImageFiles(imgs);
+    }
+  }
+
   function handleEditorInput() {
     refreshOutlineAndCounts();
     if (showFindBar) recomputeFindMatches();
@@ -2228,6 +2476,32 @@
   }
 
   function handleEditorKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+      e.preventDefault();
+      openWordQuickInsert(false);
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === '/' && editorEl) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && sel.isCollapsed && editorEl.contains(sel.anchorNode)) {
+        const anchorEl =
+          sel.anchorNode?.nodeType === Node.ELEMENT_NODE
+            ? (sel.anchorNode as HTMLElement)
+            : sel.anchorNode?.parentElement;
+        if (!anchorEl?.closest('pre, code, .juno-code-block')) {
+          let atBoundary = false;
+          if (sel.anchorNode?.nodeType === Node.TEXT_NODE) {
+            const txt = (sel.anchorNode as Text).data.slice(0, sel.anchorOffset);
+            atBoundary = txt.length === 0 || /\s$/.test(txt);
+          } else {
+            atBoundary = true;
+          }
+          if (atBoundary) {
+            queueMicrotask(() => openWordQuickInsert(true));
+          }
+        }
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
       insertHtmlAtCaret('<hr class="juno-page-break" data-page-break="true" /><p><br></p>');
@@ -2340,6 +2614,20 @@
       if (cb.checked) cb.setAttribute('checked', 'checked');
       else cb.removeAttribute('checked');
       scheduleSave();
+      return;
+    }
+    const tocRefreshHit = target?.closest('a.juno-toc-refresh') as HTMLAnchorElement | null;
+    if (tocRefreshHit && editorEl?.contains(tocRefreshHit)) {
+      e?.preventDefault();
+      refreshTableOfContents();
+      return;
+    }
+    const tocLinkHit = target?.closest('a.juno-toc-link') as HTMLAnchorElement | null;
+    if (tocLinkHit && editorEl?.contains(tocLinkHit)) {
+      e?.preventDefault();
+      const href = tocLinkHit.getAttribute('href') || '';
+      const anchorId = href.replace(/^#toc-/, '');
+      if (anchorId) jumpToHeading(anchorId);
       return;
     }
     const xrefHit = target?.closest('a.doc-xref') as HTMLAnchorElement | null;
@@ -2901,6 +3189,9 @@
             onOpenShapeBar={() => (showShapeBar = !showShapeBar)}
             onOpenChartBar={openChartBuilder}
             onOpenEquationBar={() => (showEquationBar = !showEquationBar)}
+            onOpenCodeBar={() => (showCodeBar = !showCodeBar)}
+            onOpenIconPicker={() => (showIconPicker = true)}
+            onOpenQuickInsert={() => openWordQuickInsert(false)}
             onToggleDropCap={toggleDropCapOnCaret}
             onOpenBookmarkBar={() => (showBookmarkBar = !showBookmarkBar)}
             onOpenCrossRefBar={() => {
@@ -2968,6 +3259,7 @@
             }}
             onTogglePageNumbers={() => (showPageNumbers = !showPageNumbers)}
             onInsertToc={insertTableOfContents}
+            onRefreshToc={refreshTableOfContents}
             onOpenFootnote={() => (showFootnoteBar = !showFootnoteBar)}
             onOpenEndnote={() => (showEndnoteBar = !showEndnoteBar)}
             onOpenCitations={() => (showCitationsBar = !showCitationsBar)}
@@ -3235,6 +3527,40 @@
             <button type="button" class="mb-btn inner-fill" onclick={() => (showCommentBar = false)}>×</button>
           </div>
         {/if}
+        {#if showCodeBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <select class="mb-inp inner-fill code-lang-sel" bind:value={codeDraftLang} aria-label="Code language">
+              {#each CODE_LANGS as lg}
+                <option value={lg}>{lg}</option>
+              {/each}
+            </select>
+            <input
+              type="text"
+              class="mb-inp inner-fill"
+              bind:value={codeDraftSnippet}
+              placeholder="Optional first line of code…"
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  insertCodeBlock(codeDraftLang, codeDraftSnippet);
+                  codeDraftSnippet = '';
+                  showCodeBar = false;
+                }
+              }}
+            />
+            <button
+              type="button"
+              class="mb-btn inner-fill"
+              onclick={() => {
+                insertCodeBlock(codeDraftLang, codeDraftSnippet);
+                codeDraftSnippet = '';
+                showCodeBar = false;
+              }}
+            >
+              Insert Code Block
+            </button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showCodeBar = false)}>×</button>
+          </div>
+        {/if}
 
         <VersionHistoryDrawer
           open={showVersionsPanel && wordMode !== 'storyboard'}
@@ -3272,7 +3598,16 @@
 
           <!-- Safe Block-Scroll Desk: margin: 0 auto + exact scaled bounding box (ZERO left-edge clipping!) -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="paper-scroll" bind:this={paperScrollEl} onscroll={handlePaperScroll} oncontextmenu={handleWordContextMenu}>
+          <div
+            class="paper-scroll"
+            class:is-drop-target={isPaperDropActive}
+            bind:this={paperScrollEl}
+            onscroll={handlePaperScroll}
+            oncontextmenu={handleWordContextMenu}
+            ondragover={handlePaperDragOver}
+            ondragleave={handlePaperDragLeave}
+            ondrop={handlePaperDrop}
+          >
             <div
               class="paper-zoom-frame"
               style="width: {scaledFrameWidthPx}px; min-height: {scaledFrameHeightPx}px;"
@@ -3531,6 +3866,26 @@
 </div>
 
 <!-- Shared 3D Gallery Image Picker Modal -->
+<QuickInsertPalette
+  open={showQuickInsert && wordMode === 'document'}
+  x={quickInsertPos.x}
+  y={quickInsertPos.y}
+  title="Insert Block"
+  items={WORD_QUICK_INSERT_ITEMS}
+  onSelect={handleWordQuickInsertSelect}
+  onClose={() => {
+    showQuickInsert = false;
+    quickInsertSlashTrigger = false;
+  }}
+/>
+
+<SvgIconPickerModal
+  open={showIconPicker}
+  defaultColor={textColor || '#2E75B6'}
+  onSelect={handleInsertSvgIcon}
+  onClose={() => (showIconPicker = false)}
+/>
+
 <!-- Floating Track Changes Accept/Reject Popover -->
 {#if selectedTrackedEl}
   <div class="tc-float aerogel-rain no-print" style="left:{selectedTrackedEl.x}px; top:{selectedTrackedEl.y}px;">
@@ -4407,6 +4762,85 @@
     border-left: 3px solid #2563eb;
     background: rgba(37, 99, 235, 0.08);
     margin: 10px 0;
+  }
+  .word-paper :global(.juno-code-block) {
+    margin: 12px 0;
+    border-radius: 9px;
+    overflow: hidden;
+    border: 1px solid rgba(100, 116, 139, 0.35);
+    background: #0f172a;
+    color: #e2e8f0;
+  }
+  .word-paper :global(.juno-code-hdr) {
+    padding: 4px 12px;
+    font-family: Consolas, 'Cascadia Code', monospace;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #94a3b8;
+    background: rgba(255, 255, 255, 0.06);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  }
+  .word-paper :global(.juno-code-block pre) {
+    margin: 0;
+    padding: 11px 14px;
+    overflow-x: auto;
+    font-family: Consolas, 'Cascadia Code', 'Courier New', monospace;
+    font-size: 10.5pt;
+    line-height: 1.5;
+    white-space: pre-wrap;
+  }
+  .word-paper :global(.juno-code-block code) {
+    font-family: inherit;
+    color: inherit;
+  }
+  .word-paper :global(.juno-toc) {
+    padding: 12px 16px;
+    border-radius: 10px;
+    border: 1px solid rgba(100, 116, 139, 0.32);
+    background: rgba(148, 163, 184, 0.09);
+    margin: 12px 0;
+  }
+  .word-paper :global(.juno-toc-head) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid rgba(100, 116, 139, 0.25);
+  }
+  .word-paper :global(.juno-toc-refresh) {
+    font-size: 10pt;
+    font-weight: 600;
+    text-decoration: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(100, 116, 139, 0.35);
+    color: inherit;
+    opacity: 0.85;
+  }
+  .word-paper :global(.juno-toc-refresh:hover) {
+    opacity: 1;
+  }
+  .word-paper :global(.juno-toc-item) {
+    margin: 2px 0;
+    font-size: 11pt;
+  }
+  .word-paper :global(.juno-toc-link) {
+    color: inherit;
+    text-decoration: none;
+    border-bottom: 1px dotted rgba(100, 116, 139, 0.45);
+  }
+  .word-paper :global(.juno-toc-link:hover) {
+    border-bottom-style: solid;
+  }
+  .paper-scroll.is-drop-target {
+    outline: 2.5px dashed var(--brand, #f97316);
+    outline-offset: -8px;
+  }
+  .code-lang-sel {
+    max-width: 132px;
   }
   .paper-footnotes {
     padding-top: 10px;

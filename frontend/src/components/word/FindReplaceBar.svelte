@@ -7,6 +7,7 @@
     wholeWord: boolean;
     matchCount: number;
     activeMatchIdx: number;
+    placeholder?: string;
     onFindChange: (q: string) => void;
     onReplaceChange: (r: string) => void;
     onToggleCase: () => void;
@@ -26,6 +27,7 @@
     wholeWord,
     matchCount,
     activeMatchIdx,
+    placeholder = 'Find in document…',
     onFindChange,
     onReplaceChange,
     onToggleCase,
@@ -45,7 +47,7 @@
         type="text"
         class="fr-inp inner-fill"
         value={findQuery}
-        placeholder="Find in document…"
+        {placeholder}
         oninput={(e) => onFindChange((e.currentTarget as HTMLInputElement).value)}
         onkeydown={(e) => {
           if (e.key === 'Enter') {
