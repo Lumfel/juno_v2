@@ -1,5 +1,5 @@
 /**
- * All 10 original Juno themes preserved verbatim from rules.md & G:\june\juno.
+ * All 10 original Juno themes preserved verbatim from Juno v1 & docs/rules.md.
  */
 
 export type ThemeKey =

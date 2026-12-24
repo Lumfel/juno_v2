@@ -116,8 +116,9 @@ def _enumerate_windows_fonts() -> set[str]:
 
     # Fallback scan of %WINDIR%\Fonts if registry returned nothing
     if not families:
-        windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
-        families |= _scan_font_directory(windir / "Fonts")
+        windir_env = os.environ.get("WINDIR")
+        if windir_env:
+            families |= _scan_font_directory(Path(windir_env) / "Fonts")
     return families
 
 

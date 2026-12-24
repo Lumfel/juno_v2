@@ -1,6 +1,5 @@
 <script lang="ts">
   import {
-    buildMediaPublicUrl,
     putOfflineMediaBlob,
     sanitizeMediaRelativePath,
     type SlideMediaItem
@@ -79,47 +78,56 @@
     }
   }
 
-  async function handleInsertMediaDir() {
+  function inferMimeType(path: string, kind: 'video' | 'audio'): string {
+    const ext = path.split('.').pop()?.toLowerCase() || '';
+    const map: Record<string, string> = {
+      mp4: 'video/mp4',
+      webm: kind === 'audio' ? 'audio/webm' : 'video/webm',
+      ogv: 'video/ogg',
+      mov: 'video/quicktime',
+      mp3: 'audio/mpeg',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      opus: 'audio/opus',
+      m4a: 'audio/mp4',
+      aac: 'audio/aac',
+      flac: 'audio/flac'
+    };
+    return map[ext] || (kind === 'video' ? 'video/mp4' : 'audio/mpeg');
+  }
+
+  function handleInsertMediaDir() {
     errorMsg = '';
     const clean = sanitizeMediaRelativePath(mediaPath);
     if (!clean) {
-      errorMsg = 'Enter a filename inside media/ (e.g. demo.mp4 or song_memos/clip.wav).';
+      errorMsg = 'Enter a relative filename inside media/ (e.g. demo.mp4 or song_memos/clip.wav).';
       return;
     }
-    const url = buildMediaPublicUrl(clean);
-    busy = true;
-    try {
-      const res = await fetch(url, { method: 'HEAD' });
-      if (!res.ok) {
-        errorMsg = `File not found at media/${clean} (HTTP ${res.status}). Copy the file into media/ first or use Local File Pick.`;
-        return;
-      }
-      const kind = inferKind(clean, res.headers.get('content-type') || '') || mediaKind;
-      const item: SlideMediaItem = {
-        id: makeMediaId(),
-        kind,
-        title: customTitle.trim() || clean.split('/').pop() || clean,
-        srcType: 'media_url',
-        ref: clean,
-        mimeType: res.headers.get('content-type') || (kind === 'video' ? 'video/mp4' : 'audio/mpeg'),
-        x: kind === 'video' ? 18 : 24,
-        y: kind === 'video' ? 18 : 68,
-        w: kind === 'video' ? 64 : 52,
-        h: kind === 'video' ? 58 : 16,
-        rotation: 0,
-        autoplay,
-        loop,
-        muted
-      };
-      onInsert(item);
-      mediaPath = '';
-      customTitle = '';
-      onClose();
-    } catch {
-      errorMsg = `Could not verify media/${clean}.`;
-    } finally {
-      busy = false;
+    const kind = inferKind(clean, '') || mediaKind;
+    if (!/\.(mp4|webm|ogv|mov|mp3|wav|ogg|opus|m4a|aac|flac)$/i.test(clean)) {
+      errorMsg = 'Supported local media formats: mp4, webm, mov, mp3, wav, ogg, opus, m4a, aac, flac.';
+      return;
     }
+    const item: SlideMediaItem = {
+      id: makeMediaId(),
+      kind,
+      title: customTitle.trim() || clean.split('/').pop() || clean,
+      srcType: 'media_url',
+      ref: clean,
+      mimeType: inferMimeType(clean, kind),
+      x: kind === 'video' ? 18 : 24,
+      y: kind === 'video' ? 18 : 68,
+      w: kind === 'video' ? 64 : 52,
+      h: kind === 'video' ? 58 : 16,
+      rotation: 0,
+      autoplay,
+      loop,
+      muted
+    };
+    onInsert(item);
+    mediaPath = '';
+    customTitle = '';
+    onClose();
   }
 </script>
 

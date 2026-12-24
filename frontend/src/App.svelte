@@ -37,9 +37,11 @@
     setCloseToTray,
     toggleMaximizeWindow,
     undoActionById,
+    unloadVoiceModels,
     updateSetting,
     type ChatMode,
     type HealthInfo,
+    type VoiceDevicePreference,
     type VoiceStatus
   } from './lib/bridge';
   import {
@@ -63,6 +65,8 @@
   let themeKey = $state<ThemeKey>('paul');
   let assistantName = $state('Juno');
   let activeModel = $state('qwen3:4b');
+  let voiceDevicePref = $state<VoiceDevicePreference>('auto');
+  let voiceUnloading = $state(false);
   let ollamaOnline = $state(false);
   let ollamaModels = $state<string[]>([]);
   let health = $state<HealthInfo | null>(null);
@@ -453,6 +457,36 @@
     if (persist) persistSettingDebounced('tts_rate', ttsRate);
   }
 
+  async function changeVoiceDevice(pref: VoiceDevicePreference) {
+    voiceDevicePref = pref;
+    try {
+      await updateSetting('voice_device', pref);
+      voiceStatus = await getVoiceStatus();
+      const label = pref === 'auto' ? 'Auto (GPU if available)' : pref === 'cuda' ? 'GPU (CUDA)' : 'CPU Only';
+      showToast(`Voice compute mode set to ${label}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update voice compute mode.');
+    }
+  }
+
+  async function handleUnloadVoiceModels() {
+    if (voiceUnloading) return;
+    voiceUnloading = true;
+    try {
+      const res = await unloadVoiceModels();
+      voiceStatus = res.status;
+      showToast(
+        res.unloaded_stt || res.unloaded_tts
+          ? 'Voice models unloaded — VRAM/RAM freed.'
+          : 'No warm voice models loaded.'
+      );
+    } catch {
+      showToast('Could not unload voice models.');
+    } finally {
+      voiceUnloading = false;
+    }
+  }
+
   async function changeCrossAppDictation(enabled: boolean, hotkey = crossAppDictationHotkey, persist = true) {
     crossAppDictationEnabled = enabled;
     crossAppDictationHotkey = hotkey;
@@ -565,6 +599,9 @@
       }
       if (typeof s.tts_rate === 'number' && Number.isFinite(s.tts_rate)) {
         ttsRate = Math.max(0.6, Math.min(1.6, s.tts_rate));
+      }
+      if (typeof s.voice_device === 'string' && ['auto', 'cuda', 'cpu'].includes(s.voice_device)) {
+        voiceDevicePref = s.voice_device as VoiceDevicePreference;
       }
       if (typeof s.cross_app_dictation_hotkey === 'string' && s.cross_app_dictation_hotkey.trim()) {
         crossAppDictationHotkey = s.cross_app_dictation_hotkey.trim().toLowerCase();
@@ -873,6 +910,9 @@
       onclick={() => {
         settingsDrawerOpen = !settingsDrawerOpen;
         themeDrawerOpen = false;
+        if (settingsDrawerOpen) {
+          void getVoiceStatus().then((vs) => (voiceStatus = vs)).catch(() => {});
+        }
       }}
       title="Settings"
       aria-label="Settings"
@@ -888,7 +928,7 @@
           type="button"
           class="win-ctrl close"
           onclick={openExitModal}
-          title="Exit Juno & Release G:\"
+          title="Exit Juno & Release Drive"
         >×</button>
       </div>
     {/if}
@@ -1048,7 +1088,7 @@
                 void syncSettingsFromBackend();
               });
             }}
-            placeholder="Optional C:\Program Files\MuseScore 4\bin\MuseScore4.exe"
+            placeholder="Optional path to MuseScore4.exe"
             class="set-input inner-fill"
           />
         </label>
@@ -1114,6 +1154,32 @@
         <div class="set-divider hairline-t">
           <span class="set-subhead font-juno-serif">Voice Orb &amp; Offline TTS</span>
           <label class="set-row">
+            <span>Voice compute mode</span>
+            <select
+              value={voiceDevicePref}
+              onchange={(e) => void changeVoiceDevice((e.currentTarget as HTMLSelectElement).value as VoiceDevicePreference)}
+              class="set-sel inner-fill"
+            >
+              <option value="auto">Auto (GPU if available)</option>
+              <option value="cuda">GPU (CUDA)</option>
+              <option value="cpu">CPU Only</option>
+            </select>
+          </label>
+          <div class="set-row voice-compute-row">
+            <span class="voice-status-pill hairline-all">
+              {(voiceStatus?.active_device ?? voiceStatus?.device ?? 'cpu').toUpperCase()} · {voiceStatus?.model_warm ? 'Warm' : 'Idle'}
+            </span>
+            <button
+              type="button"
+              class="close-pill hairline-all"
+              disabled={!voiceStatus?.model_warm || voiceUnloading}
+              onclick={() => void handleUnloadVoiceModels()}
+              title="Immediately unload warm Whisper/Piper models to free VRAM/RAM"
+            >
+              {voiceUnloading ? 'Unloading…' : 'Unload Model'}
+            </button>
+          </div>
+          <label class="set-row">
             <span>Read-aloud speed ({ttsRate.toFixed(2)}×)</span>
             <input
               type="range"
@@ -1166,7 +1232,7 @@
         <div class="set-divider hairline-t">
           <span class="set-subhead font-juno-serif">System &amp; Drive Safety</span>
           <button type="button" class="exit-settings-btn hairline-all" onclick={openExitModal}>
-            ⏻ Exit Juno &amp; Release G:\
+            ⏻ Exit Juno &amp; Release Drive
           </button>
         </div>
       </div>
@@ -1225,7 +1291,7 @@
       type="button"
       class="nav-pill-btn rail-btn rail-exit-btn"
       onclick={openExitModal}
-      title="Exit Juno & safely release G:\ (Ctrl+Q)"
+      title="Exit Juno & safely release drive (Ctrl+Q)"
     >
       <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v9m5.65-6.65a8 8 0 11-11.3 0" /></svg>
       <span>Exit</span>
@@ -1411,7 +1477,7 @@
         {/if}
         <p class="exit-note">
           Exiting will stop all local background processes, checkpoint SQLite (<code>juno.db</code> &amp;
-          <code>dictionary.db</code>), and release the <strong>G:\</strong> drive for safe ejection.
+          <code>dictionary.db</code>), and release the external drive for safe ejection.
         </p>
       </div>
 
@@ -1440,7 +1506,7 @@
           disabled={exitBusy}
           onclick={handleConfirmExit}
         >
-          {exitBusy ? 'Releasing G:\…' : 'Exit & Release Drive'}
+          {exitBusy ? 'Releasing drive…' : 'Exit & Release Drive'}
         </button>
       </div>
     </div>
@@ -1453,7 +1519,7 @@
     <div class="stopped-card aerogel-rain">
       <span class="brand-badge hairline-all"><JunoLogo size={28} /></span>
       <h1 class="font-juno-serif">Juno has stopped</h1>
-      <p>All local SQLite WAL files have been checkpointed and closed. You may now safely eject <strong>G:\</strong> or close this browser tab.</p>
+      <p>All local SQLite WAL files have been checkpointed and closed. You may now safely eject your external drive or close this browser tab.</p>
     </div>
   </div>
 {/if}
@@ -1916,6 +1982,20 @@
     font-size: 13px;
     line-height: 1.55;
     color: var(--muted);
+  }
+  .voice-compute-row {
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .voice-status-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    color: var(--ink);
+    background: rgba(var(--bg-rgb), 0.25);
+    letter-spacing: 0.02em;
   }
   @media (max-width: 767px) {
     .tb-center,

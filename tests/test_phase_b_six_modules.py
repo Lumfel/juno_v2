@@ -343,7 +343,7 @@ def test_m6_clean_exit_g_drive_release_and_confirm_modal(tmp_path: Path):
         body = r_shut.json()
         assert body["ok"] is True
         assert body["checkpoint"]["juno_db"]["busy"] == 0
-        assert "safely eject G:\\" in body["message"]
+        assert "safely eject" in body["message"].lower()
 
     # Frontend Exit Confirmation Modal & Web Safe-Eject Screen assertions
     app_src = (ROOT / "frontend" / "src" / "App.svelte").read_text(encoding="utf-8")

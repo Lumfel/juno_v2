@@ -191,6 +191,32 @@ def _clamp(val: Any, lo: float, hi: float, default: float) -> float:
     return max(lo, min(hi, round(num, 2)))
 
 
+_HEX_COLOR_STRICT_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_RGB_COLOR_STRICT_RE = re.compile(
+    r"^rgba?\(\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$"
+)
+_UNSAFE_CSS_GRADIENT_RE = re.compile(r"[;{}<>\\]|url\s*\(|expression\s*\(|javascript:", re.IGNORECASE)
+
+
+def _sanitize_css_color(raw: Any, fallback: str = "") -> str:
+    """Allow only strict hex, transparent, or numeric rgb()/rgba() color strings."""
+    cleaned = str(raw or "").strip()
+    if not cleaned or len(cleaned) > 64:
+        return fallback
+    if cleaned.lower() == "transparent":
+        return "transparent"
+    if _HEX_COLOR_STRICT_RE.match(cleaned) or _RGB_COLOR_STRICT_RE.match(cleaned):
+        return cleaned
+    return fallback
+
+
+def _sanitize_css_gradient(raw: Any) -> str:
+    cleaned = str(raw or "").strip()
+    if not cleaned or len(cleaned) > 256 or _UNSAFE_CSS_GRADIENT_RE.search(cleaned):
+        return ""
+    return cleaned
+
+
 def _hex_to_rgb_tuple(color: str, fallback: tuple[int, int, int] = (241, 245, 249)) -> tuple[int, int, int]:
     m = _HEX_RE.match((color or "").strip())
     if not m:
@@ -257,8 +283,8 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "bold": bool(raw.get("bold", False)),
                 "italic": bool(raw.get("italic", False)),
                 "underline": bool(raw.get("underline", False)),
-                "color": str(raw.get("color", "")),
-                "bg_color": str(raw.get("bg_color", "")),
+                "color": _sanitize_css_color(raw.get("color", ""), ""),
+                "bg_color": _sanitize_css_color(raw.get("bg_color", ""), ""),
                 "align": align,
                 "bullets": bool(raw.get("bullets", False)),
                 "auto_fit": bool(raw.get("auto_fit", False)),
@@ -289,11 +315,11 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         base.update(
             {
                 "shape_kind": shape_kind,
-                "fill": str(raw.get("fill", "#1E3A5F")),
-                "stroke": str(raw.get("stroke", "#FF7A3D")),
+                "fill": _sanitize_css_color(raw.get("fill", "#1E3A5F"), "#1E3A5F"),
+                "stroke": _sanitize_css_color(raw.get("stroke", "#FF7A3D"), "#FF7A3D"),
                 "stroke_width": int(_clamp(raw.get("stroke_width"), 0, 12, 2)),
                 "text": str(raw.get("text", "")),
-                "text_color": str(raw.get("text_color", "#F8FAFC")),
+                "text_color": _sanitize_css_color(raw.get("text_color", "#F8FAFC"), "#F8FAFC"),
                 "font_size": int(_clamp(raw.get("font_size"), 10, 48, 16)),
                 **({"icon_id": icon_id} if icon_id else {}),
             }
@@ -313,7 +339,7 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
             {
                 "rows": rows,
                 "header_row": bool(raw.get("header_row", True)),
-                "accent_color": str(raw.get("accent_color", "#FF7A3D")),
+                "accent_color": _sanitize_css_color(raw.get("accent_color", "#FF7A3D"), "#FF7A3D"),
             }
         )
     elif kind == "chart":
@@ -338,7 +364,7 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "title": str(raw.get("title", "Quarterly Growth")),
                 "labels": norm_labels,
                 "values": norm_values[: len(norm_labels)],
-                "color": str(raw.get("color", "#FF7A3D")),
+                "color": _sanitize_css_color(raw.get("color", "#FF7A3D"), "#FF7A3D"),
             }
         )
     elif kind == "web_embed":
@@ -778,8 +804,8 @@ def normalize_slide(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
     raw_bg = raw.get("background")
     if isinstance(raw_bg, dict):
         background = {
-            "color": str(raw_bg.get("color", "")),
-            "gradient": str(raw_bg.get("gradient", "")),
+            "color": _sanitize_css_color(raw_bg.get("color", ""), ""),
+            "gradient": _sanitize_css_gradient(raw_bg.get("gradient", "")),
             "image_filename": _sanitize_asset_filename(str(raw_bg.get("image_filename", ""))),
         }
     else:

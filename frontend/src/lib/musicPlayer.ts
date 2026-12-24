@@ -1,5 +1,5 @@
 /**
- * Offline Background Music Player (preserved from G:\june\juno\js\music.js).
+ * Offline Background Music Player (preserved from Juno v1 js/music.js).
  *
  * Scans local `music/` via GET /api/music, plays via HTML5 Audio from /music/<file>,
  * supports Rescan, Shuffle (no repeats until every song plays), Next, Play/Pause, Volume,

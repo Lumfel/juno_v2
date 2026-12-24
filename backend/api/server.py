@@ -92,12 +92,21 @@ def create_app(
     translator = OfflineTranslator(db)
     grammar = GrammarEngine(db, dictionary=dictionary)
     ollama = ollama_client or OllamaClient(model=str(db.get_setting("model", "qwen3:4b")))
+    voice_device_pref = str(db.get_setting("voice_device", "auto") or "auto").strip().lower()
+    if voice_device_pref not in ("auto", "cuda", "cpu"):
+        voice_device_pref = "auto"
     voice = voice_transcriber or LocalVoiceTranscriber(
         model_dir=whisper_dir,
-        unload_after=True,
+        unload_after=False,
+        idle_unload_seconds=240.0,
+        device_preference=voice_device_pref,
         offline_only=True,
     )
-    tts_engine = OfflineTTSEngine(model_dir=tts_dir)
+    tts_engine = OfflineTTSEngine(
+        model_dir=tts_dir,
+        device_preference=voice_device_pref,
+        idle_unload_seconds=240.0,
+    )
     ticker = ReminderTicker(db, interval_seconds=reminder_interval_s, on_due=on_reminder_due)
     gallery = GalleryService(db, gallery_dir=gallery_dir)
     documents = DocumentsService(db, gallery_dir=gallery.gallery_dir, media_dir=media_dir)
@@ -136,6 +145,8 @@ def create_app(
             yield
         finally:
             await ticker.stop()
+            voice.unload()
+            tts_engine.unload()
             db.checkpoint_and_release()
             dictionary.checkpoint_and_release()
 

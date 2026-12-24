@@ -32,6 +32,7 @@ def test_voice_transcriber_enforces_cpu_int8_and_edit_before_send(tmp_path: Path
         model_size="small",
         model_dir=tmp_path / "whisper_models",
         unload_after=True,
+        device_preference="cpu",
         transcribe_override=fake_transcribe,
     )
     status = voice.get_status()

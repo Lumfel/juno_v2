@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { getOfflineIcon } from '../lib/offlineIcons';
+  import { sanitizeCssColor } from '../lib/sanitizeHtml';
   import type {
     DeckThemeSpec,
     GrammarFinding,
@@ -136,9 +137,12 @@
 
   const stageBgStyle = $derived.by(() => {
     const bg = slide.background;
-    if (bg?.gradient) return `background: ${bg.gradient};`;
-    if (bg?.color) return `background-color: ${bg.color};`;
-    return `background-color: ${theme.bg};`;
+    if (bg?.gradient && !/[;{}<>\\]|url\s*\(|expression\s*\(|javascript:/i.test(bg.gradient)) {
+      return `background: ${bg.gradient};`;
+    }
+    const safeBg = sanitizeCssColor(bg?.color, '');
+    if (safeBg) return `background-color: ${safeBg};`;
+    return `background-color: ${sanitizeCssColor(theme.bg, '#0f172a')};`;
   });
 
   const CHART_PALETTE = ['#FF7A3D', '#38BDF8', '#A855F7', '#10B981', '#F59E0B', '#EC4899', '#6366F1', '#14B8A6'];
@@ -151,11 +155,12 @@
   }
 
   function resolveTextColor(el: SlideElement): string {
-    if (el.color && el.color.trim()) return el.color;
+    const safeCustom = sanitizeCssColor(el.color, '');
+    if (safeCustom) return safeCustom;
     if (el.role === 'subheading') {
-      return slide.layout === 'title' ? theme.muted : theme.accent;
+      return sanitizeCssColor(slide.layout === 'title' ? theme.muted : theme.accent, '#94a3b8');
     }
-    return theme.ink;
+    return sanitizeCssColor(theme.ink, '#f8fafc');
   }
 
   function sanitizeFontFamily(raw: string | undefined): string {
@@ -828,7 +833,7 @@
               font-style: {el.italic ? 'italic' : 'normal'};
               text-decoration: {el.underline ? 'underline' : 'none'};
               color: {resolveTextColor(el)};
-              background: {el.bg_color || 'transparent'};
+              background: {sanitizeCssColor(el.bg_color, 'transparent')};
               text-align: {el.align || 'left'};
             "
             onpointerdown={(e) => e.stopPropagation()}
@@ -851,7 +856,7 @@
               font-style: {el.italic ? 'italic' : 'normal'};
               text-decoration: {el.underline ? 'underline' : 'none'};
               color: {resolveTextColor(el)};
-              background: {el.bg_color || 'transparent'};
+              background: {sanitizeCssColor(el.bg_color, 'transparent')};
               text-align: {el.align || 'left'};
             "
           >
@@ -889,11 +894,11 @@
         {/if}
       {:else if el.kind === 'shape'}
         {@const iconDef = getOfflineIcon(el.icon_id)}
-        {@const shapeFill = el.fill || theme.surface || '#1E3A5F'}
-        {@const shapeStroke = el.stroke ?? theme.accent ?? '#FF7A3D'}
+        {@const shapeFill = sanitizeCssColor(el.fill, sanitizeCssColor(theme.surface, '#1E3A5F'))}
+        {@const shapeStroke = sanitizeCssColor(el.stroke, sanitizeCssColor(theme.accent, '#FF7A3D'))}
         {@const shapeStrokeW = el.stroke_width ?? 2}
         {@const shapeRadius = Math.max(0, Math.min(54, el.radius ?? 16))}
-        {@const shapeInk = el.text_color || contrastInkForHex(shapeFill)}
+        {@const shapeInk = sanitizeCssColor(el.text_color, contrastInkForHex(shapeFill))}
         <div class="el-shape-wrap">
           {#if iconDef}
             <svg
@@ -1043,7 +1048,7 @@
           {/if}
         </div>
       {:else if el.kind === 'table'}
-        {@const hdrBg = el.accent_color || theme.accent}
+        {@const hdrBg = sanitizeCssColor(el.accent_color, sanitizeCssColor(theme.accent, '#FF7A3D'))}
         {@const hdrInk = contrastInkForHex(hdrBg)}
         <div class="el-table-wrap">
           <table class="el-table" style="font-size: {Math.max(6, Math.round(13 * scaleFactor))}px; color: {theme.ink};">

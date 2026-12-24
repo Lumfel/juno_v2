@@ -38,7 +38,7 @@ APP_USER_MODEL_ID = "Juno.Desktop.v2"
 
 
 def get_webview_storage_dir() -> Path:
-    """Keep WebView2 user-data cache strictly off G:\\ so msedgewebview2.exe never locks the external drive."""
+    """Keep WebView2 user-data cache in local AppData so msedgewebview2.exe never locks an external drive."""
     base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
     path = Path(base) / "JunoV2" / "WebView2"
     path.mkdir(parents=True, exist_ok=True)

@@ -168,6 +168,9 @@ def build_api_router(services: AppServices) -> APIRouter:
             raise HTTPException(status_code=403, detail="Missing or invalid X-Juno-Shutdown-Token.")
 
         await services.ticker.stop()
+        services.voice.unload()
+        if services.tts is not None:
+            services.tts.unload()
         db_cp = services.db.checkpoint_and_release()
         dict_cp = services.dictionary.checkpoint_and_release() if services.dictionary is not None else None
 
@@ -179,7 +182,7 @@ def build_api_router(services: AppServices) -> APIRouter:
             "ok": True,
             "mode": services.mode,
             "checkpoint": {"juno_db": db_cp, "dictionary_db": dict_cp},
-            "message": "Juno has stopped — you may now safely eject G:\\",
+            "message": "Juno has stopped — you may now safely eject your external drive.",
         }
 
     @router.get("/ollama/models")
@@ -260,6 +263,11 @@ def build_api_router(services: AppServices) -> APIRouter:
             return hk
         if key == "cross_app_dictation_enabled":
             return bool(value)
+        if key == "voice_device":
+            vd = str(value).strip().lower()
+            if vd not in ("auto", "cuda", "cpu"):
+                raise HTTPException(status_code=400, detail=f"Invalid voice_device '{value}'. Use auto, cuda, or cpu.")
+            return vd
         if key == "musescore_exe_path":
             if not _is_loopback_request(request):
                 raise HTTPException(
@@ -278,6 +286,10 @@ def build_api_router(services: AppServices) -> APIRouter:
         prev = services.db.get_setting(key, None)
         existed = prev is not None
         updated = services.db.set_setting(key, validated_value)
+        if key == "voice_device":
+            services.voice.set_device_preference(str(validated_value))
+            if services.tts is not None:
+                services.tts.set_device_preference(str(validated_value))
         undo_rec = services.undo.record(
             action="update",
             entity_type="setting",
@@ -299,6 +311,10 @@ def build_api_router(services: AppServices) -> APIRouter:
             prev = services.db.get_setting(key, None)
             existed = prev is not None
             services.db.set_setting(key, value)
+            if key == "voice_device":
+                services.voice.set_device_preference(str(value))
+                if services.tts is not None:
+                    services.tts.set_device_preference(str(value))
             undo_rec = services.undo.record(
                 action="update",
                 entity_type="setting",
@@ -455,6 +471,16 @@ def build_api_router(services: AppServices) -> APIRouter:
     @router.get("/voice/status")
     def voice_status() -> dict[str, Any]:
         return services.voice.get_status()
+
+    @router.post("/voice/unload")
+    def voice_unload() -> dict[str, Any]:
+        unloaded_stt = services.voice.unload()
+        unloaded_tts = services.tts.unload() if services.tts is not None else False
+        return {
+            "unloaded_stt": unloaded_stt,
+            "unloaded_tts": unloaded_tts,
+            "status": services.voice.get_status(),
+        }
 
     @router.post("/voice/transcribe")
     async def voice_transcribe(

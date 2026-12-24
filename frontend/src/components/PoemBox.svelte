@@ -7,7 +7,7 @@
 
   let { loop = true }: Props = $props();
 
-  /* Exact 8-line poem preserved verbatim from G:\june\juno\js\poem.js */
+  /* Exact 8-line poem preserved verbatim from Juno v1 (js/poem.js) */
   const POEM = [
     'To whom I am called juno, you are the voice, heard yet unrecognized.',
     'For you, I am here. For them I am never near.',

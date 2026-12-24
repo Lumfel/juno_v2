@@ -11,12 +11,19 @@ export interface WindowState {
   title: string;
 }
 
+export type VoiceDevicePreference = 'auto' | 'cuda' | 'cpu';
+
 export interface VoiceStatus {
   available: boolean;
   backend: string;
   device: string;
+  active_device?: string;
+  cuda_available?: boolean;
+  device_preference?: VoiceDevicePreference;
+  model_warm?: boolean;
+  idle_unload_seconds?: number;
   compute_type: string;
-  vram_mb: number;
+  vram_mb: number | null;
   model_size: string;
   model_cached: boolean;
   model_dir: string;
@@ -43,8 +50,13 @@ export interface TTSLocalModel {
 
 export interface TTSStatus {
   offline: boolean;
-  vram_mb: number;
+  vram_mb: number | null;
   device: string;
+  active_device?: string;
+  cuda_available?: boolean;
+  device_preference?: VoiceDevicePreference;
+  model_warm?: boolean;
+  idle_unload_seconds?: number;
   onnx_runtime: string | null;
   onnx_ready: boolean;
   active_engine: string;
@@ -445,6 +457,11 @@ export const deleteMemoryNote = (id: number) =>
   apiFetch<{ deleted: boolean; id: number }>(`/api/memory/${id}`, { method: 'DELETE' });
 
 export const getVoiceStatus = () => apiFetch<VoiceStatus>('/api/voice/status');
+
+export const unloadVoiceModels = () =>
+  apiFetch<{ unloaded_stt: boolean; unloaded_tts: boolean; status: VoiceStatus }>('/api/voice/unload', {
+    method: 'POST'
+  });
 
 export const getTtsStatus = () => apiFetch<TTSStatus>('/api/voice/tts/status');
 

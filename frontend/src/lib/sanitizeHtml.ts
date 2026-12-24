@@ -111,6 +111,19 @@ export function isSafeLocalImgSrc(raw: string): boolean {
   return /^\/(?:gallery|media)\/[A-Za-z0-9._%-]+$/.test(cleaned);
 }
 
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const RGB_COLOR_RE =
+  /^rgba?\(\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/;
+
+export function sanitizeCssColor(raw: unknown, fallback = ''): string {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned || cleaned.length > 64) return fallback;
+  if (cleaned.toLowerCase() === 'transparent') return 'transparent';
+  if (HEX_COLOR_RE.test(cleaned)) return cleaned;
+  if (RGB_COLOR_RE.test(cleaned)) return cleaned;
+  return fallback;
+}
+
 function sanitizeInlineStyle(styleText: string): string {
   const safeDecls: string[] = [];
   for (const part of styleText.split(';')) {

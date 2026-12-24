@@ -17,12 +17,16 @@ Zero Ollama / zero LLM / zero network downloads:
 from __future__ import annotations
 
 import base64
+import gc
 import io
 import re
+import threading
 import wave
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+from .voice import VALID_VOICE_DEVICES, register_windows_cuda_dlls
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_TTS_DIR = ROOT_DIR / "models" / "tts"
@@ -408,11 +412,26 @@ def resolve_tts_model_path(model_name_or_path: str, tts_dir: Path = DEFAULT_TTS_
 # Hybrid Offline TTS Engine (Local Piper/Kokoro ONNX + Browser Fallback)
 # ---------------------------------------------------------------------------
 class OfflineTTSEngine:
-    """Offline CPU-only TTS engine (0 GB VRAM) with deterministic prosody & browser fallback."""
+    """Offline TTS engine with optional ONNX CUDA acceleration, warm-model cache,
+    4-minute idle auto-unload, deterministic prosody, and browser fallback.
+    """
 
-    def __init__(self, *, model_dir: str | Path = DEFAULT_TTS_DIR) -> None:
+    def __init__(
+        self,
+        *,
+        model_dir: str | Path = DEFAULT_TTS_DIR,
+        device_preference: str = "auto",
+        idle_unload_seconds: float = 240.0,
+    ) -> None:
         self.model_dir = Path(model_dir)
         self.model_dir.mkdir(parents=True, exist_ok=True)
+        pref = str(device_preference or "auto").strip().lower()
+        self.device_preference = pref if pref in VALID_VOICE_DEVICES else "auto"
+        self.idle_unload_seconds = max(0.0, float(idle_unload_seconds))
+        self.active_device = "cpu"
+        self._lock = threading.Lock()
+        self._voice_cache: dict[str, Any] = {}
+        self._idle_timer: threading.Timer | None = None
 
     @staticmethod
     def _detect_onnx_runtime() -> str | None:
@@ -429,6 +448,58 @@ class OfflineTTSEngine:
         except Exception:
             pass
         return None
+
+    @staticmethod
+    def is_cuda_available() -> bool:
+        register_windows_cuda_dlls()
+        try:
+            import onnxruntime as ort  # type: ignore
+
+            return "CUDAExecutionProvider" in (ort.get_available_providers() or [])
+        except Exception:
+            return False
+
+    def set_device_preference(self, preference: str) -> str:
+        pref = str(preference or "auto").strip().lower()
+        if pref not in VALID_VOICE_DEVICES:
+            raise ValueError(f"Invalid TTS device preference '{preference}'. Use auto, cuda, or cpu.")
+        with self._lock:
+            changed = pref != self.device_preference
+            self.device_preference = pref
+            if changed:
+                self._unload_locked()
+        return self.device_preference
+
+    def _cancel_idle_timer_locked(self) -> None:
+        if self._idle_timer is not None:
+            try:
+                self._idle_timer.cancel()
+            except Exception:
+                pass
+            self._idle_timer = None
+
+    def _schedule_idle_unload_locked(self) -> None:
+        self._cancel_idle_timer_locked()
+        if self.idle_unload_seconds <= 0 or not self._voice_cache:
+            return
+        timer = threading.Timer(self.idle_unload_seconds, self.unload)
+        timer.daemon = True
+        timer.start()
+        self._idle_timer = timer
+
+    def _unload_locked(self) -> bool:
+        self._cancel_idle_timer_locked()
+        was_warm = bool(self._voice_cache)
+        self._voice_cache.clear()
+        self.active_device = "cpu"
+        if was_warm:
+            gc.collect()
+        return was_warm
+
+    def unload(self) -> bool:
+        """Immediately release any warm ONNX TTS voice models from VRAM/RAM."""
+        with self._lock:
+            return self._unload_locked()
 
     def list_local_models(self) -> list[dict[str, Any]]:
         """Safely list `.onnx` models strictly inside `models/tts/` (skips escaping symlinks)."""
@@ -462,10 +533,20 @@ class OfflineTTSEngine:
         runtime = self._detect_onnx_runtime()
         models = self.list_local_models()
         onnx_ready = bool(runtime and models)
+        cuda_ok = self.is_cuda_available()
+        with self._lock:
+            warm = bool(self._voice_cache)
+            active_dev = self.active_device if warm else ("cuda" if (self.device_preference != "cpu" and cuda_ok) else "cpu")
+            pref = self.device_preference
         return {
             "offline": True,
-            "vram_mb": 0,
-            "device": "cpu",
+            "vram_mb": 0 if active_dev == "cpu" else None,
+            "device": active_dev,
+            "active_device": active_dev,
+            "cuda_available": cuda_ok,
+            "device_preference": pref,
+            "model_warm": warm,
+            "idle_unload_seconds": self.idle_unload_seconds,
             "onnx_runtime": runtime,
             "onnx_ready": onnx_ready,
             "active_engine": runtime if onnx_ready else "browser_speech",
@@ -475,27 +556,70 @@ class OfflineTTSEngine:
                 f"Local ONNX voice ready ({len(models)} model{'s' if len(models) != 1 else ''})."
                 if onnx_ready
                 else "Using instant offline browser speech with Juno's prosody engine. "
-                "Drop a Piper or Kokoro .onnx voice into models/tts/ for neural CPU TTS."
+                "Drop a Piper or Kokoro .onnx voice into models/tts/ for neural TTS."
             ),
         }
 
-    def _synthesize_piper_wav(self, model_path: Path, text: str) -> bytes | None:
-        try:
-            from piper.voice import PiperVoice  # type: ignore
+    def _get_or_load_piper_voice_locked(self, model_path: Path) -> Any:
+        key = str(model_path)
+        cached = self._voice_cache.get(key)
+        if cached is not None:
+            return cached
 
-            cfg_path = Path(f"{model_path}.json")
-            voice = PiperVoice.load(
-                str(model_path),
-                config_path=str(cfg_path) if cfg_path.is_file() else None,
-                use_cuda=False,
-            )
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wav_file:
-                voice.synthesize(text, wav_file)
-            data = buf.getvalue()
-            return data if len(data) > 44 else None
-        except Exception:
-            return None
+        register_windows_cuda_dlls()
+        from piper.voice import PiperVoice  # type: ignore
+
+        cfg_path = Path(f"{model_path}.json")
+        cfg_arg = str(cfg_path) if cfg_path.is_file() else None
+        want_cuda = self.device_preference != "cpu" and self.is_cuda_available()
+        voice = None
+        if want_cuda:
+            try:
+                voice = PiperVoice.load(str(model_path), config_path=cfg_arg, use_cuda=True)
+                self.active_device = "cuda"
+            except Exception:
+                voice = None
+        if voice is None:
+            voice = PiperVoice.load(str(model_path), config_path=cfg_arg, use_cuda=False)
+            self.active_device = "cpu"
+        self._voice_cache[key] = voice
+        return voice
+
+    def _synthesize_piper_wav(self, model_path: Path, text: str) -> bytes | None:
+        with self._lock:
+            self._cancel_idle_timer_locked()
+            try:
+                voice = self._get_or_load_piper_voice_locked(model_path)
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as wav_file:
+                    voice.synthesize(text, wav_file)
+                data = buf.getvalue()
+                return data if len(data) > 44 else None
+            except Exception:
+                # If CUDA synthesis failed at runtime, evict & retry once on CPU
+                if self.active_device == "cuda":
+                    self._unload_locked()
+                    try:
+                        from piper.voice import PiperVoice  # type: ignore
+
+                        cfg_path = Path(f"{model_path}.json")
+                        voice = PiperVoice.load(
+                            str(model_path),
+                            config_path=str(cfg_path) if cfg_path.is_file() else None,
+                            use_cuda=False,
+                        )
+                        self.active_device = "cpu"
+                        self._voice_cache[str(model_path)] = voice
+                        buf = io.BytesIO()
+                        with wave.open(buf, "wb") as wav_file:
+                            voice.synthesize(text, wav_file)
+                        data = buf.getvalue()
+                        return data if len(data) > 44 else None
+                    except Exception:
+                        return None
+                return None
+            finally:
+                self._schedule_idle_unload_locked()
 
     def synthesize(
         self,

@@ -45,6 +45,7 @@
     type SlideSectionDivider
   } from './slides/slideMeta';
   import { computeCardAnchor } from '../lib/grammarHighlight';
+  import { sanitizeCssColor } from '../lib/sanitizeHtml';
   import { THEMES as JUNO_THEMES, type ThemeKey } from '../lib/themes';
   import {
     addPersonalDictionaryWord,
@@ -4354,11 +4355,11 @@
     />
   {:else if refEl.kind === 'shape'}
     {@const mIcon = getOfflineIcon(refEl.icon_id)}
-    {@const sFill = refEl.fill || activeTheme.surface || '#1E3A5F'}
-    {@const sStroke = refEl.stroke ?? activeTheme.accent ?? '#FF7A3D'}
+    {@const sFill = sanitizeCssColor(refEl.fill, sanitizeCssColor(activeTheme.surface, '#1E3A5F'))}
+    {@const sStroke = sanitizeCssColor(refEl.stroke, sanitizeCssColor(activeTheme.accent, '#FF7A3D'))}
     {@const sSw = refEl.stroke_width ?? 2}
     {@const sRad = Math.max(0, Math.min(54, refEl.radius ?? 16))}
-    {@const sInk = refEl.text_color || contrastInkHex(sFill)}
+    {@const sInk = sanitizeCssColor(refEl.text_color, contrastInkHex(sFill))}
     <div class="morph-shape-wrap">
       {#if mIcon}
         <svg class="morph-shape-svg" viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet" fill="none" stroke={sStroke} stroke-width={Math.max(1.5, Math.min(3.2, sSw))} stroke-linecap="round" stroke-linejoin="round">
@@ -4396,7 +4397,7 @@
       {/if}
     </div>
   {:else if refEl.kind === 'table'}
-    {@const hdrBg = refEl.accent_color || activeTheme.accent}
+    {@const hdrBg = sanitizeCssColor(refEl.accent_color, sanitizeCssColor(activeTheme.accent, '#FF7A3D'))}
     <table class="morph-tbl" style="font-size: {Math.max(7, Math.round(12 * mScale))}px; color: {activeTheme.ink};">
       <tbody>
         {#each (refEl.rows ?? []).slice(0, 6) as row, rIdx}
@@ -4424,7 +4425,7 @@
             width={bw}
             height={bh}
             rx="4"
-            fill={i === vals.length - 1 ? (refEl.color || activeTheme.accent) : '#38bdf8'}
+            fill={i === vals.length - 1 ? sanitizeCssColor(refEl.color, sanitizeCssColor(activeTheme.accent, '#FF7A3D')) : '#38bdf8'}
           />
         {/each}
       </svg>
