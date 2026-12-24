@@ -135,6 +135,8 @@
     onApplyDesignToAll: () => void;
     onApplyTransitionToAll: () => void;
     onPreviewTransition: () => void;
+    onDuplicateAsMorph?: () => void;
+    morphMatchedCount?: number;
     onPlayFromStart: () => void;
     onPlayFromCurrent: () => void;
     onStartPresenterView: () => void;
@@ -226,6 +228,8 @@
     onApplyDesignToAll,
     onApplyTransitionToAll,
     onPreviewTransition,
+    onDuplicateAsMorph,
+    morphMatchedCount = 0,
     onPlayFromStart,
     onPlayFromCurrent,
     onStartPresenterView,
@@ -717,6 +721,9 @@
                   patch.transition_ms = 800;
                 }
                 onUpdateSlide(patch);
+                if (tr === 'morph' && activeSlideIdx > 0) {
+                  queueMicrotask(() => onPreviewTransition());
+                }
               }}
               title={tr === 'morph' ? 'PowerPoint-style Morph: smoothly interpolates matched elements across consecutive slides' : `${tr} transition`}
             >
@@ -747,7 +754,18 @@
             <option value="linear">Linear</option>
           </select>
           <button type="button" class="rb inner-fill" onclick={onPreviewTransition} title="Preview transition from previous slide">▶ Preview</button>
+          {#if onDuplicateAsMorph}
+            <button type="button" class="rb inner-fill" onclick={onDuplicateAsMorph} title="Duplicate current slide and set the new slide to Morph (PowerPoint workflow)">✦ + Morph Slide</button>
+          {/if}
           <button type="button" class="rb inner-fill" onclick={onApplyTransitionToAll} title="Apply transition to all slides">Apply All</button>
+          {#if (activeSlide.transition || 'fade') === 'morph'}
+            <span
+              class="morph-match-pill inner-fill"
+              title="Elements matched from previous slide for Morph transition"
+            >
+              Morph: {morphMatchedCount} matched
+            </span>
+          {/if}
         </div>
       {/if}
 
@@ -1220,6 +1238,8 @@
     font-size: 11.5px;
     color: var(--ink);
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .theme-gallery-trigger {
     display: inline-flex;
@@ -1270,6 +1290,8 @@
     border-radius: 8px;
     font-size: 11.5px;
     font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   /* Dropdown Popovers (portaled to body above all slide canvases) */
@@ -1488,5 +1510,14 @@
   .shape-cell small {
     font-size: 9px;
     color: var(--muted);
+  }
+  .morph-match-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    color: var(--ink);
+    border: 1px solid rgba(var(--accent-rgb, 249, 115, 22), 0.35);
+    white-space: nowrap;
   }
 </style>

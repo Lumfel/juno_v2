@@ -52,6 +52,104 @@ DEFAULT_INDENTS: dict[str, float] = {
     "left_in": 0.0,
     "right_in": 0.0,
 }
+DEFAULT_HEADER_FOOTER: dict[str, Any] = {
+    "header_left": "",
+    "header_center": "",
+    "header_right": "",
+    "footer_left": "",
+    "footer_center": "",
+    "footer_right": "",
+    "first_header_left": "",
+    "first_header_center": "",
+    "first_header_right": "",
+    "first_footer_left": "",
+    "first_footer_center": "",
+    "first_footer_right": "",
+    "even_header_left": "",
+    "even_header_center": "",
+    "even_header_right": "",
+    "even_footer_left": "",
+    "even_footer_center": "",
+    "even_footer_right": "",
+    "different_first_page": False,
+    "different_odd_even": False,
+    "show_page_numbers": True,
+    "page_num_position": "footer",
+    "page_num_align": "right",
+    "page_num_format": "page_x_of_y",
+    "page_num_start": 1,
+    "header_from_top_in": 0.35,
+    "footer_from_bottom_in": 0.35,
+    "header_border": False,
+    "footer_border": False,
+    "font_size_pt": 10,
+    "bold": False,
+    "italic": False,
+}
+_HF_TEXT_KEYS = (
+    "header_left",
+    "header_center",
+    "header_right",
+    "footer_left",
+    "footer_center",
+    "footer_right",
+    "first_header_left",
+    "first_header_center",
+    "first_header_right",
+    "first_footer_left",
+    "first_footer_center",
+    "first_footer_right",
+    "even_header_left",
+    "even_header_center",
+    "even_header_right",
+    "even_footer_left",
+    "even_footer_center",
+    "even_footer_right",
+)
+
+
+def _normalize_header_footer(
+    raw: Any,
+    *,
+    fallback_header: str = "",
+    fallback_footer: str = "",
+) -> dict[str, Any]:
+    out = dict(DEFAULT_HEADER_FOOTER)
+    src = raw if isinstance(raw, dict) else {}
+    for k in _HF_TEXT_KEYS:
+        if k in src and src[k] is not None:
+            out[k] = str(src[k]).replace("\x00", "")[:240]
+    if not src:
+        if fallback_header:
+            out["header_left"] = str(fallback_header).replace("\x00", "")[:240]
+        if fallback_footer:
+            out["footer_left"] = str(fallback_footer).replace("\x00", "")[:240]
+    out["different_first_page"] = bool(src.get("different_first_page", out["different_first_page"]))
+    out["different_odd_even"] = bool(src.get("different_odd_even", out["different_odd_even"]))
+    out["show_page_numbers"] = bool(src.get("show_page_numbers", out["show_page_numbers"]))
+    pos = str(src.get("page_num_position") or out["page_num_position"]).strip().lower()
+    out["page_num_position"] = pos if pos in ("header", "footer") else "footer"
+    align = str(src.get("page_num_align") or out["page_num_align"]).strip().lower()
+    out["page_num_align"] = align if align in ("left", "center", "right") else "right"
+    fmt = str(src.get("page_num_format") or out["page_num_format"]).strip().lower()
+    out["page_num_format"] = (
+        fmt if fmt in ("plain", "page_x_of_y", "roman_lower", "roman_upper") else "page_x_of_y"
+    )
+    try:
+        out["page_num_start"] = max(0, min(999, int(src.get("page_num_start", out["page_num_start"]))))
+    except (TypeError, ValueError):
+        out["page_num_start"] = 1
+    out["header_from_top_in"] = _clamp_in(src.get("header_from_top_in"), 0.15, 1.8, 0.35)
+    out["footer_from_bottom_in"] = _clamp_in(src.get("footer_from_bottom_in"), 0.15, 1.8, 0.35)
+    out["header_border"] = bool(src.get("header_border", out["header_border"]))
+    out["footer_border"] = bool(src.get("footer_border", out["footer_border"]))
+    try:
+        out["font_size_pt"] = max(7, min(18, int(src.get("font_size_pt", out["font_size_pt"]))))
+    except (TypeError, ValueError):
+        out["font_size_pt"] = 10
+    out["bold"] = bool(src.get("bold", out["bold"]))
+    out["italic"] = bool(src.get("italic", out["italic"]))
+    return out
 
 
 def _clamp_in(val: Any, lo: float, hi: float, default: float) -> float:
@@ -85,7 +183,7 @@ def _normalize_indents(raw: Any) -> dict[str, float]:
 
 
 _HEX6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-VALID_STORYBOARD_NODE_TYPES = ("scene", "character", "note", "plot_beat")
+VALID_STORYBOARD_NODE_TYPES = ("scene", "character", "image", "note")
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
@@ -194,7 +292,27 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
             raw_fit = str(item.get("image_fit") or "cover").strip().lower()
             img_fit = "contain" if raw_fit == "contain" else "cover"
             raw_type = str(item.get("node_type") or "scene").strip().lower()
+            if raw_type == "plot_beat":
+                raw_type = "scene"
             node_type = raw_type if raw_type in VALID_STORYBOARD_NODE_TYPES else "scene"
+
+            raw_traits = item.get("traits")
+            traits_list: list[str] = []
+            if isinstance(raw_traits, list):
+                for t in raw_traits[:40]:
+                    s_t = str(t or "").strip()[:120]
+                    if s_t:
+                        traits_list.append(s_t)
+            else:
+                legacy_traits = str(item.get("char_traits") or "").strip()
+                if legacy_traits:
+                    traits_list = [p.strip()[:120] for p in legacy_traits.split(",") if p.strip()][:40]
+
+            raw_blocks = item.get("text_blocks")
+            text_blocks: list[str] = []
+            if isinstance(raw_blocks, list):
+                for blk in raw_blocks[:20]:
+                    text_blocks.append(str(blk or "")[:1000])
 
             scenes.append(
                 {
@@ -213,7 +331,9 @@ def _normalize_storyboard(raw: Any) -> dict[str, Any]:
                     "node_type": node_type,
                     "char_role": str(item.get("char_role") or "").strip()[:120],
                     "char_arc": str(item.get("char_arc") or "").strip()[:200],
-                    "char_traits": str(item.get("char_traits") or "").strip()[:240],
+                    "char_traits": ", ".join(traits_list)[:240],
+                    "traits": traits_list,
+                    "text_blocks": text_blocks,
                     "image_filename": img_file,
                     "image_src_kind": img_kind,
                     "image_fit": img_fit,
@@ -1275,6 +1395,15 @@ def _row_to_doc(row: Any) -> dict[str, Any]:
     except Exception:
         sb_raw = {}
     d["storyboard"] = _normalize_storyboard(sb_raw)
+    try:
+        hf_raw = json.loads(d.pop("header_footer_json", "{}"))
+    except Exception:
+        hf_raw = {}
+    d["header_footer"] = _normalize_header_footer(
+        hf_raw,
+        fallback_header=str(d.get("header_text") or ""),
+        fallback_footer=str(d.get("footer_text") or ""),
+    )
     return d
 
 
@@ -1313,6 +1442,7 @@ class DocumentsService:
                 ("custom_margins_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ("indents_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ("storyboard_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("header_footer_json", "TEXT NOT NULL DEFAULT '{}'"),
             )
             for col_name, col_def in additions:
                 if col_name not in existing_cols:
@@ -1393,6 +1523,7 @@ class DocumentsService:
         custom_margins: dict[str, Any] | None = None,
         indents: dict[str, Any] | None = None,
         storyboard: dict[str, Any] | None = None,
+        header_footer: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         resolved_dialect = dialect if dialect in ("en-US", "en-GB") else "en-US"
         resolved_title = (title or "Untitled Document").strip() or "Untitled Document"
@@ -1409,6 +1540,18 @@ class DocumentsService:
         custom_margins_json = json.dumps(_normalize_custom_margins(custom_margins))
         indents_json = json.dumps(_normalize_indents(indents))
         storyboard_json = json.dumps(_normalize_storyboard(storyboard), ensure_ascii=False)
+        hf_norm = _normalize_header_footer(
+            header_footer,
+            fallback_header=header_text,
+            fallback_footer=footer_text,
+        )
+        effective_hdr = header_text if header_text else (
+            hf_norm["header_left"] or hf_norm["header_center"] or hf_norm["header_right"]
+        )
+        effective_ftr = footer_text if footer_text else (
+            hf_norm["footer_left"] or hf_norm["footer_center"] or hf_norm["footer_right"]
+        )
+        hf_json = json.dumps(hf_norm, ensure_ascii=False)
         now = utc_now_iso()
 
         with self.db.transaction() as conn:
@@ -1418,9 +1561,9 @@ class DocumentsService:
                     title, content_html, plain_text, dialect, ignored_rules_json, word_count,
                     page_size, margins, orientation, paper_style, header_text, footer_text,
                     line_spacing, comments_json, word_goal, custom_margins_json, indents_json,
-                    storyboard_json, created_at, updated_at
+                    storyboard_json, header_footer_json, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_title,
@@ -1433,14 +1576,15 @@ class DocumentsService:
                     margins if margins in VALID_MARGINS else "normal",
                     orientation if orientation in ("portrait", "landscape") else "portrait",
                     paper_style if paper_style in ("print_white", "sepia", "dark") else "print_white",
-                    header_text,
-                    footer_text,
+                    effective_hdr,
+                    effective_ftr,
                     line_spacing if line_spacing in ("1.15", "1.5", "2.0") else "1.5",
                     comments_json,
                     max(0, int(word_goal or 0)),
                     custom_margins_json,
                     indents_json,
                     storyboard_json,
+                    hf_json,
                     now,
                     now,
                 ),
@@ -1469,6 +1613,7 @@ class DocumentsService:
         custom_margins: dict[str, Any] | None = None,
         indents: dict[str, Any] | None = None,
         storyboard: dict[str, Any] | None = None,
+        header_footer: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         current = self.get_document(doc_id)
         if current is None:
@@ -1489,8 +1634,27 @@ class DocumentsService:
         next_mg = margins if margins in VALID_MARGINS else current.get("margins", "normal")
         next_or = orientation if orientation in ("portrait", "landscape") else current.get("orientation", "portrait")
         next_style = paper_style if paper_style in ("print_white", "sepia", "dark") else current.get("paper_style", "print_white")
-        next_hdr = header_text if header_text is not None else current.get("header_text", "")
-        next_ftr = footer_text if footer_text is not None else current.get("footer_text", "")
+        if header_footer is not None:
+            next_hf = _normalize_header_footer(header_footer)
+            next_hdr = (
+                header_text
+                if header_text is not None
+                else (next_hf["header_left"] or next_hf["header_center"] or next_hf["header_right"])
+            )
+            next_ftr = (
+                footer_text
+                if footer_text is not None
+                else (next_hf["footer_left"] or next_hf["footer_center"] or next_hf["footer_right"])
+            )
+        else:
+            next_hdr = header_text if header_text is not None else current.get("header_text", "")
+            next_ftr = footer_text if footer_text is not None else current.get("footer_text", "")
+            next_hf = dict(current.get("header_footer") or _normalize_header_footer({}))
+            if header_text is not None:
+                next_hf["header_left"] = next_hdr
+            if footer_text is not None:
+                next_hf["footer_left"] = next_ftr
+            next_hf = _normalize_header_footer(next_hf)
         next_ls = line_spacing if line_spacing in ("1.15", "1.5", "2.0") else current.get("line_spacing", "1.5")
         next_comments = comments if comments is not None else current.get("comments", [])
         next_goal = max(0, int(word_goal)) if word_goal is not None else int(current.get("word_goal", 0))
@@ -1514,7 +1678,8 @@ class DocumentsService:
                     ignored_rules_json = ?, word_count = ?, page_size = ?, margins = ?,
                     orientation = ?, paper_style = ?, header_text = ?, footer_text = ?,
                     line_spacing = ?, comments_json = ?, word_goal = ?,
-                    custom_margins_json = ?, indents_json = ?, storyboard_json = ?, updated_at = ?
+                    custom_margins_json = ?, indents_json = ?, storyboard_json = ?,
+                    header_footer_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -1536,6 +1701,7 @@ class DocumentsService:
                     json.dumps(next_cm),
                     json.dumps(next_ind),
                     json.dumps(next_sb, ensure_ascii=False),
+                    json.dumps(next_hf, ensure_ascii=False),
                     now,
                     doc_id,
                 ),
@@ -1879,10 +2045,32 @@ class DocumentsService:
         imp_orientation = "portrait"
         imp_margins = "normal"
         imp_custom_margins: dict[str, float] | None = None
+        imp_hf: dict[str, Any] = dict(DEFAULT_HEADER_FOOTER)
         if doc.sections:
             sec0 = doc.sections[0]
             header_txt = (sec0.header.paragraphs[0].text if sec0.header and sec0.header.paragraphs else "").strip()
             footer_txt = (sec0.footer.paragraphs[0].text if sec0.footer and sec0.footer.paragraphs else "").strip()
+            imp_hf["header_left"] = header_txt
+            imp_hf["footer_left"] = footer_txt
+            try:
+                if getattr(sec0, "different_first_page_header_footer", False):
+                    imp_hf["different_first_page"] = True
+                    fh = (sec0.first_page_header.paragraphs[0].text if sec0.first_page_header and sec0.first_page_header.paragraphs else "").strip()
+                    ff = (sec0.first_page_footer.paragraphs[0].text if sec0.first_page_footer and sec0.first_page_footer.paragraphs else "").strip()
+                    imp_hf["first_header_left"] = fh
+                    imp_hf["first_footer_left"] = ff
+                if getattr(doc.settings, "odd_and_even_pages_header_footer", False):
+                    imp_hf["different_odd_even"] = True
+                    eh = (sec0.even_page_header.paragraphs[0].text if sec0.even_page_header and sec0.even_page_header.paragraphs else "").strip()
+                    ef = (sec0.even_page_footer.paragraphs[0].text if sec0.even_page_footer and sec0.even_page_footer.paragraphs else "").strip()
+                    imp_hf["even_header_left"] = eh
+                    imp_hf["even_footer_left"] = ef
+                if getattr(sec0, "header_distance", None):
+                    imp_hf["header_from_top_in"] = _clamp_in(sec0.header_distance.inches, 0.15, 1.8, 0.35)
+                if getattr(sec0, "footer_distance", None):
+                    imp_hf["footer_from_bottom_in"] = _clamp_in(sec0.footer_distance.inches, 0.15, 1.8, 0.35)
+            except Exception:
+                pass
             try:
                 pw_in = round(sec0.page_width.inches, 2) if sec0.page_width else 8.27
                 ph_in = round(sec0.page_height.inches, 2) if sec0.page_height else 11.69
@@ -1932,6 +2120,7 @@ class DocumentsService:
             custom_margins=imp_custom_margins,
             header_text=header_txt,
             footer_text=footer_txt,
+            header_footer=imp_hf,
         )
 
     # ------------------------------------------------------------------
@@ -2062,10 +2251,194 @@ class DocumentsService:
         except (TypeError, ValueError):
             doc_line_spacing = 1.5
 
-        if str(record.get("header_text") or "").strip():
-            sec.header.paragraphs[0].text = str(record["header_text"]).strip()
-        if str(record.get("footer_text") or "").strip():
-            sec.footer.paragraphs[0].text = str(record["footer_text"]).strip()
+        hf_cfg = _normalize_header_footer(
+            record.get("header_footer"),
+            fallback_header=str(record.get("header_text") or ""),
+            fallback_footer=str(record.get("footer_text") or ""),
+        )
+        try:
+            from docx.enum.text import WD_TAB_ALIGNMENT
+            from docx.oxml import OxmlElement
+            from docx.oxml.ns import qn
+
+            sec.header_distance = Inches(float(hf_cfg["header_from_top_in"]))
+            sec.footer_distance = Inches(float(hf_cfg["footer_from_bottom_in"]))
+            sec.different_first_page_header_footer = bool(hf_cfg["different_first_page"])
+            if hf_cfg["different_odd_even"]:
+                docx_obj.settings.odd_and_even_pages_header_footer = True
+
+            # Set page number start / format on section properties when non-default
+            pn_start = int(hf_cfg.get("page_num_start") or 1)
+            pn_fmt = str(hf_cfg.get("page_num_format") or "page_x_of_y")
+            if pn_start != 1 or pn_fmt in ("roman_lower", "roman_upper"):
+                pg_num_el = OxmlElement("w:pgNumType")
+                if pn_start != 1:
+                    pg_num_el.set(qn("w:start"), str(pn_start))
+                if pn_fmt == "roman_lower":
+                    pg_num_el.set(qn("w:fmt"), "lowerRoman")
+                elif pn_fmt == "roman_upper":
+                    pg_num_el.set(qn("w:fmt"), "upperRoman")
+                sec._sectPr.append(pg_num_el)
+
+            doc_title_txt = str(record.get("title") or "Untitled Document")
+            today_txt = utc_now_iso()[:10]
+            hf_pt = float(hf_cfg.get("font_size_pt") or 10)
+            hf_bold = bool(hf_cfg.get("bold"))
+            hf_italic = bool(hf_cfg.get("italic"))
+
+            def _add_word_field(paragraph: Any, field_name: str) -> None:
+                run_b = paragraph.add_run()
+                run_b.font.size = Pt(hf_pt)
+                run_b.bold = hf_bold
+                run_b.italic = hf_italic
+                fld_begin = OxmlElement("w:fldChar")
+                fld_begin.set(qn("w:fldCharType"), "begin")
+                run_b._r.append(fld_begin)
+
+                run_i = paragraph.add_run()
+                run_i.font.size = Pt(hf_pt)
+                instr = OxmlElement("w:instrText")
+                instr.set(qn("xml:space"), "preserve")
+                instr.text = f" {field_name} "
+                run_i._r.append(instr)
+
+                run_s = paragraph.add_run()
+                fld_sep = OxmlElement("w:fldChar")
+                fld_sep.set(qn("w:fldCharType"), "separate")
+                run_s._r.append(fld_sep)
+
+                run_e = paragraph.add_run()
+                fld_end = OxmlElement("w:fldChar")
+                fld_end.set(qn("w:fldCharType"), "end")
+                run_e._r.append(fld_end)
+
+            def _append_hf_tokens(paragraph: Any, text: str) -> None:
+                expanded = text.replace("{date}", today_txt).replace("{title}", doc_title_txt)
+                parts = re.split(r"(\{page\}|\{pages\})", expanded)
+                for part in parts:
+                    if part == "{page}":
+                        _add_word_field(paragraph, "PAGE")
+                    elif part == "{pages}":
+                        _add_word_field(paragraph, "NUMPAGES")
+                    elif part:
+                        r_hf = paragraph.add_run(part)
+                        r_hf.font.size = Pt(hf_pt)
+                        r_hf.bold = hf_bold
+                        r_hf.italic = hf_italic
+
+            def _write_hf_part(
+                part_obj: Any,
+                left_t: str,
+                center_t: str,
+                right_t: str,
+                *,
+                is_header: bool,
+                include_auto_pn: bool,
+                add_border: bool,
+            ) -> None:
+                l_txt = left_t.strip()
+                c_txt = center_t.strip()
+                r_txt = right_t.strip()
+                has_explicit_pn = "{page}" in f"{l_txt} {c_txt} {r_txt}"
+                if include_auto_pn and not has_explicit_pn:
+                    pn_token = "Page {page} of {pages}" if pn_fmt == "page_x_of_y" else "{page}"
+                    align_slot = str(hf_cfg.get("page_num_align") or "right")
+                    if align_slot == "left":
+                        l_txt = f"{l_txt}  {pn_token}".strip() if l_txt else pn_token
+                    elif align_slot == "center":
+                        c_txt = f"{c_txt}  {pn_token}".strip() if c_txt else pn_token
+                    else:
+                        r_txt = f"{r_txt}  {pn_token}".strip() if r_txt else pn_token
+                if not (l_txt or c_txt or r_txt):
+                    return
+                p_hf = part_obj.paragraphs[0]
+                p_hf.text = ""
+                p_hf.paragraph_format.tab_stops.add_tab_stop(Inches(max_img_w / 2.0), WD_TAB_ALIGNMENT.CENTER)
+                p_hf.paragraph_format.tab_stops.add_tab_stop(Inches(max_img_w), WD_TAB_ALIGNMENT.RIGHT)
+                if l_txt:
+                    _append_hf_tokens(p_hf, l_txt)
+                if c_txt:
+                    p_hf.add_run("\t")
+                    _append_hf_tokens(p_hf, c_txt)
+                if r_txt:
+                    p_hf.add_run("\t" if c_txt else "\t\t")
+                    _append_hf_tokens(p_hf, r_txt)
+                if add_border:
+                    pPr = p_hf._p.get_or_add_pPr()
+                    pBdr = OxmlElement("w:pBdr")
+                    edge = OxmlElement("w:bottom" if is_header else "w:top")
+                    edge.set(qn("w:val"), "single")
+                    edge.set(qn("w:sz"), "4")
+                    edge.set(qn("w:space"), "4")
+                    edge.set(qn("w:color"), "94A3B8")
+                    pBdr.append(edge)
+                    pPr.append(pBdr)
+
+            show_pn = bool(hf_cfg.get("show_page_numbers", True))
+            pn_in_header = show_pn and hf_cfg.get("page_num_position") == "header"
+            pn_in_footer = show_pn and hf_cfg.get("page_num_position") == "footer"
+
+            _write_hf_part(
+                sec.header,
+                hf_cfg["header_left"],
+                hf_cfg["header_center"],
+                hf_cfg["header_right"],
+                is_header=True,
+                include_auto_pn=pn_in_header,
+                add_border=bool(hf_cfg["header_border"]),
+            )
+            _write_hf_part(
+                sec.footer,
+                hf_cfg["footer_left"],
+                hf_cfg["footer_center"],
+                hf_cfg["footer_right"],
+                is_header=False,
+                include_auto_pn=pn_in_footer,
+                add_border=bool(hf_cfg["footer_border"]),
+            )
+            if hf_cfg["different_first_page"]:
+                _write_hf_part(
+                    sec.first_page_header,
+                    hf_cfg["first_header_left"],
+                    hf_cfg["first_header_center"],
+                    hf_cfg["first_header_right"],
+                    is_header=True,
+                    include_auto_pn=False,
+                    add_border=bool(hf_cfg["header_border"]),
+                )
+                _write_hf_part(
+                    sec.first_page_footer,
+                    hf_cfg["first_footer_left"],
+                    hf_cfg["first_footer_center"],
+                    hf_cfg["first_footer_right"],
+                    is_header=False,
+                    include_auto_pn=False,
+                    add_border=bool(hf_cfg["footer_border"]),
+                )
+            if hf_cfg["different_odd_even"]:
+                _write_hf_part(
+                    sec.even_page_header,
+                    hf_cfg["even_header_left"],
+                    hf_cfg["even_header_center"],
+                    hf_cfg["even_header_right"],
+                    is_header=True,
+                    include_auto_pn=pn_in_header,
+                    add_border=bool(hf_cfg["header_border"]),
+                )
+                _write_hf_part(
+                    sec.even_page_footer,
+                    hf_cfg["even_footer_left"],
+                    hf_cfg["even_footer_center"],
+                    hf_cfg["even_footer_right"],
+                    is_header=False,
+                    include_auto_pn=pn_in_footer,
+                    add_border=bool(hf_cfg["footer_border"]),
+                )
+        except Exception:
+            if str(record.get("header_text") or "").strip():
+                sec.header.paragraphs[0].text = str(record["header_text"]).strip()
+            if str(record.get("footer_text") or "").strip():
+                sec.footer.paragraphs[0].text = str(record["footer_text"]).strip()
 
         align_map = {
             "left": WD_ALIGN_PARAGRAPH.LEFT,

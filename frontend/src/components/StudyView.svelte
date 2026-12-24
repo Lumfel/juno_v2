@@ -796,12 +796,12 @@
       class="modal-card aerogel-rain"
       role="dialog"
       tabindex="-1"
-      aria-label="Attach artwork from 3D Gallery"
+      aria-label="Attach artwork from Juno Gallery"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.key === 'Escape' && (showGalleryPicker = false)}
     >
       <div class="rail-head hairline-b">
-        <strong>Attach 3D Gallery Artwork</strong>
+        <strong>Attach Juno Gallery Artwork</strong>
         <button type="button" class="mode-pill inner-fill" onclick={() => (showGalleryPicker = false)}>Close</button>
       </div>
       {#if galleryItems.length === 0}
@@ -866,6 +866,8 @@
   .rail-cta {
     padding: 5px 12px;
     font-size: 11.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .new-deck-form {
     padding: 10px 14px;

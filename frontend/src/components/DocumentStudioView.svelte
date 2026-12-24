@@ -10,17 +10,19 @@
   } from './WordStoryboardPanel.svelte';
   import DocumentInspectorDrawer from './word/DocumentInspectorDrawer.svelte';
   import FindReplaceBar from './word/FindReplaceBar.svelte';
+  import HeaderFooterRibbon from './word/HeaderFooterRibbon.svelte';
   import VersionHistoryDrawer from './word/VersionHistoryDrawer.svelte';
   import WordRibbon, { type WordRibbonTab } from './word/WordRibbon.svelte';
   import WordRulers from './word/WordRulers.svelte';
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
-  import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
+  import ContextMenu, { type ContextMenuItem, type ContextMenuMiniToolbar } from './shared/ContextMenu.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
   import QuickInsertPalette, { type QuickInsertItem } from './shared/QuickInsertPalette.svelte';
   import SvgIconPickerModal from './shared/SvgIconPickerModal.svelte';
   import type { WordGalleryTemplate } from './shared/TemplateGalleryStrip.svelte';
   import { buildOfflineIconSvg, type OfflineIconDef } from '../lib/offlineIcons';
   import { engineScheduler } from '../lib/engineScheduler';
+  import { portal } from '../lib/portal';
   import { escapeHtml, isSafeHref, isSafeLocalImgSrc, sanitizeDocumentHtml } from '../lib/sanitizeHtml';
   import {
     clearGrammarHighlights,
@@ -50,6 +52,7 @@
     type DialectCode,
     type DocCustomMargins,
     type DocExportFormat,
+    type DocHeaderFooter,
     type DocIndents,
     type DocLineSpacing,
     type DocMargins,
@@ -110,9 +113,51 @@
   let watermarkText = $state('');
   let columns = $state<1 | 2 | 3>(1);
   let tableStyle = $state<'minimal' | 'striped' | 'executive'>('minimal');
+  function makeDefaultHeaderFooter(hdr = '', ftr = ''): DocHeaderFooter {
+    return {
+      header_left: hdr,
+      header_center: '',
+      header_right: '',
+      footer_left: ftr,
+      footer_center: '',
+      footer_right: '',
+      first_header_left: '',
+      first_header_center: '',
+      first_header_right: '',
+      first_footer_left: '',
+      first_footer_center: '',
+      first_footer_right: '',
+      even_header_left: '',
+      even_header_center: '',
+      even_header_right: '',
+      even_footer_left: '',
+      even_footer_center: '',
+      even_footer_right: '',
+      different_first_page: false,
+      different_odd_even: false,
+      show_page_numbers: true,
+      page_num_position: 'footer',
+      page_num_align: 'right',
+      page_num_format: 'page_x_of_y',
+      page_num_start: 1,
+      header_from_top_in: 0.35,
+      footer_from_bottom_in: 0.35,
+      header_border: false,
+      footer_border: false,
+      font_size_pt: 10,
+      bold: false,
+      italic: false
+    };
+  }
+
   let headerText = $state('');
   let footerText = $state('');
   let showPageNumbers = $state(true);
+  let hfConfig = $state<DocHeaderFooter>(makeDefaultHeaderFooter());
+  let hfEditZone = $state<'header' | 'footer' | null>(null);
+  let hfActivePageIdx = $state(0);
+  let hfActiveSlot = $state<'left' | 'center' | 'right'>('left');
+  let paperStageEl = $state<HTMLDivElement | null>(null);
   let lineSpacing = $state<DocLineSpacing>('1.5');
   let paraSpaceAfterPx = $state(10);
   let customMargins = $state<DocCustomMargins>({ top_in: 1.0, bottom_in: 1.0, left_in: 1.0, right_in: 1.0 });
@@ -232,7 +277,7 @@
     { id: 'checklist', label: 'Checklist', description: 'Interactive task checkboxes', icon: '☑', keywords: ['todo', 'tasks'] },
     { id: 'divider', label: 'Divider', description: 'Horizontal rule separator', icon: '—', keywords: ['hr', 'line', 'rule'] },
     { id: 'image', label: 'Image', description: 'Upload local image from disk', icon: '🖼', keywords: ['photo', 'picture', 'upload'] },
-    { id: 'gallery', label: 'Juno Gallery', description: 'Insert artwork from 3D Gallery', icon: '🎨', keywords: ['art', '3d'] },
+    { id: 'gallery', label: 'Juno Gallery', description: 'Insert artwork from Juno Gallery', icon: '🎨', keywords: ['art', '3d'] },
     { id: 'icon', label: 'SVG Icon', description: '44 crisp offline stroke icons', icon: '✦', keywords: ['vector', 'symbol', 'graphic'] },
     { id: 'pagebreak', label: 'Page Break', description: 'Start a new page', icon: '⤓', shortcut: 'Ctrl+↵', keywords: ['break', 'sheet'] },
     { id: 'toc', label: 'Auto Table of Contents', description: 'Linked H1/H2/H3 outline with 1-click refresh', icon: '☰', keywords: ['contents', 'index', 'outline'] }
@@ -647,6 +692,7 @@
         paper_style: paperStyle,
         header_text: headerText,
         footer_text: footerText,
+        header_footer: hfConfig,
         line_spacing: lineSpacing,
         comments,
         word_goal: wordGoal,
@@ -680,6 +726,12 @@
     paperStyle = doc.paper_style || 'print_white';
     headerText = doc.header_text || '';
     footerText = doc.footer_text || '';
+    hfConfig = doc.header_footer
+      ? { ...makeDefaultHeaderFooter(headerText, footerText), ...doc.header_footer }
+      : makeDefaultHeaderFooter(headerText, footerText);
+    showPageNumbers = hfConfig.show_page_numbers;
+    hfEditZone = null;
+    hfActivePageIdx = 0;
     lineSpacing = doc.line_spacing || '1.5';
     comments = [...(doc.comments || [])];
     wordGoal = doc.word_goal || 0;
@@ -1237,13 +1289,13 @@
       title,
       summary: `Sent from "${docTitle || 'Document'}"`,
       section_anchor: outlineItems[0]?.text || '',
-      node_type: 'scene',
+      node_type: 'image',
       anticipation: 5,
       beat_done: false,
       foreshadowing: '',
       payoff_done: false,
       word_target: 300,
-      color: '#3B82F6',
+      color: '#EC4899',
       x: 80 + (existingCount % 4) * 280,
       y: 80 + Math.floor(existingCount / 4) * 240,
       image_filename: filename,
@@ -1251,7 +1303,9 @@
       image_fit: 'cover',
       char_role: '',
       char_arc: '',
-      char_traits: ''
+      char_traits: '',
+      traits: [],
+      text_blocks: []
     };
     storyboardGraph = {
       ...storyboardGraph,
@@ -1260,6 +1314,49 @@
     scheduleSave();
     onNotify(`Sent "${title}" to Storyboard.`);
   }
+
+  const WORD_PT_STEPS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 54, 72];
+
+  const wordMiniToolbar = $derived<ContextMenuMiniToolbar>({
+    mode: 'word',
+    fontFamily,
+    fontSize: Number.parseFloat(fontSize) || 12,
+    textColor,
+    highlightColor,
+    formatPainterActive,
+    onFontFamily: (f) => {
+      fontFamily = f;
+      execFormat('fontName', f);
+    },
+    onFontSize: (sz) => applyFontSize(`${sz}pt`),
+    onStepFontSize: (delta) => {
+      const cur = Number.parseFloat(fontSize) || 12;
+      let idx = WORD_PT_STEPS.findIndex((v) => v >= cur);
+      if (idx < 0) idx = WORD_PT_STEPS.length - 1;
+      const next = WORD_PT_STEPS[Math.max(0, Math.min(WORD_PT_STEPS.length - 1, idx + delta))];
+      applyFontSize(`${next}pt`);
+    },
+    onFormatPainter: activateFormatPainter,
+    onBold: () => execFormat('bold'),
+    onItalic: () => execFormat('italic'),
+    onUnderline: () => execFormat('underline'),
+    onHighlightColor: (hex) => {
+      highlightColor = hex;
+      execFormat('hiliteColor', hex);
+    },
+    onTextColor: (hex) => {
+      textColor = hex;
+      execFormat('foreColor', hex);
+    },
+    onBullets: () => execFormat('insertUnorderedList'),
+    onNumbering: () => execFormat('insertOrderedList'),
+    onApplyStyle: (preset) => applyStylePreset(preset),
+    onNewComment: () => {
+      restoreSavedSelection();
+      commentDraftQuote = window.getSelection()?.toString().trim().slice(0, 140) || '';
+      showCommentBar = true;
+    }
+  });
 
   function handleWordContextMenu(e: MouseEvent) {
     if (!editorEl) return;
@@ -2677,7 +2774,269 @@
     }
   }
 
-  function handleEditorDblClick() {
+  // ------------------------------------------------------------------
+  // Double-Click In-Place Header & Footer Editing (MS Word Parity)
+  // ------------------------------------------------------------------
+  type HfVariant = 'first' | 'even' | 'default';
+  type HfSlot = 'left' | 'center' | 'right';
+  type HfTextKey =
+    | 'header_left'
+    | 'header_center'
+    | 'header_right'
+    | 'footer_left'
+    | 'footer_center'
+    | 'footer_right'
+    | 'first_header_left'
+    | 'first_header_center'
+    | 'first_header_right'
+    | 'first_footer_left'
+    | 'first_footer_center'
+    | 'first_footer_right'
+    | 'even_header_left'
+    | 'even_header_center'
+    | 'even_header_right'
+    | 'even_footer_left'
+    | 'even_footer_center'
+    | 'even_footer_right';
+
+  function getHfVariantForPage(pIdx: number): HfVariant {
+    if (hfConfig.different_first_page && pIdx === 0) return 'first';
+    if (hfConfig.different_odd_even && (pIdx + 1) % 2 === 0) return 'even';
+    return 'default';
+  }
+
+  function getHfKey(zone: 'header' | 'footer', variant: HfVariant, slot: HfSlot): HfTextKey {
+    const prefix = variant === 'first' ? 'first_' : variant === 'even' ? 'even_' : '';
+    return `${prefix}${zone}_${slot}` as HfTextKey;
+  }
+
+  function getHfBandLabel(zone: 'header' | 'footer', pIdx: number): string {
+    const zLabel = zone === 'header' ? 'Header' : 'Footer';
+    if (hfConfig.different_first_page && pIdx === 0) return `First Page ${zLabel}`;
+    if (hfConfig.different_odd_even) {
+      return (pIdx + 1) % 2 === 0 ? `Even Page ${zLabel}` : `Odd Page ${zLabel}`;
+    }
+    return zLabel;
+  }
+
+  function toRomanNumeral(num: number, upper: boolean): string {
+    if (num <= 0) return String(num);
+    const table: Array<[number, string]> = [
+      [1000, 'm'],
+      [900, 'cm'],
+      [500, 'd'],
+      [400, 'cd'],
+      [100, 'c'],
+      [90, 'xc'],
+      [50, 'l'],
+      [40, 'xl'],
+      [10, 'x'],
+      [9, 'ix'],
+      [5, 'v'],
+      [4, 'iv'],
+      [1, 'i']
+    ];
+    let rem = num;
+    let out = '';
+    for (const [val, sym] of table) {
+      while (rem >= val) {
+        out += sym;
+        rem -= val;
+      }
+    }
+    return upper ? out.toUpperCase() : out;
+  }
+
+  function formatPageNumberValue(num: number): string {
+    if (hfConfig.page_num_format === 'roman_lower') return toRomanNumeral(num, false);
+    if (hfConfig.page_num_format === 'roman_upper') return toRomanNumeral(num, true);
+    return String(num);
+  }
+
+  function expandHfTokens(raw: string, pIdx: number, total: number): string {
+    if (!raw) return '';
+    const curNum = hfConfig.page_num_start + pIdx;
+    const totalNum = Math.max(curNum, hfConfig.page_num_start + total - 1);
+    const today = new Date().toLocaleDateString(dialect === 'en-GB' ? 'en-GB' : 'en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric'
+    });
+    return raw
+      .replace(/\{page\}/gi, formatPageNumberValue(curNum))
+      .replace(/\{pages\}/gi, formatPageNumberValue(totalNum))
+      .replace(/\{date\}/gi, today)
+      .replace(/\{title\}/gi, docTitle.trim() || 'Untitled Document');
+  }
+
+  function getRenderedHfSlots(zone: 'header' | 'footer', pIdx: number, total: number): { left: string; center: string; right: string } {
+    const variant = getHfVariantForPage(pIdx);
+    const rawL = hfConfig[getHfKey(zone, variant, 'left')] || '';
+    const rawC = hfConfig[getHfKey(zone, variant, 'center')] || '';
+    const rawR = hfConfig[getHfKey(zone, variant, 'right')] || '';
+    let left = expandHfTokens(rawL, pIdx, total);
+    let center = expandHfTokens(rawC, pIdx, total);
+    let right = expandHfTokens(rawR, pIdx, total);
+
+    const suppressAutoOnFirst = hfConfig.different_first_page && pIdx === 0;
+    const hasExplicitPn = /\{page\}/i.test(`${rawL} ${rawC} ${rawR}`);
+    if (hfConfig.show_page_numbers && hfConfig.page_num_position === zone && !suppressAutoOnFirst && !hasExplicitPn) {
+      const curNum = hfConfig.page_num_start + pIdx;
+      const totalNum = Math.max(curNum, hfConfig.page_num_start + total - 1);
+      const pnStr =
+        hfConfig.page_num_format === 'page_x_of_y'
+          ? `Page ${formatPageNumberValue(curNum)} of ${formatPageNumberValue(totalNum)}`
+          : formatPageNumberValue(curNum);
+      if (hfConfig.page_num_align === 'left') {
+        left = left ? `${left}  ${pnStr}` : pnStr;
+      } else if (hfConfig.page_num_align === 'center') {
+        center = center ? `${center}  ${pnStr}` : pnStr;
+      } else {
+        right = right ? `${right}  ${pnStr}` : pnStr;
+      }
+    }
+    return { left, center, right };
+  }
+
+  function updateHfConfig(patch: Partial<DocHeaderFooter>) {
+    hfConfig = { ...hfConfig, ...patch };
+    showPageNumbers = hfConfig.show_page_numbers;
+    headerText = hfConfig.header_left || hfConfig.header_center || hfConfig.header_right || '';
+    footerText = hfConfig.footer_left || hfConfig.footer_center || hfConfig.footer_right || '';
+    scheduleSave();
+  }
+
+  function updateHfSlotText(zone: 'header' | 'footer', pIdx: number, slot: HfSlot, value: string) {
+    const variant = getHfVariantForPage(pIdx);
+    const key = getHfKey(zone, variant, slot);
+    updateHfConfig({ [key]: value } as Partial<DocHeaderFooter>);
+  }
+
+  async function enterHeaderFooterMode(zone: 'header' | 'footer', pIdx = 0, slot: HfSlot = 'left') {
+    const clampedPage = Math.max(0, Math.min(pageCount - 1, pIdx));
+    hfEditZone = zone;
+    hfActivePageIdx = clampedPage;
+    hfActiveSlot = slot;
+    await tick();
+    const sel = `input[data-hf-input="${clampedPage}-${zone}-${slot}"]`;
+    const el = paperStageEl?.querySelector<HTMLInputElement>(sel);
+    el?.focus();
+    el?.select();
+  }
+
+  function exitHeaderFooterMode() {
+    if (hfEditZone === null) return;
+    hfEditZone = null;
+    scheduleSave();
+    void tick().then(() => editorEl?.focus());
+  }
+
+  function insertHfQuickField(token: '{page}' | '{pages}' | '{date}' | '{title}') {
+    const zone = hfEditZone ?? 'header';
+    const variant = getHfVariantForPage(hfActivePageIdx);
+    const key = getHfKey(zone, variant, hfActiveSlot);
+    const cur = hfConfig[key] || '';
+    const next = cur && !cur.endsWith(' ') ? `${cur} ${token}` : `${cur}${token}`;
+    updateHfConfig({ [key]: next } as Partial<DocHeaderFooter>);
+    void tick().then(() => {
+      const sel = `input[data-hf-input="${hfActivePageIdx}-${zone}-${hfActiveSlot}"]`;
+      const el = paperStageEl?.querySelector<HTMLInputElement>(sel);
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }
+
+  function applyHeaderPreset(preset: 'blank' | 'three_col' | 'running_rule' | 'title_date' | 'clear') {
+    const v = getHfVariantForPage(hfActivePageIdx);
+    const kL = getHfKey('header', v, 'left');
+    const kC = getHfKey('header', v, 'center');
+    const kR = getHfKey('header', v, 'right');
+    if (preset === 'clear') {
+      updateHfConfig({ [kL]: '', [kC]: '', [kR]: '', header_border: false } as Partial<DocHeaderFooter>);
+    } else if (preset === 'blank') {
+      updateHfConfig({ [kL]: '{title}', [kC]: '', [kR]: '' } as Partial<DocHeaderFooter>);
+    } else if (preset === 'three_col') {
+      updateHfConfig({ [kL]: '{title}', [kC]: 'Draft', [kR]: '{date}' } as Partial<DocHeaderFooter>);
+    } else if (preset === 'running_rule') {
+      updateHfConfig({ [kL]: '{title}', [kC]: '', [kR]: '{date}', header_border: true } as Partial<DocHeaderFooter>);
+    } else if (preset === 'title_date') {
+      updateHfConfig({ [kL]: '{title}', [kC]: '', [kR]: '{date}' } as Partial<DocHeaderFooter>);
+    }
+    void enterHeaderFooterMode('header', hfActivePageIdx, 'left');
+  }
+
+  function applyFooterPreset(preset: 'blank' | 'three_col' | 'page_x_of_y' | 'confidential' | 'clear') {
+    const v = getHfVariantForPage(hfActivePageIdx);
+    const kL = getHfKey('footer', v, 'left');
+    const kC = getHfKey('footer', v, 'center');
+    const kR = getHfKey('footer', v, 'right');
+    if (preset === 'clear') {
+      updateHfConfig({ [kL]: '', [kC]: '', [kR]: '', footer_border: false, show_page_numbers: false } as Partial<DocHeaderFooter>);
+    } else if (preset === 'blank') {
+      updateHfConfig({ [kL]: '', [kC]: '', [kR]: '' } as Partial<DocHeaderFooter>);
+    } else if (preset === 'three_col') {
+      updateHfConfig({ [kL]: '{title}', [kC]: '{date}', [kR]: 'Page {page} of {pages}', show_page_numbers: true } as Partial<DocHeaderFooter>);
+    } else if (preset === 'page_x_of_y') {
+      updateHfConfig({
+        [kL]: '',
+        [kC]: '',
+        [kR]: '',
+        show_page_numbers: true,
+        page_num_position: 'footer',
+        page_num_align: 'right',
+        page_num_format: 'page_x_of_y'
+      } as Partial<DocHeaderFooter>);
+    } else if (preset === 'confidential') {
+      updateHfConfig({
+        [kL]: 'Confidential',
+        [kC]: '',
+        [kR]: 'Page {page} of {pages}',
+        footer_border: true,
+        show_page_numbers: true
+      } as Partial<DocHeaderFooter>);
+    }
+    void enterHeaderFooterMode('footer', hfActivePageIdx, 'left');
+  }
+
+  function detectHfHitFromPointer(e: MouseEvent): { zone: 'header' | 'footer'; pageIdx: number; slot: HfSlot } | null {
+    if (!paperStageEl) return null;
+    const rect = paperStageEl.getBoundingClientRect();
+    const scale = Math.max(0.25, zoom / 100);
+    const stageX = (e.clientX - rect.left) / scale;
+    const stageY = (e.clientY - rect.top) / scale;
+    const isSideBySide = viewLayout === 'side_by_side' && pageCount > 1;
+    const colStride = paperWidthPx + PAGE_GAP_PX;
+    const rowStride = paperMinHeightPx + PAGE_GAP_PX;
+    const colIdx = isSideBySide ? Math.max(0, Math.min(1, Math.floor(stageX / colStride))) : 0;
+    const rowIdx = Math.max(0, Math.floor(stageY / rowStride));
+    const pageIdx = isSideBySide ? rowIdx * 2 + colIdx : rowIdx;
+    if (pageIdx < 0 || pageIdx >= pageCount) return null;
+
+    const localX = isSideBySide ? stageX - colIdx * colStride : stageX;
+    const localY = stageY - rowIdx * rowStride;
+    if (localX < 0 || localX > paperWidthPx || localY < 0 || localY > paperMinHeightPx) return null;
+
+    const innerW = Math.max(60, paperWidthPx - paperMarginPx.left - paperMarginPx.right);
+    const relX = (localX - paperMarginPx.left) / innerW;
+    const slot: HfSlot = relX > 0.66 ? 'right' : relX > 0.33 ? 'center' : 'left';
+    const topBandH = Math.max(46, paperMarginPx.top - 4);
+    const botBandH = Math.max(46, paperMarginPx.bottom - 4);
+
+    if (localY <= topBandH) return { zone: 'header', pageIdx, slot };
+    if (localY >= paperMinHeightPx - botBandH) return { zone: 'footer', pageIdx, slot };
+    return null;
+  }
+
+  function handleEditorDblClick(e: MouseEvent) {
+    const hfHit = detectHfHitFromPointer(e);
+    if (hfHit) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      void enterHeaderFooterMode(hfHit.zone, hfHit.pageIdx, hfHit.slot);
+      return;
+    }
     const word = (window.getSelection()?.toString() || '').trim();
     if (word && /^[A-Za-z'-]{2,40}$/.test(word)) {
       dictLookupWord = word;
@@ -2687,6 +3046,11 @@
   }
 
   function handleStudioKeydown(e: KeyboardEvent) {
+    if (hfEditZone !== null && e.key === 'Escape') {
+      e.preventDefault();
+      exitHeaderFooterMode();
+      return;
+    }
     if (readMode && e.key === 'Escape') {
       e.preventDefault();
       readMode = false;
@@ -3250,14 +3614,16 @@
             }}
             onParaSpaceAfter={(px) => (paraSpaceAfterPx = px)}
             onHeaderText={(t) => {
-              headerText = t;
-              scheduleSave();
+              updateHfConfig({ header_left: t });
             }}
             onFooterText={(t) => {
-              footerText = t;
-              scheduleSave();
+              updateHfConfig({ footer_left: t });
             }}
-            onTogglePageNumbers={() => (showPageNumbers = !showPageNumbers)}
+            onTogglePageNumbers={() => {
+              updateHfConfig({ show_page_numbers: !hfConfig.show_page_numbers });
+            }}
+            onEditHeader={() => void enterHeaderFooterMode('header', Math.max(0, currentPageNum - 1), 'left')}
+            onEditFooter={() => void enterHeaderFooterMode('footer', Math.max(0, currentPageNum - 1), 'left')}
             onInsertToc={insertTableOfContents}
             onRefreshToc={refreshTableOfContents}
             onOpenFootnote={() => (showFootnoteBar = !showFootnoteBar)}
@@ -3301,6 +3667,19 @@
             onToggleLeftSidebar={() => (leftSidebarOpen = !leftSidebarOpen)}
             onToggleRightInspector={() => (rightInspectorOpen = !rightInspectorOpen)}
           />
+          {#if hfEditZone !== null}
+            <HeaderFooterRibbon
+              activeZone={hfEditZone}
+              activeVariantLabel={getHfBandLabel(hfEditZone, hfActivePageIdx)}
+              config={hfConfig}
+              onChange={updateHfConfig}
+              onSwitchZone={(z) => void enterHeaderFooterMode(z, hfActivePageIdx, hfActiveSlot)}
+              onInsertField={insertHfQuickField}
+              onApplyHeaderPreset={applyHeaderPreset}
+              onApplyFooterPreset={applyFooterPreset}
+              onClose={exitHeaderFooterMode}
+            />
+          {/if}
         {/if}
 
         <!-- Find & Replace Bar (`Ctrl+H` / `Ctrl+F`) -->
@@ -3613,13 +3992,17 @@
               style="width: {scaledFrameWidthPx}px; min-height: {scaledFrameHeightPx}px;"
             >
               <div
+                bind:this={paperStageEl}
                 class="paper-scale-stage"
                 class:side-by-side={viewLayout === 'side_by_side' && pageCount > 1}
+                class:is-hf-editing={hfEditZone !== null}
                 style="width: {effectiveSpreadWidthPx}px; min-height: {effectiveSpreadHeightPx}px; transform: scale({zoom / 100}); transform-origin: top left;"
               >
-                <!-- Discrete Paginated Sheet Underlays (Visual Page Breaks, Shadows, Per-Page Header/Footer & Page Numbers) -->
+                <!-- Discrete Paginated Sheet Underlays (Visual Page Breaks, Shadows, Watermark) -->
                 <div class="page-sheets-backdrop" aria-hidden="true">
                   {#each Array.from({ length: pageCount }, (_, i) => i) as pIdx}
+                    {@const hdrSlots = getRenderedHfSlots('header', pIdx, pageCount)}
+                    {@const ftrSlots = getRenderedHfSlots('footer', pIdx, pageCount)}
                     <div
                       class="paper-sheet page-card border-{pageBorder}"
                       class:paper-white={paperStyle === 'print_white'}
@@ -3630,17 +4013,232 @@
                       {#if watermarkText.trim()}
                         <div class="page-watermark">{watermarkText}</div>
                       {/if}
-                      {#if headerText.trim()}
-                        <div class="paper-header-band" style="padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px;">
-                          <span>{headerText}</span>
+                      {#if hfEditZone === null && (hdrSlots.left || hdrSlots.center || hdrSlots.right)}
+                        <div
+                          class="paper-header-band"
+                          class:has-rule={hfConfig.header_border}
+                          style="top: {Math.round(hfConfig.header_from_top_in * SCREEN_DPI)}px; padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px; font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};"
+                        >
+                          <span class="hf-col left">{hdrSlots.left}</span>
+                          <span class="hf-col center">{hdrSlots.center}</span>
+                          <span class="hf-col right">{hdrSlots.right}</span>
                         </div>
                       {/if}
-                      {#if footerText.trim() || showPageNumbers}
-                        <div class="paper-footer-band" style="padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px;">
-                          <span>{footerText}</span>
-                          {#if showPageNumbers}
-                            <span>Page {pIdx + 1} of {pageCount}</span>
-                          {/if}
+                      {#if hfEditZone === null && (ftrSlots.left || ftrSlots.center || ftrSlots.right)}
+                        <div
+                          class="paper-footer-band"
+                          class:has-rule={hfConfig.footer_border}
+                          style="bottom: {Math.round(hfConfig.footer_from_bottom_in * SCREEN_DPI)}px; padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px; font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};"
+                        >
+                          <span class="hf-col left">{ftrSlots.left}</span>
+                          <span class="hf-col center">{ftrSlots.center}</span>
+                          <span class="hf-col right">{ftrSlots.right}</span>
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+
+                <!-- Interactive Per-Page Header & Footer Double-Click Zones + In-Place MS-Word Editors -->
+                <div class="page-hf-overlay no-print">
+                  {#each Array.from({ length: pageCount }, (_, i) => i) as pIdx}
+                    {@const variant = getHfVariantForPage(pIdx)}
+                    {@const topBandH = Math.max(46, paperMarginPx.top - 4)}
+                    {@const botBandH = Math.max(46, paperMarginPx.bottom - 4)}
+                    <div
+                      class="hf-page-frame"
+                      class:paper-white={paperStyle === 'print_white'}
+                      class:paper-sepia={paperStyle === 'sepia'}
+                      class:paper-dark={paperStyle === 'dark'}
+                      style="width: {paperWidthPx}px; height: {paperMinHeightPx}px;"
+                    >
+                      {#if hfEditZone === null}
+                        <!-- Subtle double-click margin triggers: full margin on outer edges, slim 28px header/footer band on inner pages so body text clicks are never blocked -->
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
+                        <!-- svelte-ignore a11y_click_events_have_key_events -->
+                        <div
+                          class="hf-hit-zone is-header"
+                          style="height: {pIdx === 0 ? topBandH : 28}px;"
+                          title="Double-click to edit header"
+                          onclick={() => editorEl?.focus()}
+                          ondblclick={(e) => {
+                            e.stopPropagation();
+                            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                            const rel = (e.clientX - r.left) / Math.max(1, r.width);
+                            const sl = rel > 0.66 ? 'right' : rel > 0.33 ? 'center' : 'left';
+                            void enterHeaderFooterMode('header', pIdx, sl);
+                          }}
+                        ></div>
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
+                        <!-- svelte-ignore a11y_click_events_have_key_events -->
+                        <div
+                          class="hf-hit-zone is-footer"
+                          style="height: {pIdx === pageCount - 1 ? botBandH : 28}px;"
+                          title="Double-click to edit footer"
+                          onclick={() => editorEl?.focus()}
+                          ondblclick={(e) => {
+                            e.stopPropagation();
+                            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                            const rel = (e.clientX - r.left) / Math.max(1, r.width);
+                            const sl = rel > 0.66 ? 'right' : rel > 0.33 ? 'center' : 'left';
+                            void enterHeaderFooterMode('footer', pIdx, sl);
+                          }}
+                        ></div>
+                      {:else}
+                        <!-- Active Header In-Place Editor -->
+                        <div
+                          class="hf-edit-band is-header"
+                          class:is-focused={hfEditZone === 'header' && hfActivePageIdx === pIdx}
+                          class:has-rule={hfConfig.header_border}
+                          style="height: {Math.max(56, paperMarginPx.top)}px; padding: {Math.round(hfConfig.header_from_top_in * SCREEN_DPI)}px {paperMarginPx.right}px 6px {paperMarginPx.left}px;"
+                        >
+                          <div class="hf-slots-row" style="font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};">
+                            <input
+                              type="text"
+                              class="hf-slot-inp left"
+                              data-hf-input="{pIdx}-header-left"
+                              placeholder="Type header…"
+                              aria-label="{getHfBandLabel('header', pIdx)} left"
+                              value={hfConfig[getHfKey('header', variant, 'left')]}
+                              onfocus={() => {
+                                hfEditZone = 'header';
+                                hfActivePageIdx = pIdx;
+                                hfActiveSlot = 'left';
+                              }}
+                              oninput={(e) => updateHfSlotText('header', pIdx, 'left', (e.currentTarget as HTMLInputElement).value)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  exitHeaderFooterMode();
+                                }
+                              }}
+                            />
+                            <input
+                              type="text"
+                              class="hf-slot-inp center"
+                              data-hf-input="{pIdx}-header-center"
+                              placeholder="Center"
+                              aria-label="{getHfBandLabel('header', pIdx)} center"
+                              value={hfConfig[getHfKey('header', variant, 'center')]}
+                              onfocus={() => {
+                                hfEditZone = 'header';
+                                hfActivePageIdx = pIdx;
+                                hfActiveSlot = 'center';
+                              }}
+                              oninput={(e) => updateHfSlotText('header', pIdx, 'center', (e.currentTarget as HTMLInputElement).value)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  exitHeaderFooterMode();
+                                }
+                              }}
+                            />
+                            <input
+                              type="text"
+                              class="hf-slot-inp right"
+                              data-hf-input="{pIdx}-header-right"
+                              placeholder={hfConfig.show_page_numbers && hfConfig.page_num_position === 'header' && hfConfig.page_num_align === 'right' && !(hfConfig.different_first_page && pIdx === 0) ? formatPageNumberValue(hfConfig.page_num_start + pIdx) : 'Right'}
+                              aria-label="{getHfBandLabel('header', pIdx)} right"
+                              value={hfConfig[getHfKey('header', variant, 'right')]}
+                              onfocus={() => {
+                                hfEditZone = 'header';
+                                hfActivePageIdx = pIdx;
+                                hfActiveSlot = 'right';
+                              }}
+                              oninput={(e) => updateHfSlotText('header', pIdx, 'right', (e.currentTarget as HTMLInputElement).value)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  exitHeaderFooterMode();
+                                }
+                              }}
+                            />
+                          </div>
+                          <span class="hf-zone-tag is-header">{getHfBandLabel('header', pIdx)}</span>
+                        </div>
+
+                        <!-- Dimmed Body Exit Shield: double-click anywhere in body to exit Header & Footer mode -->
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
+                        <div
+                          class="hf-body-exit-shield"
+                          style="top: {Math.max(56, paperMarginPx.top)}px; bottom: {Math.max(56, paperMarginPx.bottom)}px;"
+                          title="Double-click document body to close Header & Footer"
+                          ondblclick={(e) => {
+                            e.stopPropagation();
+                            exitHeaderFooterMode();
+                          }}
+                        ></div>
+
+                        <!-- Active Footer In-Place Editor -->
+                        <div
+                          class="hf-edit-band is-footer"
+                          class:is-focused={hfEditZone === 'footer' && hfActivePageIdx === pIdx}
+                          class:has-rule={hfConfig.footer_border}
+                          style="height: {Math.max(56, paperMarginPx.bottom)}px; padding: 6px {paperMarginPx.right}px {Math.round(hfConfig.footer_from_bottom_in * SCREEN_DPI)}px {paperMarginPx.left}px;"
+                        >
+                          <span class="hf-zone-tag is-footer">{getHfBandLabel('footer', pIdx)}</span>
+                          <div class="hf-slots-row" style="font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};">
+                            <input
+                              type="text"
+                              class="hf-slot-inp left"
+                              data-hf-input="{pIdx}-footer-left"
+                              placeholder="Type footer…"
+                              aria-label="{getHfBandLabel('footer', pIdx)} left"
+                              value={hfConfig[getHfKey('footer', variant, 'left')]}
+                              onfocus={() => {
+                                hfEditZone = 'footer';
+                                hfActivePageIdx = pIdx;
+                                hfActiveSlot = 'left';
+                              }}
+                              oninput={(e) => updateHfSlotText('footer', pIdx, 'left', (e.currentTarget as HTMLInputElement).value)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  exitHeaderFooterMode();
+                                }
+                              }}
+                            />
+                            <input
+                              type="text"
+                              class="hf-slot-inp center"
+                              data-hf-input="{pIdx}-footer-center"
+                              placeholder="Center"
+                              aria-label="{getHfBandLabel('footer', pIdx)} center"
+                              value={hfConfig[getHfKey('footer', variant, 'center')]}
+                              onfocus={() => {
+                                hfEditZone = 'footer';
+                                hfActivePageIdx = pIdx;
+                                hfActiveSlot = 'center';
+                              }}
+                              oninput={(e) => updateHfSlotText('footer', pIdx, 'center', (e.currentTarget as HTMLInputElement).value)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  exitHeaderFooterMode();
+                                }
+                              }}
+                            />
+                            <input
+                              type="text"
+                              class="hf-slot-inp right"
+                              data-hf-input="{pIdx}-footer-right"
+                              placeholder={hfConfig.show_page_numbers && hfConfig.page_num_position === 'footer' && hfConfig.page_num_align === 'right' && !(hfConfig.different_first_page && pIdx === 0) ? (hfConfig.page_num_format === 'page_x_of_y' ? `Page ${formatPageNumberValue(hfConfig.page_num_start + pIdx)} of ${formatPageNumberValue(hfConfig.page_num_start + pageCount - 1)}` : formatPageNumberValue(hfConfig.page_num_start + pIdx)) : 'Right'}
+                              aria-label="{getHfBandLabel('footer', pIdx)} right"
+                              value={hfConfig[getHfKey('footer', variant, 'right')]}
+                              onfocus={() => {
+                                hfEditZone = 'footer';
+                                hfActivePageIdx = pIdx;
+                                hfActiveSlot = 'right';
+                              }}
+                              oninput={(e) => updateHfSlotText('footer', pIdx, 'right', (e.currentTarget as HTMLInputElement).value)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  exitHeaderFooterMode();
+                                }
+                              }}
+                            />
+                          </div>
                         </div>
                       {/if}
                     </div>
@@ -3911,6 +4509,7 @@
   x={ctxMenu.x}
   y={ctxMenu.y}
   items={ctxMenu.items}
+  miniToolbar={wordMiniToolbar}
   onClose={() => (ctxMenu = { ...ctxMenu, open: false })}
 />
 
@@ -3990,47 +4589,51 @@
 
 <!-- Table Grid Picker & Symbols Popovers -->
 {#if showTableGrid}
-  <div class="pop-backdrop no-print" role="presentation" onclick={() => (showTableGrid = false)}></div>
-  <div class="grid-pop aerogel-rain no-print" style="left: {tableGridPos.x}px; top: {tableGridPos.y}px;">
-    <div class="gp-label">{tableHoverRow} × {tableHoverCol}</div>
-    <div class="gp-cells">
-      {#each Array.from({ length: 6 }, (_, r) => r + 1) as r}
-        {#each Array.from({ length: 6 }, (_, c) => c + 1) as c}
-          <button
-            type="button"
-            class="gp-cell"
-            class:lit={r <= tableHoverRow && c <= tableHoverCol}
-            onmouseenter={() => {
-              tableHoverRow = r;
-              tableHoverCol = c;
-            }}
-            onclick={() => insertTable(r, c)}
-            aria-label="{r} by {c} table"
-          ></button>
+  <div use:portal class="doc-pop-portal no-print">
+    <div class="pop-backdrop no-print" role="presentation" onclick={() => (showTableGrid = false)}></div>
+    <div class="grid-pop aerogel-rain no-print" style="left: {tableGridPos.x}px; top: {tableGridPos.y}px;">
+      <div class="gp-label">{tableHoverRow} × {tableHoverCol}</div>
+      <div class="gp-cells">
+        {#each Array.from({ length: 6 }, (_, r) => r + 1) as r}
+          {#each Array.from({ length: 6 }, (_, c) => c + 1) as c}
+            <button
+              type="button"
+              class="gp-cell"
+              class:lit={r <= tableHoverRow && c <= tableHoverCol}
+              onmouseenter={() => {
+                tableHoverRow = r;
+                tableHoverCol = c;
+              }}
+              onclick={() => insertTable(r, c)}
+              aria-label="{r} by {c} table"
+            ></button>
+          {/each}
         {/each}
-      {/each}
+      </div>
     </div>
   </div>
 {/if}
 
 {#if showSymbolsMenu}
-  <div class="pop-backdrop no-print" role="presentation" onclick={() => (showSymbolsMenu = false)}></div>
-  <div class="sym-pop aerogel-rain no-print" style="left: {symbolsPos.x}px; top: {symbolsPos.y}px;">
-    {#each SYMBOLS as sym}
-      <button
-        type="button"
-        class="sym-btn inner-fill"
-        onclick={() => {
-          insertHtmlAtCaret(escapeHtml(sym));
-          showSymbolsMenu = false;
-        }}
-      >{sym}</button>
-    {/each}
+  <div use:portal class="doc-pop-portal no-print">
+    <div class="pop-backdrop no-print" role="presentation" onclick={() => (showSymbolsMenu = false)}></div>
+    <div class="sym-pop aerogel-rain no-print" style="left: {symbolsPos.x}px; top: {symbolsPos.y}px;">
+      {#each SYMBOLS as sym}
+        <button
+          type="button"
+          class="sym-btn inner-fill"
+          onclick={() => {
+            insertHtmlAtCaret(escapeHtml(sym));
+            showSymbolsMenu = false;
+          }}
+        >{sym}</button>
+      {/each}
+    </div>
   </div>
 {/if}
 
 {#if selectedImgToolbar}
-  <div class="img-float-bar aerogel-rain no-print" style="left: {selectedImgToolbar.x}px; top: {selectedImgToolbar.y}px;">
+  <div use:portal class="img-float-bar aerogel-rain no-print" style="left: {selectedImgToolbar.x}px; top: {selectedImgToolbar.y}px;">
     <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(25)}>25%</button>
     <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(50)}>50%</button>
     <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(75)}>75%</button>
@@ -4103,6 +4706,8 @@
     font-size: 13px;
     letter-spacing: 0.1em;
     color: var(--accent);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .doc-title-inp {
     background: transparent;
@@ -4110,9 +4715,11 @@
     color: var(--ink);
     font-size: 14px;
     font-weight: 600;
-    width: 210px;
+    width: 200px;
+    min-width: 110px;
     padding: 3px 6px;
     border-radius: 7px;
+    text-overflow: ellipsis;
   }
   .doc-title-inp:focus {
     outline: 1px solid var(--accent);
@@ -4121,6 +4728,8 @@
   .save-dot {
     font-size: 11px;
     color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .wm-tab {
     padding: 4px 11px;
@@ -4128,6 +4737,8 @@
     font-size: 11.5px;
     color: var(--muted);
     background: rgba(var(--bg-rgb), 0.2);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .wm-tab.active {
     background: var(--brand);
@@ -4143,6 +4754,8 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .ic-toggle.active {
     background: var(--brand);
@@ -4189,6 +4802,7 @@
     border-radius: 8px;
     font-size: 11px;
     color: var(--muted);
+    white-space: nowrap;
   }
   .dr-tab.active {
     background: var(--brand);
@@ -4204,6 +4818,7 @@
   }
   .dr-list {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 8px;
     display: flex;
@@ -4216,6 +4831,7 @@
     padding: 8px;
   }
   .doc-item {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -4685,17 +5301,189 @@
     position: absolute;
     left: 0;
     right: 0;
-    display: flex;
-    justify-content: space-between;
-    font-size: 10.5px;
-    opacity: 0.62;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    align-items: center;
+    gap: 8px;
+    font-size: 10pt;
+    opacity: 0.72;
     pointer-events: none;
   }
-  .paper-header-band {
-    top: 22px;
+  .paper-header-band.has-rule {
+    padding-bottom: 5px;
+    border-bottom: 1px solid rgba(100, 116, 139, 0.35);
   }
-  .paper-footer-band {
-    bottom: 22px;
+  .paper-footer-band.has-rule {
+    padding-top: 5px;
+    border-top: 1px solid rgba(100, 116, 139, 0.35);
+  }
+  .hf-col {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hf-col.left {
+    text-align: left;
+  }
+  .hf-col.center {
+    text-align: center;
+  }
+  .hf-col.right {
+    text-align: right;
+  }
+  .paper-scale-stage.is-hf-editing .editor-overlay {
+    opacity: 0.38;
+    pointer-events: none;
+    user-select: none;
+    filter: saturate(0.7);
+    transition: opacity 0.16s ease;
+  }
+  .page-hf-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    pointer-events: none;
+  }
+  .paper-scale-stage.side-by-side .page-hf-overlay {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-content: flex-start;
+  }
+  .hf-page-frame {
+    position: relative;
+    flex-shrink: 0;
+    pointer-events: none;
+  }
+  .hf-page-frame.paper-white {
+    color: #111827;
+  }
+  .hf-page-frame.paper-sepia {
+    color: #292524;
+  }
+  .hf-page-frame.paper-dark {
+    color: #e8f0fb;
+  }
+  .hf-hit-zone {
+    position: absolute;
+    left: 0;
+    right: 0;
+    pointer-events: auto;
+    cursor: text;
+    border-bottom: 1px dashed transparent;
+    border-top: 1px dashed transparent;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .hf-hit-zone.is-header {
+    top: 0;
+  }
+  .hf-hit-zone.is-footer {
+    bottom: 0;
+  }
+  .hf-hit-zone.is-header:hover {
+    background: rgba(59, 130, 246, 0.05);
+    border-bottom-color: rgba(59, 130, 246, 0.35);
+  }
+  .hf-hit-zone.is-footer:hover {
+    background: rgba(59, 130, 246, 0.05);
+    border-top-color: rgba(59, 130, 246, 0.35);
+  }
+  .hf-body-exit-shield {
+    position: absolute;
+    left: 0;
+    right: 0;
+    pointer-events: auto;
+    cursor: default;
+  }
+  .hf-edit-band {
+    position: absolute;
+    left: 0;
+    right: 0;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    box-sizing: border-box;
+    background: rgba(59, 130, 246, 0.045);
+  }
+  .hf-edit-band.is-header {
+    top: 0;
+    border-bottom: 1.5px dashed #3b82f6;
+  }
+  .hf-edit-band.is-footer {
+    bottom: 0;
+    justify-content: flex-end;
+    border-top: 1.5px dashed #3b82f6;
+  }
+  .hf-edit-band.is-focused {
+    background: rgba(59, 130, 246, 0.09);
+  }
+  .hf-zone-tag {
+    position: absolute;
+    left: 14px;
+    padding: 1px 8px;
+    border-radius: 0 0 6px 6px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    background: #2563eb;
+    color: #ffffff;
+    pointer-events: none;
+    user-select: none;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+  }
+  .hf-zone-tag.is-header {
+    bottom: -19px;
+  }
+  .hf-zone-tag.is-footer {
+    top: -19px;
+    border-radius: 6px 6px 0 0;
+  }
+  .hf-slots-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    align-items: center;
+  }
+  .hf-edit-band.is-header.has-rule .hf-slots-row {
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(100, 116, 139, 0.45);
+  }
+  .hf-edit-band.is-footer.has-rule .hf-slots-row {
+    padding-top: 4px;
+    border-top: 1px solid rgba(100, 116, 139, 0.45);
+  }
+  .hf-slot-inp {
+    width: 100%;
+    min-width: 0;
+    background: transparent;
+    border: 1px dashed rgba(59, 130, 246, 0.25);
+    border-radius: 4px;
+    padding: 2px 5px;
+    color: inherit;
+    font: inherit;
+    outline: none;
+  }
+  .hf-slot-inp:focus {
+    border-color: #2563eb;
+    background: rgba(59, 130, 246, 0.08);
+  }
+  .hf-slot-inp::placeholder {
+    color: currentColor;
+    opacity: 0.35;
+  }
+  .hf-slot-inp.left {
+    text-align: left;
+  }
+  .hf-slot-inp.center {
+    text-align: center;
+  }
+  .hf-slot-inp.right {
+    text-align: right;
   }
   .word-paper {
     min-height: 100%;
@@ -4965,18 +5753,29 @@
     font-size: 11px;
     color: var(--muted);
   }
+  .doc-pop-portal {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    pointer-events: none;
+  }
   .pop-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 150;
+    z-index: 9501;
+    pointer-events: auto;
   }
   .grid-pop,
   .sym-pop,
   .img-float-bar {
     position: fixed;
-    z-index: 155;
+    z-index: 9502;
+    pointer-events: auto;
     padding: 8px;
     border-radius: 12px;
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
   }
   .gp-label {
     font-size: 11px;

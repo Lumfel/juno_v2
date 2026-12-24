@@ -1806,7 +1806,7 @@
     align-items: center;
     gap: 14px;
     padding: 13px 14px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid rgba(var(--accent-rgb), 0.14);
     border-radius: 12px;
     text-align: left;
     cursor: pointer;
@@ -1816,7 +1816,7 @@
     cursor: default;
   }
   .txn-row:hover {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(var(--accent-rgb), 0.09);
   }
   .txn-row.selected {
     background: rgba(255, 122, 61, 0.1);
@@ -2002,7 +2002,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid rgba(var(--accent-rgb), 0.14);
   }
   .budget-top {
     display: flex;
@@ -2025,7 +2025,7 @@
   .thin-bar {
     height: 5px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.1);
+    background: rgba(var(--accent-rgb), 0.16);
     overflow: hidden;
   }
   .thin-fill {
@@ -2046,8 +2046,9 @@
     border-radius: 999px;
     font-size: 12px;
     color: var(--muted, #9fb9d8);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(var(--accent-rgb), 0.2);
     cursor: pointer;
+    white-space: nowrap;
   }
   .seg-btn.active {
     color: inherit;
@@ -2112,11 +2113,11 @@
   }
   .stmt-subtot {
     padding-top: 6px;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    border-top: 1px solid rgba(var(--accent-rgb), 0.16);
   }
   .stmt-total {
     padding-top: 12px;
-    border-top: 1px solid rgba(255, 255, 255, 0.16);
+    border-top: 1px solid rgba(var(--accent-rgb), 0.28);
     font-size: 15px;
   }
   .bal-badge {

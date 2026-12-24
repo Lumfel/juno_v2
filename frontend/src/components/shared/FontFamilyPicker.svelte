@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { getSystemFonts, STARTER_FONTS } from '../../lib/bridge';
+  import { portal } from '../../lib/portal';
 
   interface Props {
     value: string;
@@ -35,6 +36,12 @@
     return fonts.filter((f) => f.toLowerCase().includes(q));
   });
 
+  const SYMBOL_FONT_RE = /(wingdings|webdings|marlett|^symbol$|mdl2|fluent icons|mt extra|bookshelf symbol)/i;
+
+  function previewFontFamily(fam: string): string {
+    return SYMBOL_FONT_RE.test(fam) ? 'system-ui, sans-serif' : `'${fam}', system-ui, sans-serif`;
+  }
+
   async function toggleOpen() {
     if (open) {
       open = false;
@@ -43,8 +50,8 @@
     search = '';
     if (btnEl) {
       const r = btnEl.getBoundingClientRect();
-      const popW = 240;
-      const popH = 320;
+      const popW = 268;
+      const popH = Math.min(360, window.innerHeight - 24);
       popX = Math.max(8, Math.min(window.innerWidth - popW - 8, r.left));
       popY = r.bottom + 6 + popH > window.innerHeight ? Math.max(8, r.top - popH - 6) : r.bottom + 6;
     }
@@ -82,54 +89,56 @@
   aria-label={title}
   aria-expanded={open}
 >
-  <span class="fp-val" style="font-family: '{primaryFamily}', system-ui, sans-serif;">
+  <span class="fp-val" style="font-family: {previewFontFamily(primaryFamily)};">
     {primaryFamily}
   </span>
   <span class="fp-caret">▾</span>
 </button>
 
 {#if open}
-  <div class="fp-backdrop" role="presentation" onclick={() => (open = false)}></div>
-  <div
-    class="fp-popover aerogel-rain"
-    role="dialog"
-    aria-label="System font picker"
-    style="left:{popX}px; top:{popY}px;"
-  >
-    <div class="fp-search-row hairline-b">
-      <input
-        bind:this={searchEl}
-        type="text"
-        class="fp-search inner-fill"
-        bind:value={search}
-        placeholder="Search {fonts.length} system fonts…"
-        aria-label="Filter system fonts"
-        onkeydown={(e) => {
-          if (e.key === 'Enter' && filteredFonts.length > 0) {
-            e.preventDefault();
-            selectFont(filteredFonts[0]);
-          }
-        }}
-      />
-    </div>
-    <div class="fp-list" role="listbox" aria-label="Installed fonts">
-      {#if filteredFonts.length === 0}
-        <div class="fp-empty">No font matching "{search}".</div>
-      {:else}
-        {#each filteredFonts as fam (fam)}
-          <button
-            type="button"
-            role="option"
-            aria-selected={primaryFamily.toLowerCase() === fam.toLowerCase()}
-            class="fp-item"
-            class:active={primaryFamily.toLowerCase() === fam.toLowerCase()}
-            style="font-family: '{fam}', system-ui, sans-serif;"
-            onclick={() => selectFont(fam)}
-          >
-            {fam}
-          </button>
-        {/each}
-      {/if}
+  <div use:portal class="fp-portal-root">
+    <div class="fp-backdrop" role="presentation" onclick={() => (open = false)}></div>
+    <div
+      class="fp-popover aerogel-rain"
+      role="dialog"
+      aria-label="System font picker"
+      style="left:{popX}px; top:{popY}px;"
+    >
+      <div class="fp-search-row hairline-b">
+        <input
+          bind:this={searchEl}
+          type="text"
+          class="fp-search inner-fill"
+          bind:value={search}
+          placeholder="Search {fonts.length} system fonts…"
+          aria-label="Filter system fonts"
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && filteredFonts.length > 0) {
+              e.preventDefault();
+              selectFont(filteredFonts[0]);
+            }
+          }}
+        />
+      </div>
+      <div class="fp-list" role="listbox" aria-label="Installed fonts">
+        {#if filteredFonts.length === 0}
+          <div class="fp-empty">No font matching "{search}".</div>
+        {:else}
+          {#each filteredFonts as fam (fam)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={primaryFamily.toLowerCase() === fam.toLowerCase()}
+              class="fp-item"
+              class:active={primaryFamily.toLowerCase() === fam.toLowerCase()}
+              style="font-family: {previewFontFamily(fam)};"
+              onclick={() => selectFont(fam)}
+            >
+              {fam}
+            </button>
+          {/each}
+        {/if}
+      </div>
     </div>
   </div>
 {/if}
@@ -140,16 +149,18 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    width: 144px;
+    width: 148px;
+    min-height: 28px;
     padding: 4px 8px;
     border-radius: 7px;
     font-size: 11.5px;
+    line-height: 1.35;
     color: var(--ink);
     cursor: pointer;
     flex-shrink: 0;
   }
   .fp-trigger.compact {
-    width: 132px;
+    width: 136px;
   }
   .fp-trigger.open {
     border-color: var(--accent);
@@ -159,37 +170,48 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     text-align: left;
+    line-height: 1.35;
   }
   .fp-caret {
     font-size: 9px;
     color: var(--muted);
     flex-shrink: 0;
   }
+  .fp-portal-root {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    pointer-events: none;
+  }
   .fp-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 998;
+    z-index: 9501;
+    pointer-events: auto;
   }
   .fp-popover {
     position: fixed;
-    z-index: 999;
-    width: 240px;
-    max-height: 320px;
+    z-index: 9502;
+    pointer-events: auto;
+    width: 268px;
+    max-height: min(360px, calc(100vh - 24px));
     border-radius: 12px;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
-    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
   }
   .fp-search-row {
-    padding: 7px 8px;
+    padding: 8px;
+    flex-shrink: 0;
   }
   .fp-search {
     width: 100%;
-    padding: 5px 8px;
+    padding: 6px 9px;
     border-radius: 7px;
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--ink);
     outline: none;
   }
@@ -197,23 +219,28 @@
     border-color: var(--accent);
   }
   .fp-list {
-    flex: 1;
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
-    padding: 4px;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
+    padding: 5px;
+    display: block;
   }
   .fp-item {
+    display: block;
+    flex-shrink: 0;
     width: 100%;
+    min-height: 32px;
+    line-height: 1.5;
     text-align: left;
-    padding: 5px 9px;
+    padding: 5px 10px;
+    margin-bottom: 2px;
     border-radius: 7px;
-    font-size: 13px;
+    font-size: 13.5px;
     color: var(--ink);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    box-sizing: border-box;
   }
   .fp-item:hover {
     background: rgba(var(--accent-rgb), 0.16);

@@ -25,6 +25,45 @@ export interface DocIndents {
   right_in: number;
 }
 
+export type DocPageNumFormat = 'plain' | 'page_x_of_y' | 'roman_lower' | 'roman_upper';
+export type DocPageNumAlign = 'left' | 'center' | 'right';
+export type DocPageNumPos = 'header' | 'footer';
+
+export interface DocHeaderFooter {
+  header_left: string;
+  header_center: string;
+  header_right: string;
+  footer_left: string;
+  footer_center: string;
+  footer_right: string;
+  first_header_left: string;
+  first_header_center: string;
+  first_header_right: string;
+  first_footer_left: string;
+  first_footer_center: string;
+  first_footer_right: string;
+  even_header_left: string;
+  even_header_center: string;
+  even_header_right: string;
+  even_footer_left: string;
+  even_footer_center: string;
+  even_footer_right: string;
+  different_first_page: boolean;
+  different_odd_even: boolean;
+  show_page_numbers: boolean;
+  page_num_position: DocPageNumPos;
+  page_num_align: DocPageNumAlign;
+  page_num_format: DocPageNumFormat;
+  page_num_start: number;
+  header_from_top_in: number;
+  footer_from_bottom_in: number;
+  header_border: boolean;
+  footer_border: boolean;
+  font_size_pt: number;
+  bold: boolean;
+  italic: boolean;
+}
+
 export interface StoryboardScene {
   id: string;
   title: string;
@@ -68,6 +107,7 @@ export interface WordDocument {
   custom_margins?: DocCustomMargins;
   indents?: DocIndents;
   storyboard?: DocStoryboard;
+  header_footer?: DocHeaderFooter;
   word_count: number;
   created_at: string;
   updated_at: string;
@@ -144,6 +184,7 @@ export const createDocument = (payload: {
   custom_margins?: DocCustomMargins;
   indents?: DocIndents;
   storyboard?: DocStoryboard;
+  header_footer?: Partial<DocHeaderFooter>;
 }) =>
   apiFetch<{ document: WordDocument }>('/api/documents', {
     method: 'POST',
@@ -172,6 +213,7 @@ export const updateDocument = (
     custom_margins?: DocCustomMargins;
     indents?: DocIndents;
     storyboard?: DocStoryboard;
+    header_footer?: Partial<DocHeaderFooter>;
   }
 ) =>
   apiFetch<{ document: WordDocument }>(`/api/documents/${id}`, {

@@ -162,8 +162,9 @@
     width: 310px;
     max-height: 360px;
     border-radius: 13px;
-    border: 1px solid var(--line);
-    background: var(--panel, rgba(20, 26, 38, 0.96));
+    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    backdrop-filter: blur(18px);
     color: var(--ink);
     box-shadow: 0 18px 46px rgba(0, 0, 0, 0.36);
     display: flex;
@@ -212,6 +213,8 @@
     flex-shrink: 0;
   }
   .qip-list {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     padding: 5px;
     display: flex;
@@ -220,6 +223,7 @@
   }
   .qip-row {
     width: 100%;
+    flex-shrink: 0;
     text-align: left;
     display: flex;
     align-items: center;

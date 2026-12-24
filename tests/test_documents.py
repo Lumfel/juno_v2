@@ -466,3 +466,99 @@ def test_storyboard_character_profiles_and_act_groups_persist(tmp_path: Path):
     assert sb["groups"][0]["title"] == "Act I"
     assert sb["groups"][0]["w"] == 720.0
     assert sb["groups"][0]["color"] == "#6366F1"
+
+
+def test_word_header_footer_full_parity_and_docx_export(tmp_path: Path):
+    """MS Word parity: 3-column header/footer, Different First Page, Odd/Even, distances, & OOXML PAGE fields."""
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "hf_parity.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=tmp_path / "media",
+    )
+    client = TestClient(app)
+
+    hf_payload = {
+        "header_left": "{title}",
+        "header_center": "Draft Review",
+        "header_right": "{date}",
+        "footer_left": "Confidential",
+        "footer_center": "",
+        "footer_right": "Page {page} of {pages}",
+        "first_header_left": "Cover Header",
+        "first_footer_center": "First Page Footer",
+        "even_header_left": "Even Running Head",
+        "even_footer_left": "Even Footer",
+        "different_first_page": True,
+        "different_odd_even": True,
+        "show_page_numbers": True,
+        "page_num_position": "footer",
+        "page_num_align": "right",
+        "page_num_format": "roman_upper",
+        "page_num_start": 2,
+        "header_from_top_in": 0.45,
+        "footer_from_bottom_in": 0.4,
+        "header_border": True,
+        "footer_border": True,
+        "font_size_pt": 9,
+        "bold": True,
+        "italic": False,
+    }
+
+    r_create = client.post(
+        "/api/documents",
+        json={
+            "title": "Annual Report",
+            "content_html": "<h1>Executive Summary</h1><p>Body paragraph.</p>",
+            "header_footer": hf_payload,
+        },
+    )
+    assert r_create.status_code == 201
+    doc = r_create.json()["document"]
+    hf = doc["header_footer"]
+    assert hf["different_first_page"] is True
+    assert hf["different_odd_even"] is True
+    assert hf["first_header_left"] == "Cover Header"
+    assert hf["even_header_left"] == "Even Running Head"
+    assert hf["page_num_format"] == "roman_upper"
+    assert hf["page_num_start"] == 2
+    assert hf["header_from_top_in"] == 0.45
+    assert hf["header_border"] is True
+
+    # Export to .docx and inspect OOXML section properties, headers, footers, & PAGE/NUMPAGES fields
+    r_docx = client.get(f"/api/documents/{doc['id']}/export?format=docx")
+    assert r_docx.status_code == 200
+    parsed = DocxDocument(io.BytesIO(r_docx.content))
+    sec = parsed.sections[0]
+    assert sec.different_first_page_header_footer is True
+    assert parsed.settings.odd_and_even_pages_header_footer is True
+    assert abs(sec.header_distance.inches - 0.45) < 0.02
+    assert abs(sec.footer_distance.inches - 0.40) < 0.02
+    assert "Annual Report" in sec.header.paragraphs[0].text
+    assert "Draft Review" in sec.header.paragraphs[0].text
+    assert "Cover Header" in sec.first_page_header.paragraphs[0].text
+    assert "First Page Footer" in sec.first_page_footer.paragraphs[0].text
+    assert "Even Running Head" in sec.even_page_header.paragraphs[0].text
+    assert "Even Footer" in sec.even_page_footer.paragraphs[0].text
+    footer_xml = sec.footer.paragraphs[0]._p.xml
+    assert "PAGE" in footer_xml
+    assert "NUMPAGES" in footer_xml
+
+    # Re-import that .docx and confirm header/footer options survive round-trip
+    r_imp = client.post(
+        "/api/documents/import",
+        files={
+            "file": (
+                "hf_roundtrip.docx",
+                r_docx.content,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert r_imp.status_code == 201
+    imp_hf = r_imp.json()["document"]["header_footer"]
+    assert imp_hf["different_first_page"] is True
+    assert imp_hf["different_odd_even"] is True
+    assert "Cover Header" in imp_hf["first_header_left"]
+    assert "Even Running Head" in imp_hf["even_header_left"]

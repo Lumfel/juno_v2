@@ -1530,6 +1530,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-shrink: 0;
   }
   .tb-center {
     display: flex;
@@ -1537,6 +1538,9 @@
     gap: 8px;
     font-size: 11px;
     color: var(--muted);
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
   }
   .brand-btn {
     display: inline-flex;
@@ -1564,6 +1568,8 @@
     border-radius: 999px;
     color: var(--accent);
     background: rgba(var(--bg-rgb), 0.24);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .status-dot {
     width: 6px;
@@ -1583,6 +1589,8 @@
     border-radius: 999px;
     font-size: 11px;
     background: rgba(var(--bg-rgb), 0.26);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .swatch-dot {
     width: 10px;
@@ -1602,6 +1610,8 @@
     font-size: 12px;
     color: var(--muted);
     background: rgba(var(--bg-rgb), 0.26);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .tb-icon.music-playing,
   .tb-icon.orb-active {
@@ -1652,6 +1662,8 @@
     align-items: center;
     gap: 4px;
     font-size: 10px;
+    line-height: 1.15;
+    text-align: center;
     border: 1px solid transparent;
   }
   .rail-btn:hover {
@@ -1709,6 +1721,8 @@
     border-radius: 999px;
     font-size: 11px;
     color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .theme-grid {
     display: grid;
@@ -1814,10 +1828,19 @@
     align-items: center;
     gap: 10px;
   }
+  .sb-left {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .sb-right {
+    flex-shrink: 0;
+  }
   .sb-item {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .sb-item strong {
     font-weight: 500;
@@ -1825,12 +1848,15 @@
   }
   .sb-sep {
     opacity: 0.35;
+    flex-shrink: 0;
   }
   .sb-badge {
     font-size: 10px;
     padding: 1px 7px;
     border-radius: 6px;
     color: var(--accent);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .toast-wrap {
     position: fixed;
@@ -1854,6 +1880,8 @@
     color: #fff;
     font-weight: 600;
     font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .rail-footer {
     display: flex;
@@ -1996,6 +2024,8 @@
     color: var(--ink);
     background: rgba(var(--bg-rgb), 0.25);
     letter-spacing: 0.02em;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   @media (max-width: 767px) {
     .tb-center,

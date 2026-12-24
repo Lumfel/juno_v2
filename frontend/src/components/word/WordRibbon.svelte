@@ -122,6 +122,8 @@
     onHeaderText: (t: string) => void;
     onFooterText: (t: string) => void;
     onTogglePageNumbers: () => void;
+    onEditHeader?: () => void;
+    onEditFooter?: () => void;
     onInsertToc: () => void;
     onRefreshToc?: () => void;
     onOpenFootnote: () => void;
@@ -245,6 +247,8 @@
     onHeaderText,
     onFooterText,
     onTogglePageNumbers,
+    onEditHeader,
+    onEditFooter,
     onInsertToc,
     onRefreshToc,
     onOpenFootnote,
@@ -448,6 +452,24 @@
         <button type="button" class="rb inner-fill" onclick={onOpenTablePicker} title="Insert table">Table ▾</button>
         <button type="button" class="rb inner-fill" onclick={onUploadImage} title="Upload local image">Image</button>
         <button type="button" class="rb inner-fill" onclick={onOpenGallery} title="Insert from Juno Gallery">Juno Gallery</button>
+      </div>
+      <span class="rib-div"></span>
+      <div class="rib-grp">
+        {#if onEditHeader}
+          <button type="button" class="rb inner-fill" onclick={onEditHeader} title="Edit page Header (or double-click top margin)">Header</button>
+        {/if}
+        {#if onEditFooter}
+          <button type="button" class="rb inner-fill" onclick={onEditFooter} title="Edit page Footer (or double-click bottom margin)">Footer</button>
+        {/if}
+        <button
+          type="button"
+          class="rb inner-fill"
+          class:active={showPageNumbers}
+          onclick={onTogglePageNumbers}
+          title="Toggle Page Numbers"
+        >
+          Page #
+        </button>
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
@@ -861,6 +883,8 @@
     height: 34px;
     color: var(--ink);
     line-height: 1.05;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .style-chip.active {
     box-shadow: inset 0 0 0 1.5px var(--brand);

@@ -277,7 +277,12 @@
         <div class="pres-primary-col">
           {#if presenterCockpit}
             <div class="col-label">
-              <span>Current Slide</span>
+              <span>
+                Current Slide
+                {#if (activeSlide as { transition?: string }).transition === 'morph'}
+                  <span class="cockpit-morph-tag">✦ Morph</span>
+                {/if}
+              </span>
               {#if maxBuildStep > 0}
                 <button type="button" class="mini-reset" onclick={onResetBuilds}>↺ Replay Builds</button>
               {/if}
@@ -828,6 +833,20 @@
   .pres-anim.tr-fade { animation: presSlideFadeIn ease-out; }
   .pres-anim.tr-slide { animation: presSlideMoveIn ease-out; }
   .pres-anim.tr-zoom { animation: presSlideZoomIn ease-out; }
+  .pres-anim.tr-morph { animation: none; }
+  .cockpit-morph-tag {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    background: rgba(249, 115, 22, 0.22);
+    color: #fdba74;
+    border: 1px solid rgba(249, 115, 22, 0.45);
+  }
   @keyframes presSlideFadeIn {
     from { opacity: 0; }
     to { opacity: 1; }

@@ -55,6 +55,7 @@ class DocumentCreateRequest(BaseModel):
     custom_margins: dict[str, Any] | None = None
     indents: dict[str, Any] | None = None
     storyboard: dict[str, Any] | None = None
+    header_footer: dict[str, Any] | None = None
 
 
 class DocumentUpdateRequest(BaseModel):
@@ -75,6 +76,7 @@ class DocumentUpdateRequest(BaseModel):
     custom_margins: dict[str, Any] | None = None
     indents: dict[str, Any] | None = None
     storyboard: dict[str, Any] | None = None
+    header_footer: dict[str, Any] | None = None
 
 
 class QuickFlashcardRequest(BaseModel):

@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import HoverDiffCard from './HoverDiffCard.svelte';
   import ProofreadSidebar from './ProofreadSidebar.svelte';
   import SlideCanvas from './SlideCanvas.svelte';
   import WordDictionarySidebar from './WordDictionarySidebar.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
-  import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
+  import ContextMenu, { type ContextMenuItem, type ContextMenuMiniToolbar } from './shared/ContextMenu.svelte';
   import FontFamilyPicker from './shared/FontFamilyPicker.svelte';
   import QuickInsertPalette, { type QuickInsertItem } from './shared/QuickInsertPalette.svelte';
   import SvgIconPickerModal from './shared/SvgIconPickerModal.svelte';
@@ -245,7 +245,7 @@
     { id: 'table', label: 'Table', description: 'Inline-editable data grid', icon: '▦', keywords: ['grid', 'rows', 'columns'] },
     { id: 'chart', label: 'Chart', description: 'Bar / Line / Donut data visual', icon: '📊', keywords: ['graph', 'metrics', 'kpi'] },
     { id: 'image', label: 'Image', description: 'Upload local image from disk', icon: '🖼', keywords: ['photo', 'picture', 'upload'] },
-    { id: 'gallery', label: 'Juno Gallery', description: 'Insert artwork from 3D Gallery', icon: '🎨', keywords: ['art', '3d'] },
+    { id: 'gallery', label: 'Juno Gallery', description: 'Insert artwork from Juno Gallery', icon: '🎨', keywords: ['art', '3d'] },
     { id: 'icon', label: 'SVG Icon', description: '44 crisp offline stroke icons', icon: '✦', keywords: ['vector', 'symbol', 'graphic'] },
     { id: 'web', label: 'Live Web', description: 'Interactive website embed card', icon: '🌐', keywords: ['iframe', 'demo', 'url'] }
   ];
@@ -620,14 +620,19 @@
   }
 
   let morphOverlay = $state<{
+    runId: number;
     target: 'editor' | 'present';
     durationMs: number;
     easing: string;
+    fromBgStyle: string;
     bgStyle: string;
     stageWidth: number;
+    stageHeight: number;
     items: MorphTrackItem[];
   } | null>(null);
   let morphClearTimer: ReturnType<typeof setTimeout> | null = null;
+  let morphRunSeq = 0;
+  let morphRunAnims: Animation[] = [];
   let snapToGrid = $state(false);
   let showGuides = $state(false);
   let showRulers = $state(false);
@@ -1101,39 +1106,62 @@
     return `id:${(el.morph_id || el.id).trim()}`;
   }
 
+  function normalizeMorphShapeKind(el: ExtSlideElement): string {
+    if (el.icon_id) return `icon:${el.icon_id}`;
+    const sk = (el.shape_kind || 'rounded').trim().toLowerCase();
+    return sk === 'oval' ? 'circle' : sk;
+  }
+
   function getMorphRoleFallbackKey(el: ExtSlideElement): string | null {
     if (el.kind === 'text' && el.role) return `role:text:${el.role}`;
-    if (el.kind === 'shape') return `role:shape:${el.shape_kind || 'rounded'}`;
+    if (el.kind === 'shape') return `role:shape:${normalizeMorphShapeKind(el)}`;
     if (el.kind === 'image' && el.filename) return `role:img:${el.filename}`;
     if (el.kind === 'table' || el.kind === 'chart') return `role:${el.kind}`;
     return null;
   }
 
-  function resolveSlideBgCss(s: SlideData): string {
-    const bg = s.background;
-    if (bg?.gradient) return `background: ${bg.gradient};`;
-    if (bg?.color) return `background-color: ${bg.color};`;
-    return `background-color: ${activeTheme.bg};`;
+  function shapeSignature(el: ExtSlideElement): string {
+    return `${(el.fill || '').trim().toLowerCase()}|${(el.stroke || '').trim().toLowerCase()}|${(el.label || '').trim().toLowerCase()}`;
   }
 
-  function triggerMorphTransition(fromSlide: SlideData, toSlide: SlideData, target: 'editor' | 'present') {
-    if (morphClearTimer) {
-      clearTimeout(morphClearTimer);
-      morphClearTimer = null;
-    }
-    const toExt = toSlide as unknown as ExtSlideData;
-    const durationMs = Math.max(400, Math.min(2000, Number(toExt.transition_ms ?? 800)));
-    const easing = toExt.transition_easing || 'cubic-bezier(0.22, 1, 0.36, 1)';
+  function elementCenterDist(a: ExtSlideElement, b: ExtSlideElement): number {
+    const ax = a.x + a.w / 2;
+    const ay = a.y + a.h / 2;
+    const bx = b.x + b.w / 2;
+    const by = b.y + b.h / 2;
+    return Math.hypot(ax - bx, ay - by);
+  }
+
+  function computeMorphItems(fromSlide: SlideData, toSlide: SlideData): MorphTrackItem[] {
     const fromEls = [...((fromSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
     const toEls = [...((toSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
 
-    // Tiered matching: 1) explicit !!morphName -> 2) morph_id / id -> 3) same kind + role
     const usedFromIds = new Set<string>();
     const matchedToIds = new Set<string>();
     const items: MorphTrackItem[] = [];
 
+    const pairClosest = (fList: ExtSlideElement[], tList: ExtSlideElement[]) => {
+      if (fList.length === 0 || tList.length === 0) return;
+      const pairs: Array<{ fe: ExtSlideElement; te: ExtSlideElement; dist: number }> = [];
+      for (const fe of fList) {
+        if (usedFromIds.has(fe.id)) continue;
+        for (const te of tList) {
+          if (matchedToIds.has(te.id)) continue;
+          pairs.push({ fe, te, dist: elementCenterDist(fe, te) });
+        }
+      }
+      pairs.sort((a, b) => a.dist - b.dist);
+      for (const p of pairs) {
+        if (usedFromIds.has(p.fe.id) || matchedToIds.has(p.te.id)) continue;
+        usedFromIds.add(p.fe.id);
+        matchedToIds.add(p.te.id);
+        items.push({ key: `m_${p.fe.id}_${p.te.id}`, role: 'matched', fromEl: p.fe, toEl: p.te });
+      }
+    };
+
     const tryMatchByKey = (keyFn: (e: ExtSlideElement) => string | null) => {
       const fMap = new Map<string, ExtSlideElement[]>();
+      const tMap = new Map<string, ExtSlideElement[]>();
       for (const fe of fromEls) {
         if (usedFromIds.has(fe.id)) continue;
         const k = keyFn(fe);
@@ -1146,12 +1174,14 @@
         if (matchedToIds.has(te.id)) continue;
         const k = keyFn(te);
         if (!k) continue;
-        const list = fMap.get(k);
-        if (list && list.length > 0) {
-          const fe = list.shift()!;
-          usedFromIds.add(fe.id);
-          matchedToIds.add(te.id);
-          items.push({ key: `m_${fe.id}_${te.id}`, role: 'matched', fromEl: fe, toEl: te });
+        const list = tMap.get(k) ?? [];
+        list.push(te);
+        tMap.set(k, list);
+      }
+      for (const [k, tList] of tMap) {
+        const fList = fMap.get(k);
+        if (fList && fList.length > 0) {
+          pairClosest(fList, tList);
         }
       }
     };
@@ -1161,10 +1191,23 @@
       const lbl = (el.label || '').trim();
       return lbl.startsWith('!!') && lbl.length > 2 ? `label:${lbl.toLowerCase()}` : null;
     });
-    // Tier 2: shared morph_id or id
+    // Tier 2: shared morph_id or id (duplicated slides match automatically)
     tryMatchByKey((el) => `id:${(el.morph_id || el.id).trim()}`);
-    // Tier 3: same kind + role / shape_kind
+    // Tier 3a: identical shapes with exact same (fill, stroke, label) signature
+    tryMatchByKey((el) =>
+      el.kind === 'shape' ? `shapesig:${normalizeMorphShapeKind(el)}:${shapeSignature(el)}` : null
+    );
+    // Tier 3b: identical text snippets + same kind/role/shape_kind/image paired by minimum center distance
+    tryMatchByKey((el) => {
+      if (el.kind === 'text') {
+        const snippet = (el.text || '').trim().toLowerCase().slice(0, 80);
+        if (snippet) return `texttxt:${snippet}`;
+      }
+      return null;
+    });
     tryMatchByKey(getMorphRoleFallbackKey);
+    // Tier 3c: remaining plain text boxes paired by minimum Euclidean center distance (PowerPoint-style text morph)
+    tryMatchByKey((el) => (el.kind === 'text' ? 'plain:text' : null));
 
     for (const te of toEls) {
       if (!matchedToIds.has(te.id)) {
@@ -1176,89 +1219,216 @@
         items.push({ key: `out_${fe.id}`, role: 'exit', fromEl: fe, toEl: null });
       }
     }
+    return items;
+  }
 
+  const morphMatchedCount = $derived.by(() => {
+    if (!activeSlide || activeSlideIdx <= 0) return 0;
+    const ext = activeSlide as unknown as ExtSlideData;
+    if ((ext.transition || 'fade') !== 'morph') return 0;
+    const prevSlide = slides[activeSlideIdx - 1];
+    if (!prevSlide) return 0;
+    return computeMorphItems(prevSlide, activeSlide).filter((it) => it.role === 'matched').length;
+  });
+
+  function resolveSlideBgCss(s: SlideData): string {
+    const bg = s.background;
+    if (bg?.gradient && !/[;{}<>\\]|url\s*\(|expression\s*\(|javascript:/i.test(bg.gradient)) {
+      return `background: ${bg.gradient};`;
+    }
+    const safeBg = sanitizeCssColor(bg?.color, '');
+    if (safeBg) return `background-color: ${safeBg};`;
+    return `background-color: ${sanitizeCssColor(activeTheme.bg, '#0f172a')};`;
+  }
+
+  const activeSlideIsMorph = $derived.by(() => {
+    if (!activeSlide) return false;
+    return ((activeSlide as unknown as ExtSlideData).transition || 'fade') === 'morph';
+  });
+
+  function shortestAngleTarget(fromDeg: number, toDeg: number): number {
+    let delta = ((toDeg - fromDeg + 180) % 360 + 360) % 360 - 180;
+    if (delta < -180) delta += 360;
+    return fromDeg + delta;
+  }
+
+  function triggerMorphTransition(fromSlide: SlideData, toSlide: SlideData, target: 'editor' | 'present') {
+    if (morphClearTimer) {
+      clearTimeout(morphClearTimer);
+      morphClearTimer = null;
+    }
+    const toExt = toSlide as unknown as ExtSlideData;
+    const durationMs = Math.max(400, Math.min(2000, Number(toExt.transition_ms ?? 800)));
+    const easing = toExt.transition_easing || 'cubic-bezier(0.22, 1, 0.36, 1)';
+    const items = computeMorphItems(fromSlide, toSlide);
+
+    const aspectH = aspectRatio === '4:3' ? 0.75 : 9 / 16;
+    if (target === 'present') {
+      syncPresentStageRect();
+    }
     const stageW =
       target === 'present'
         ? (presentStageRect?.width || Math.min(window.innerWidth * 0.78, 1160))
         : (editorStageFrameEl?.clientWidth || 920);
+    const stageH =
+      target === 'present'
+        ? (presentStageRect?.height || stageW * aspectH)
+        : (editorStageFrameEl?.clientHeight || stageW * aspectH);
+
+    const runId = ++morphRunSeq;
+    morphRunAnims = [];
 
     morphOverlay = {
+      runId,
       target,
       durationMs,
       easing,
+      fromBgStyle: resolveSlideBgCss(fromSlide),
       bgStyle: resolveSlideBgCss(toSlide),
       stageWidth: stageW,
+      stageHeight: stageH,
       items
     };
-    morphClearTimer = setTimeout(() => {
-      morphOverlay = null;
-      morphClearTimer = null;
-    }, durationMs + 60);
+
+    const finishRun = () => {
+      if (morphOverlay && morphOverlay.runId === runId) {
+        morphOverlay = null;
+      }
+      if (morphClearTimer) {
+        clearTimeout(morphClearTimer);
+        morphClearTimer = null;
+      }
+    };
+
+    // Wait for Svelte DOM mount (`await tick()`) before awaiting WAAPI animation settlement
+    void tick().then(() => {
+      if (morphRunSeq !== runId) return;
+      const animsSnapshot = [...morphRunAnims];
+      if (animsSnapshot.length > 0) {
+        void Promise.allSettled(animsSnapshot.map((a) => a.finished)).then(() => {
+          if (morphRunSeq === runId) finishRun();
+        });
+      }
+    });
+
+    // Safety fallback timeout in case WAAPI is unavailable or an animation stalls
+    morphClearTimer = setTimeout(finishRun, durationMs + 280);
+  }
+
+  function animateMorphBgCrossfade(node: HTMLElement, params: { runId: number; durationMs: number; easing: string }) {
+    const anims: Animation[] = [];
+    if (typeof node.animate === 'function') {
+      anims.push(
+        node.animate([{ opacity: '1' }, { opacity: '0' }], {
+          duration: params.durationMs,
+          easing: params.easing,
+          fill: 'forwards'
+        })
+      );
+    }
+    if (params.runId === morphRunSeq && anims.length > 0) {
+      morphRunAnims.push(...anims);
+    }
+    return {
+      destroy() {
+        for (const a of anims) {
+          try {
+            a.cancel();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
   }
 
   function animateMorphElement(
     node: HTMLElement,
-    params: { item: MorphTrackItem; durationMs: number; easing: string; stageWidth: number }
+    params: {
+      runId: number;
+      item: MorphTrackItem;
+      durationMs: number;
+      easing: string;
+      stageWidth: number;
+      stageHeight: number;
+    }
   ) {
-    const { item, durationMs, easing, stageWidth } = params;
+    const { runId, item, durationMs, easing, stageWidth, stageHeight } = params;
     const scale = Math.max(0.2, stageWidth / 960);
     const anims: Animation[] = [];
 
-    const resolveBg = (el: ExtSlideElement): string => {
-      if (el.kind === 'text') return el.bg_color || 'transparent';
-      if (el.kind === 'web_embed') return activeTheme.surface;
-      return 'transparent';
-    };
-    const resolveInk = (el: ExtSlideElement): string => {
-      if (el.kind === 'shape') return el.text_color || contrastInkHex(el.fill || activeTheme.surface);
-      if (el.color && el.color.trim()) return el.color;
-      return activeTheme.ink;
-    };
-    const resolveShadow = (el: ExtSlideElement): string =>
-      el.shadow ? 'drop-shadow(0 10px 18px rgba(0, 0, 0, 0.36))' : 'drop-shadow(0 0 0 rgba(0, 0, 0, 0))';
+    const refEl = item.toEl ?? item.fromEl;
+    if (refEl) {
+      node.style.transformOrigin = 'center center';
+      node.style.borderRadius = `${Math.round((refEl.radius ?? 0) * scale)}px`;
+      if (refEl.kind === 'text') {
+        node.style.fontSize = `${Math.max(8, Math.round((refEl.font_size || 20) * scale))}px`;
+        node.style.color = sanitizeCssColor(refEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'));
+        node.style.backgroundColor = sanitizeCssColor(refEl.bg_color, 'transparent');
+      } else if (refEl.kind === 'web_embed') {
+        node.style.backgroundColor = sanitizeCssColor(activeTheme.surface, '#1e293b');
+      }
+      if (refEl.shadow) {
+        node.style.filter = 'drop-shadow(0 10px 18px rgba(0, 0, 0, 0.36))';
+      }
+    }
 
     let kf: Keyframe[] = [];
     if (item.role === 'matched' && item.fromEl && item.toEl) {
       const f = item.fromEl;
       const t = item.toEl;
+      // True center-origin GPU FLIP transform (zero swing/skew on rotated or resized objects)
+      const dx = ((f.x + f.w / 2 - (t.x + t.w / 2)) / 100) * stageWidth;
+      const dy = ((f.y + f.h / 2 - (t.y + t.h / 2)) / 100) * stageHeight;
+      const fromW = Math.max(1, (f.w / 100) * stageWidth);
+      const toW = Math.max(1, (t.w / 100) * stageWidth);
+      const fromH = Math.max(1, (f.h / 100) * stageHeight);
+      const toH = Math.max(1, (t.h / 100) * stageHeight);
+      const fFlipX = f.flip_h ? -1 : 1;
+      const fFlipY = f.flip_v ? -1 : 1;
+      const tFlipX = t.flip_h ? -1 : 1;
+      const tFlipY = t.flip_v ? -1 : 1;
+      const sx = (fromW / toW) * fFlipX;
+      const sy = (fromH / toH) * fFlipY;
+      const fRot = f.rotation ?? 0;
+      const tRot = shortestAngleTarget(fRot, t.rotation ?? 0);
+
       kf = [
         {
-          left: `${f.x}%`,
-          top: `${f.y}%`,
-          width: `${f.w}%`,
-          height: `${f.h}%`,
-          transform: `rotate(${f.rotation ?? 0}deg)`,
-          opacity: String(f.opacity ?? 1),
-          fontSize: `${Math.max(8, Math.round((f.font_size || 20) * scale))}px`,
-          color: resolveInk(f),
-          backgroundColor: resolveBg(f),
-          borderRadius: `${Math.round((f.radius ?? 0) * scale)}px`,
-          filter: resolveShadow(f)
+          transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) rotate(${fRot}deg) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+          opacity: String(f.opacity ?? 1)
         },
         {
-          left: `${t.x}%`,
-          top: `${t.y}%`,
-          width: `${t.w}%`,
-          height: `${t.h}%`,
-          transform: `rotate(${t.rotation ?? 0}deg)`,
-          opacity: String(t.opacity ?? 1),
-          fontSize: `${Math.max(8, Math.round((t.font_size || 20) * scale))}px`,
-          color: resolveInk(t),
-          backgroundColor: resolveBg(t),
-          borderRadius: `${Math.round((t.radius ?? 0) * scale)}px`,
-          filter: resolveShadow(t)
+          transform: `translate3d(0px, 0px, 0) rotate(${tRot}deg) scale(${tFlipX}, ${tFlipY})`,
+          opacity: String(t.opacity ?? 1)
         }
       ];
 
-      // Interpolate SVG shape fill, stroke, and strokeWidth directly on inner SVG geometry
+      // Smooth text cross-dissolve when matched text content/color changes
+      const fromLayer = node.querySelector<HTMLElement>('[data-morph-from-layer]');
+      const toLayer = node.querySelector<HTMLElement>('[data-morph-to-layer]');
+      if (fromLayer && toLayer && typeof fromLayer.animate === 'function') {
+        anims.push(
+          fromLayer.animate([{ opacity: '1' }, { opacity: '0' }], { duration: durationMs, easing, fill: 'forwards' }),
+          toLayer.animate([{ opacity: '0' }, { opacity: '1' }], { duration: durationMs, easing, fill: 'forwards' })
+        );
+      }
+
+      // Interpolate inner SVG shape fill, stroke, and strokeWidth directly on geometry
       if (f.kind === 'shape' && t.kind === 'shape') {
         const svgShape = node.querySelector<SVGElement>('[data-morph-shape]');
         if (svgShape && typeof svgShape.animate === 'function') {
-          const isLine = (t.shape_kind || f.shape_kind) === 'line';
-          const fFill = f.fill || activeTheme.surface || '#1E3A5F';
-          const tFill = t.fill || activeTheme.surface || '#1E3A5F';
-          const fStroke = isLine ? (f.fill || f.stroke || activeTheme.accent) : (f.stroke ?? activeTheme.accent);
-          const tStroke = isLine ? (t.fill || t.stroke || activeTheme.accent) : (t.stroke ?? activeTheme.accent);
+          const isLine = normalizeMorphShapeKind(t) === 'line' || normalizeMorphShapeKind(f) === 'line';
+          const fallbackSurface = sanitizeCssColor(activeTheme.surface, '#1E3A5F');
+          const fallbackAccent = sanitizeCssColor(activeTheme.accent, '#FF7A3D');
+          const fFill = sanitizeCssColor(f.fill, fallbackSurface);
+          const tFill = sanitizeCssColor(t.fill, fallbackSurface);
+          const fStroke = isLine
+            ? sanitizeCssColor(f.fill || f.stroke, fallbackAccent)
+            : sanitizeCssColor(f.stroke, fallbackAccent);
+          const tStroke = isLine
+            ? sanitizeCssColor(t.fill || t.stroke, fallbackAccent)
+            : sanitizeCssColor(t.stroke, fallbackAccent);
           const fSw = isLine ? Math.max(3, (f.stroke_width ?? 2) * 1.8) : (f.stroke_width ?? 2);
           const tSw = isLine ? Math.max(3, (t.stroke_width ?? 2) * 1.8) : (t.stroke_width ?? 2);
           anims.push(
@@ -1274,20 +1444,28 @@
       }
     } else if (item.role === 'enter' && item.toEl) {
       const t = item.toEl;
+      const sx = t.flip_h ? -1 : 1;
+      const sy = t.flip_v ? -1 : 1;
       kf = [
-        { opacity: '0', transform: `rotate(${t.rotation ?? 0}deg) scale(0.98)` },
-        { opacity: String(t.opacity ?? 1), transform: `rotate(${t.rotation ?? 0}deg) scale(1)` }
+        { opacity: '0', transform: `translate3d(0px, 0px, 0) rotate(${t.rotation ?? 0}deg) scale(${sx * 0.94}, ${sy * 0.94})` },
+        { opacity: String(t.opacity ?? 1), transform: `translate3d(0px, 0px, 0) rotate(${t.rotation ?? 0}deg) scale(${sx}, ${sy})` }
       ];
     } else if (item.role === 'exit' && item.fromEl) {
       const f = item.fromEl;
+      const sx = f.flip_h ? -1 : 1;
+      const sy = f.flip_v ? -1 : 1;
       kf = [
-        { opacity: String(f.opacity ?? 1), transform: `rotate(${f.rotation ?? 0}deg) scale(1)` },
-        { opacity: '0', transform: `rotate(${f.rotation ?? 0}deg) scale(0.98)` }
+        { opacity: String(f.opacity ?? 1), transform: `translate3d(0px, 0px, 0) rotate(${f.rotation ?? 0}deg) scale(${sx}, ${sy})` },
+        { opacity: '0', transform: `translate3d(0px, 0px, 0) rotate(${f.rotation ?? 0}deg) scale(${sx * 0.94}, ${sy * 0.94})` }
       ];
     }
 
     if (kf.length >= 2 && typeof node.animate === 'function') {
       anims.push(node.animate(kf, { duration: durationMs, easing, fill: 'forwards' }));
+    }
+
+    if (runId === morphRunSeq && anims.length > 0) {
+      morphRunAnims.push(...anims);
     }
 
     return {
@@ -1303,15 +1481,37 @@
     };
   }
 
+  function duplicateAsMorphSlide() {
+    if (!activeSlide) return;
+    duplicateActiveSlide();
+    const cur = slides[activeSlideIdx];
+    if (cur) {
+      slides = slides.map((s, i) =>
+        i === activeSlideIdx
+          ? ({
+              ...s,
+              transition: 'morph',
+              transition_ms: Math.max(800, s.transition_ms ?? 800),
+              transition_easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+            } as unknown as SlideData)
+          : s
+      );
+      scheduleSave();
+      onNotify('Created Morph slide — move, resize, rotate, or recolor objects, then click ▶ Preview!');
+    }
+  }
+
   function previewActiveTransition() {
     if (!activeSlide) return;
     const ext = activeSlide as unknown as ExtSlideData;
     if (ext.transition === 'morph') {
-      if (activeSlideIdx <= 0) {
-        onNotify('Morph interpolates from the previous slide — duplicate Slide 1, move elements on Slide 2, then click Preview.');
-        return;
+      if (activeSlideIdx > 0) {
+        triggerMorphTransition(slides[activeSlideIdx - 1], activeSlide, 'editor');
+      } else if (slides.length > 1) {
+        triggerMorphTransition(activeSlide, slides[1], 'editor');
+      } else {
+        onNotify('Morph interpolates across consecutive slides — click "✦ + Morph Slide", rearrange objects, then press ▶ Preview.');
       }
-      triggerMorphTransition(slides[activeSlideIdx - 1], activeSlide, 'editor');
     } else {
       onNotify(`Transition "${(ext.transition || 'fade').toUpperCase()}" (${((ext.transition_ms ?? 420) / 1000).toFixed(2)}s) will play in Present Mode.`);
     }
@@ -2740,7 +2940,7 @@
       const res = await getGallery();
       galleryItems = res.items;
     } catch {
-      onNotify('Could not load local 3D Gallery.');
+      onNotify('Could not load local Juno Gallery.');
     }
   }
 
@@ -2764,7 +2964,7 @@
         radius: 10
       });
     }
-    onNotify(`Inserted "${item.title || item.filename}" from 3D Gallery.`);
+    onNotify(`Inserted "${item.title || item.filename}" from Juno Gallery.`);
   }
 
   function deleteSelectedElement() {
@@ -3051,6 +3251,47 @@
     if (kind === 'web_embed') return '🌐';
     return '◆';
   }
+
+  const SLIDE_PT_STEPS = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 44, 54, 72];
+
+  const slidesMiniToolbar = $derived.by<ContextMenuMiniToolbar | null>(() => {
+    const el = selectedEl;
+    if (!el || (el.kind !== 'text' && el.kind !== 'shape')) return null;
+    const isShape = el.kind === 'shape';
+    return {
+      mode: 'slides',
+      fontFamily: el.font_family || 'Segoe UI',
+      fontSize: el.font_size || (isShape ? 16 : 20),
+      bold: Boolean(el.bold),
+      italic: Boolean(el.italic),
+      underline: Boolean(el.underline),
+      textColor: isShape ? (el.text_color || '#f8fafc') : (el.color || activeTheme.ink),
+      highlightColor: isShape ? (el.fill || activeTheme.surface) : (el.bg_color || '#fde047'),
+      align: el.align || 'left',
+      bullets: Boolean(el.bullets),
+      formatPainterActive,
+      onFontFamily: (f) => handleUpdateElement(el.id, { font_family: f }, true),
+      onFontSize: (sz) => handleUpdateElement(el.id, { font_size: sz }, true),
+      onStepFontSize: (delta) => {
+        const cur = el.font_size || (isShape ? 16 : 20);
+        let idx = SLIDE_PT_STEPS.findIndex((v) => v >= cur);
+        if (idx < 0) idx = SLIDE_PT_STEPS.length - 1;
+        const next = SLIDE_PT_STEPS[Math.max(0, Math.min(SLIDE_PT_STEPS.length - 1, idx + delta))];
+        handleUpdateElement(el.id, { font_size: next }, true);
+      },
+      onFormatPainter: toggleFormatPainter,
+      onBold: () => handleUpdateElement(el.id, { bold: !el.bold }, true),
+      onItalic: () => handleUpdateElement(el.id, { italic: !el.italic }, true),
+      onUnderline: () => handleUpdateElement(el.id, { underline: !el.underline }, true),
+      onHighlightColor: (hex) =>
+        handleUpdateElement(el.id, isShape ? { fill: hex } : { bg_color: hex }, true),
+      onTextColor: (hex) =>
+        handleUpdateElement(el.id, isShape ? { text_color: hex } : { color: hex }, true),
+      onAlign: (align) => handleUpdateElement(el.id, { align }, true),
+      onBullets: () => handleUpdateElement(el.id, { bullets: !el.bullets }, true),
+      onDuplicate: () => duplicateElementIds(selectedElIds.length > 0 ? selectedElIds : [el.id])
+    };
+  });
 
   function handleSlideStageContextMenu(e: MouseEvent) {
     if (!activeSlide || sorterMode) return;
@@ -4579,6 +4820,9 @@
         >
           <div class="thumb-top">
             <span class="thumb-num">{idx + 1}{#if s.hidden} · Hidden{/if}</span>
+            {#if ((s as unknown as ExtSlideData).transition || 'fade') === 'morph'}
+              <span class="thumb-morph-badge" title="Morph transition enabled on this slide">✦ Morph</span>
+            {/if}
           </div>
           <button
             type="button"
@@ -4806,6 +5050,8 @@
         onNotify(`Applied ${tr.toUpperCase()} transition to all slides.`);
       }}
       onPreviewTransition={previewActiveTransition}
+      onDuplicateAsMorph={duplicateAsMorphSlide}
+      {morphMatchedCount}
       onPlayFromStart={() => startPresenter(true, false, false)}
       onPlayFromCurrent={() => startPresenter(false, false, false)}
       onStartPresenterView={() => startPresenter(false, true, false)}
@@ -4910,6 +5156,9 @@
             >
               <div class="thumb-top">
                 <span class="thumb-num">Slide {idx + 1}{#if s.hidden} (Hidden){/if}</span>
+                {#if ((s as unknown as ExtSlideData).transition || 'fade') === 'morph'}
+                  <span class="thumb-morph-badge" title="Morph transition enabled">✦ Morph</span>
+                {/if}
                 <button type="button" class="mini-act" onclick={() => { activeSlideIdx = idx; sorterMode = false; }}>Edit</button>
               </div>
               <button
@@ -5090,18 +5339,64 @@
               </div>
             {/if}
 
+            <!-- Top-Left Morph Watermark (Editor Only — Never Shown in Present Mode or PDF) -->
+            {#if activeSlideIsMorph && !morphOverlay}
+              <div
+                class="morph-stage-watermark no-print"
+                title="This slide uses PowerPoint-style Morph transition — click ▶ to preview"
+              >
+                <span class="mw-star" aria-hidden="true">✦</span>
+                <span class="mw-label">MORPH</span>
+                <span class="mw-meta">
+                  {activeSlideIdx > 0 ? `${morphMatchedCount} matched` : 'Start slide'}
+                </span>
+                <button
+                  type="button"
+                  class="mw-play"
+                  title="Preview Morph transition"
+                  aria-label="Preview Morph transition"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    previewActiveTransition();
+                  }}
+                >▶</button>
+              </div>
+            {/if}
+
             <!-- Editor Preview GPU-Accelerated Morph Layer -->
             {#if morphOverlay && morphOverlay.target === 'editor'}
               <div class="morph-stage-overlay" style={morphOverlay.bgStyle}>
+                <div
+                  class="morph-bg-from"
+                  style={morphOverlay.fromBgStyle}
+                  use:animateMorphBgCrossfade={{ runId: morphOverlay.runId, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing }}
+                ></div>
                 {#each morphOverlay.items as item (item.key)}
                   {@const refEl = item.toEl ?? item.fromEl}
                   {#if refEl}
+                    {@const needsTextCrossfade = Boolean(
+                      item.role === 'matched' &&
+                      item.fromEl &&
+                      item.toEl &&
+                      item.fromEl.kind === 'text' &&
+                      item.toEl.kind === 'text' &&
+                      ((item.fromEl.text || '') !== (item.toEl.text || '') || (item.fromEl.color || '') !== (item.toEl.color || ''))
+                    )}
                     <div
                       class="morph-clone"
                       style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
-                      use:animateMorphElement={{ item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: morphOverlay.stageWidth }}
+                      use:animateMorphElement={{ runId: morphOverlay.runId, item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: morphOverlay.stageWidth, stageHeight: morphOverlay.stageHeight }}
                     >
-                      {@render renderMorphCloneBody(refEl, morphOverlay.stageWidth)}
+                      {#if needsTextCrossfade && item.fromEl && item.toEl}
+                        <div class="morph-xfade-layer" data-morph-from-layer style="color:{sanitizeCssColor(item.fromEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+                          {@render renderMorphCloneBody(item.fromEl, morphOverlay.stageWidth)}
+                        </div>
+                        <div class="morph-xfade-layer" data-morph-to-layer style="color:{sanitizeCssColor(item.toEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+                          {@render renderMorphCloneBody(item.toEl, morphOverlay.stageWidth)}
+                        </div>
+                      {:else}
+                        {@render renderMorphCloneBody(refEl, morphOverlay.stageWidth)}
+                      {/if}
                     </div>
                   {/if}
                 {/each}
@@ -5943,6 +6238,7 @@
   x={ctxMenu.x}
   y={ctxMenu.y}
   items={ctxMenu.items}
+  miniToolbar={slidesMiniToolbar}
   onClose={() => (ctxMenu = { ...ctxMenu, open: false })}
 />
 
@@ -6162,15 +6458,37 @@
     class="morph-stage-overlay is-present"
     style="left:{presentStageRect.left}px; top:{presentStageRect.top}px; width:{presentStageRect.width}px; height:{presentStageRect.height}px; {morphOverlay.bgStyle}"
   >
+    <div
+      class="morph-bg-from"
+      style={morphOverlay.fromBgStyle}
+      use:animateMorphBgCrossfade={{ runId: morphOverlay.runId, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing }}
+    ></div>
     {#each morphOverlay.items as item (item.key)}
       {@const refEl = item.toEl ?? item.fromEl}
       {#if refEl}
+        {@const needsTextCrossfade = Boolean(
+          item.role === 'matched' &&
+          item.fromEl &&
+          item.toEl &&
+          item.fromEl.kind === 'text' &&
+          item.toEl.kind === 'text' &&
+          ((item.fromEl.text || '') !== (item.toEl.text || '') || (item.fromEl.color || '') !== (item.toEl.color || ''))
+        )}
         <div
           class="morph-clone"
           style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
-          use:animateMorphElement={{ item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: presentStageRect.width }}
+          use:animateMorphElement={{ runId: morphOverlay.runId, item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: presentStageRect.width, stageHeight: presentStageRect.height }}
         >
-          {@render renderMorphCloneBody(refEl, presentStageRect.width)}
+          {#if needsTextCrossfade && item.fromEl && item.toEl}
+            <div class="morph-xfade-layer" data-morph-from-layer style="color:{sanitizeCssColor(item.fromEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+              {@render renderMorphCloneBody(item.fromEl, presentStageRect.width)}
+            </div>
+            <div class="morph-xfade-layer" data-morph-to-layer style="color:{sanitizeCssColor(item.toEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+              {@render renderMorphCloneBody(item.toEl, presentStageRect.width)}
+            </div>
+          {:else}
+            {@render renderMorphCloneBody(refEl, presentStageRect.width)}
+          {/if}
         </div>
       {/if}
     {/each}
@@ -6251,13 +6569,13 @@
     overflow: hidden;
   }
   .slides-studio.has-left {
-    grid-template-columns: 216px minmax(0, 1fr);
+    grid-template-columns: 256px minmax(0, 1fr);
   }
   .slides-studio.has-right {
-    grid-template-columns: minmax(0, 1fr) 296px;
+    grid-template-columns: minmax(0, 1fr) 304px;
   }
   .slides-studio.has-left.has-right {
-    grid-template-columns: 216px minmax(0, 1fr) 296px;
+    grid-template-columns: 256px minmax(0, 1fr) 304px;
   }
   .slides-studio.is-focus {
     grid-template-columns: minmax(0, 1fr);
@@ -6266,14 +6584,18 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    flex-shrink: 0;
   }
   .sel-count-pill {
     font-size: 10px;
     font-weight: 700;
-    padding: 1px 6px;
+    padding: 2px 7px;
+    line-height: 1.25;
     border-radius: 999px;
     background: var(--brand);
     color: var(--brand-ink);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .edge-pill {
     display: inline-flex;
@@ -6285,6 +6607,7 @@
     color: var(--ink);
     cursor: pointer;
     flex-shrink: 0;
+    white-space: nowrap;
   }
   .ep-ic {
     font-size: 12px;
@@ -6432,12 +6755,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
   }
   .rail-title {
     margin: 0;
-    font-size: 14px;
-    letter-spacing: 0.08em;
+    font-size: 12.5px;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .sec-divider {
     display: flex;
@@ -6477,6 +6804,10 @@
   .deck-sel {
     flex: 1;
     min-width: 0;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .rail-cta {
     font-size: 11px;
@@ -6502,6 +6833,7 @@
   /* Left Thumbnail Rail */
   .thumb-list {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 10px;
     display: flex;
@@ -6509,6 +6841,7 @@
     gap: 10px;
   }
   .thumb-card {
+    flex-shrink: 0;
     border-radius: 12px;
     padding: 7px;
     display: flex;
@@ -6536,13 +6869,19 @@
     font-weight: 700;
   }
   .mini-act {
-    background: rgba(255, 255, 255, 0.08);
-    border: none;
+    background: rgba(var(--accent-rgb), 0.14);
+    border: 1px solid rgba(var(--accent-rgb), 0.18);
     color: var(--ink);
-    border-radius: 6px;
+    border-radius: 7px;
     font-size: 10.5px;
-    padding: 2px 6px;
+    line-height: 1.2;
+    padding: 3px 7px;
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .mini-act:hover {
+    background: rgba(var(--accent-rgb), 0.24);
   }
   .mini-act.del:hover {
     color: #ef4444;
@@ -6624,7 +6963,7 @@
     cursor: pointer;
   }
   .drop-item:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(var(--accent-rgb), 0.16);
   }
   .fmt-btn {
     border-radius: 8px;
@@ -6726,6 +7065,8 @@
     cursor: pointer;
   }
   .ld-list {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     padding: 6px;
     display: flex;
@@ -6739,6 +7080,7 @@
     text-align: center;
   }
   .ld-row {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 5px;
@@ -6882,6 +7224,7 @@
   }
   .insp-body {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 12px;
     display: flex;
@@ -6931,8 +7274,8 @@
     border-radius: 6px;
     padding: 3px 5px;
     font-size: 11px;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(var(--bg-rgb), 0.28);
+    border: 1px solid rgba(var(--accent-rgb), 0.26);
     color: var(--ink);
   }
   .prop-textarea,
@@ -7038,7 +7381,90 @@
     box-sizing: border-box;
     border-radius: 8px;
     overflow: visible;
-    will-change: left, top, width, height, transform, opacity;
+    transform-origin: center center;
+    will-change: transform, opacity;
+  }
+  .morph-bg-from {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    will-change: opacity;
+  }
+  .morph-xfade-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    will-change: opacity;
+  }
+  .morph-stage-watermark {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    z-index: 44;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 4px 9px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    backdrop-filter: blur(8px);
+    color: #f8fafc;
+    font-size: 10.5px;
+    letter-spacing: 0.05em;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+    user-select: none;
+    opacity: 0.86;
+    transition: opacity 0.15s ease, transform 0.15s ease;
+  }
+  .morph-stage-watermark:hover {
+    opacity: 1;
+  }
+  .mw-star {
+    color: #fb923c;
+    font-size: 11px;
+    line-height: 1;
+  }
+  .mw-label {
+    font-weight: 800;
+    letter-spacing: 0.08em;
+  }
+  .mw-meta {
+    opacity: 0.78;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+  }
+  .mw-play {
+    margin-left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(249, 115, 22, 0.88);
+    color: #ffffff;
+    font-size: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0 0 0 1px;
+  }
+  .mw-play:hover {
+    background: #f97316;
+    transform: scale(1.08);
+  }
+  .thumb-morph-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(249, 115, 22, 0.18);
+    color: var(--brand, #f97316);
+    border: 1px solid rgba(249, 115, 22, 0.35);
+    letter-spacing: 0.03em;
   }
   .morph-shape-wrap {
     position: relative;

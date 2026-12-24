@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { GrammarFinding } from '../lib/bridge';
+  import { portal } from '../lib/portal';
 
   interface Props {
     finding: GrammarFinding;
@@ -31,6 +32,7 @@
 </script>
 
 <div
+  use:portal
   class="hover-card"
   style="left: {x}px; top: {y}px;"
   role="dialog"
@@ -145,7 +147,7 @@
 <style>
   .hover-card {
     position: fixed;
-    z-index: 150;
+    z-index: 9400;
     width: min(370px, calc(100vw - 24px));
     background: rgba(var(--panel-rgb), 0.96);
     backdrop-filter: blur(18px) saturate(160%);

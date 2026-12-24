@@ -1,11 +1,11 @@
 <script module lang="ts">
-  export type StoryboardNodeType = 'scene' | 'character' | 'note' | 'plot_beat';
+  export type StoryboardNodeType = 'scene' | 'character' | 'image' | 'note';
 
   export const NODE_TYPE_META: Record<StoryboardNodeType, { label: string; color: string }> = {
     scene: { label: 'Scene', color: '#2E75B6' },
     character: { label: 'Character', color: '#10B981' },
-    note: { label: 'Note', color: '#F59E0B' },
-    plot_beat: { label: 'Plot Beat', color: '#EC4899' }
+    image: { label: 'Image', color: '#EC4899' },
+    note: { label: 'Note', color: '#F59E0B' }
   };
 
   export interface StoryboardNode {
@@ -28,6 +28,8 @@
     char_role: string;
     char_arc: string;
     char_traits: string;
+    traits: string[];
+    text_blocks: string[];
   }
 
   export interface StoryboardGroup {
@@ -99,7 +101,18 @@
       const imgFit: 'cover' | 'contain' = rec.image_fit === 'contain' ? 'contain' : 'cover';
       const rawType = typeof rec.node_type === 'string' ? rec.node_type.toLowerCase() : 'scene';
       const nodeType: StoryboardNodeType =
-        rawType === 'character' || rawType === 'note' || rawType === 'plot_beat' ? rawType : 'scene';
+        rawType === 'character' || rawType === 'image' || rawType === 'note' ? rawType : 'scene';
+
+      const rawTraits = Array.isArray(rec.traits)
+        ? rec.traits.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 40)
+        : String(rec.char_traits || '')
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean)
+            .slice(0, 40);
+      const rawTextBlocks = Array.isArray(rec.text_blocks)
+        ? rec.text_blocks.map((b) => String(b ?? '')).slice(0, 20)
+        : [];
 
       scenes.push({
         id,
@@ -120,7 +133,9 @@
         image_fit: imgFit,
         char_role: String(rec.char_role || ''),
         char_arc: String(rec.char_arc || ''),
-        char_traits: String(rec.char_traits || '')
+        char_traits: rawTraits.join(', '),
+        traits: rawTraits,
+        text_blocks: rawTextBlocks
       });
     });
 
@@ -189,6 +204,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
+  import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
   import { getGallery, uploadDocumentMedia, type GalleryItem } from '../lib/bridge';
 
@@ -216,11 +232,12 @@
     onClose
   }: Props = $props();
 
-  type FilterKey = 'all' | 'scene' | 'character' | 'plot_beat' | 'unlinked';
+  type FilterKey = 'all' | 'scene' | 'character' | 'image' | 'note' | 'unlinked';
 
   const NODE_W = 286;
   const PORT_Y_OFFSET = 54;
-  const EST_NODE_H = 330;
+  const PIN_Y_OFFSET = 14;
+  const EST_NODE_H = 310;
   const MIN_ZOOM = 0.3;
   const MAX_ZOOM = 1.8;
   const MIN_GROUP_W = 300;
@@ -252,6 +269,32 @@
 
   // Interaction states
   let spacePressed = $state(false);
+  let selectedNodeIds = $state<string[]>([]);
+  const selectedNodeSet = $derived.by(() => new Set(selectedNodeIds));
+  let traitDraftByNode = $state<Record<string, string>>({});
+  let ctxMenu = $state<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
+    open: false,
+    x: 0,
+    y: 0,
+    items: []
+  });
+  let marquee = $state<{
+    startClientX: number;
+    startClientY: number;
+    curClientX: number;
+    curClientY: number;
+    startWX: number;
+    startWY: number;
+    curWX: number;
+    curWY: number;
+    additive: boolean;
+  } | null>(null);
+  let stringLink = $state<{
+    sourceIds: string[];
+    curX: number;
+    curY: number;
+    hoverTargetId: string | null;
+  } | null>(null);
   let panning = $state<{ startClientX: number; startClientY: number; origX: number; origY: number } | null>(null);
   let draggingNode = $state<{
     nodeId: string;
@@ -261,6 +304,9 @@
     origY: number;
     liveX: number;
     liveY: number;
+    dx: number;
+    dy: number;
+    groupIds: string[];
   } | null>(null);
   let draggingGroup = $state<{
     groupId: string;
@@ -308,15 +354,17 @@
   const filterCounts = $derived.by(() => {
     let scene = 0;
     let character = 0;
-    let plot_beat = 0;
+    let image = 0;
+    let note = 0;
     let unlinked = 0;
     for (const n of graph.scenes) {
       if (n.node_type === 'scene') scene += 1;
       else if (n.node_type === 'character') character += 1;
-      else if (n.node_type === 'plot_beat') plot_beat += 1;
+      else if (n.node_type === 'image') image += 1;
+      else if (n.node_type === 'note') note += 1;
       if (!n.section_anchor.trim()) unlinked += 1;
     }
-    return { all: graph.scenes.length, scene, character, plot_beat, unlinked };
+    return { all: graph.scenes.length, scene, character, image, note, unlinked };
   });
 
   const filteredScenes = $derived.by(() => {
@@ -398,10 +446,15 @@
     });
   });
 
-  // Helper: live node position (reflects in-flight node OR group drag immediately)
+  // Helper: live node position (reflects in-flight single/multi-node OR group drag immediately)
   function getNodePos(node: StoryboardNode): { x: number; y: number } {
-    if (draggingNode && draggingNode.nodeId === node.id) {
-      return { x: draggingNode.liveX, y: draggingNode.liveY };
+    if (draggingNode) {
+      if (draggingNode.nodeId === node.id) {
+        return { x: draggingNode.liveX, y: draggingNode.liveY };
+      }
+      if (draggingNode.groupIds.includes(node.id)) {
+        return { x: Math.round(node.x + draggingNode.dx), y: Math.round(node.y + draggingNode.dy) };
+      }
     }
     if (draggingGroup && draggingGroup.memberIds.includes(node.id)) {
       return { x: Math.round(node.x + draggingGroup.dx), y: Math.round(node.y + draggingGroup.dy) };
@@ -439,6 +492,10 @@
   }
 
   // Mini-Map world bounds & coordinate mapper
+  let dragRafId: number | null = null;
+  let pendingPointerPt: { x: number; y: number } | null = null;
+  let suppressNodeClickAfterDrag = false;
+
   const minimapData = $derived.by(() => {
     const W = 186;
     const H = 114;
@@ -447,18 +504,16 @@
     let maxX = -Infinity;
     let maxY = -Infinity;
     for (const n of graph.scenes) {
-      const p = getNodePos(n);
-      minX = Math.min(minX, p.x);
-      minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x + NODE_W);
-      maxY = Math.max(maxY, p.y + EST_NODE_H);
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + NODE_W);
+      maxY = Math.max(maxY, n.y + EST_NODE_H);
     }
     for (const g of groupsList) {
-      const r = getGroupRect(g);
-      minX = Math.min(minX, r.x);
-      minY = Math.min(minY, r.y);
-      maxX = Math.max(maxX, r.x + r.w);
-      maxY = Math.max(maxY, r.y + r.h);
+      minX = Math.min(minX, g.x);
+      minY = Math.min(minY, g.y);
+      maxX = Math.max(maxX, g.x + g.w);
+      maxY = Math.max(maxY, g.y + g.h);
     }
     // Include current viewport in bounds so viewport frame stays visible
     const vpWorldX = -vp.x / vp.zoom;
@@ -517,31 +572,39 @@
     };
   }
 
+  function stringPath(x1: number, y1: number, x2: number, y2: number): string {
+    const dist = Math.hypot(x2 - x1, y2 - y1);
+    const sag = Math.min(72, Math.max(20, dist * 0.14));
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2 + sag;
+    return `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+  }
+
   function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
-    const dx = Math.max(72, Math.abs(x2 - x1) * 0.48);
-    const c1x = x1 + dx;
-    const c2x = x2 - dx;
-    return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${y1.toFixed(1)}, ${c2x.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    return stringPath(x1, y1, x2, y2);
+  }
+
+  function nodePinPoint(node: StoryboardNode): { x: number; y: number } {
+    const p = getNodePos(node);
+    return { x: p.x + NODE_W / 2, y: p.y + PIN_Y_OFFSET };
   }
 
   function edgeGeometry(edge: StoryboardEdge) {
     const src = graph.scenes.find((n) => n.id === edge.source_id);
     const dst = graph.scenes.find((n) => n.id === edge.target_id);
     if (!src || !dst) return null;
-    const p1 = getNodePos(src);
-    const p2 = getNodePos(dst);
-    const x1 = p1.x + NODE_W;
-    const y1 = p1.y + PORT_Y_OFFSET;
-    const x2 = p2.x;
-    const y2 = p2.y + PORT_Y_OFFSET;
-    const mx = (x1 + x2) / 2;
-    const my = (y1 + y2) / 2;
+    const p1 = nodePinPoint(src);
+    const p2 = nodePinPoint(dst);
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const sag = Math.min(72, Math.max(20, dist * 0.14));
+    const mx = (p1.x + p2.x) / 2;
+    const my = (p1.y + p2.y) / 2 + sag * 0.5;
     return {
-      path: bezierPath(x1, y1, x2, y2),
-      x1,
-      y1,
-      x2,
-      y2,
+      path: stringPath(p1.x, p1.y, p2.x, p2.y),
+      x1: p1.x,
+      y1: p1.y,
+      x2: p2.x,
+      y2: p2.y,
       mx,
       my
     };
@@ -568,12 +631,15 @@
   const ACT_NAMES = ['Act I', 'Act II', 'Act III', 'Chapter 1', 'Chapter 2', 'Chapter 3'];
   const GROUP_COLORS = ['#6366F1', '#0EA5E9', '#10B981', '#F59E0B', '#EC4899', '#8B5CF6'];
 
-  function addGroupFrame() {
+  function addGroupFrame(atWorld?: { x: number; y: number }) {
     const rect = canvasEl?.getBoundingClientRect();
     const idx = groupsList.length;
     let x = 40 + idx * 420;
     let y = 30;
-    if (rect) {
+    if (atWorld) {
+      x = Math.round(atWorld.x - 160);
+      y = Math.round(atWorld.y - 40);
+    } else if (rect) {
       const center = screenToWorld(rect.left + rect.width * 0.5, rect.top + rect.height * 0.45);
       x = Math.round(center.x - 340 + (idx % 3) * 28);
       y = Math.round(center.y - 230 + (idx % 3) * 28);
@@ -886,11 +952,14 @@
   }
 
   // Node CRUD
-  function addNode(nodeType: StoryboardNodeType = 'scene') {
+  function addNode(nodeType: StoryboardNodeType = 'scene', atWorld?: { x: number; y: number }) {
     const rect = canvasEl?.getBoundingClientRect();
     let x = 80;
     let y = 80;
-    if (rect) {
+    if (atWorld) {
+      x = Math.round(atWorld.x - NODE_W / 2);
+      y = Math.round(atWorld.y - 36);
+    } else if (rect) {
       const center = screenToWorld(rect.left + rect.width * 0.5, rect.top + rect.height * 0.45);
       const jitter = (graph.scenes.length % 5) * 26;
       x = Math.round(center.x - NODE_W / 2 + jitter);
@@ -904,7 +973,7 @@
     const typeLabel = NODE_TYPE_META[nodeType].label;
     const nextNode: StoryboardNode = {
       id: `sc_${Date.now().toString(36)}_${idx}`,
-      title: `${typeLabel} ${idx}`,
+      title: nodeType === 'character' ? `Character ${idx}` : nodeType === 'image' ? `Image ${idx}` : nodeType === 'note' ? `Note ${idx}` : `${typeLabel} ${idx}`,
       summary: '',
       section_anchor: '',
       anticipation: 5,
@@ -921,9 +990,222 @@
       image_fit: 'cover',
       char_role: '',
       char_arc: '',
-      char_traits: ''
+      char_traits: '',
+      traits: [],
+      text_blocks: []
     };
+    selectedNodeIds = [nextNode.id];
     commitGraph({ scenes: [...graph.scenes, nextNode] });
+  }
+
+  function duplicateNodes(ids: string[]) {
+    const idSet = new Set(ids);
+    const sources = graph.scenes.filter((n) => idSet.has(n.id));
+    if (sources.length === 0) return;
+    const stamp = Date.now().toString(36);
+    const copies: StoryboardNode[] = sources.map((n, i) => ({
+      ...n,
+      id: `sc_dup_${stamp}_${i + 1}`,
+      title: `${n.title} (Copy)`,
+      x: n.x + 34,
+      y: n.y + 34,
+      traits: [...(n.traits ?? [])],
+      text_blocks: [...(n.text_blocks ?? [])]
+    }));
+    selectedNodeIds = copies.map((c) => c.id);
+    commitGraph({ scenes: [...graph.scenes, ...copies] });
+  }
+
+  function deleteNodes(ids: string[]) {
+    const delSet = new Set(ids);
+    if (delSet.size === 0) return;
+    if (selectedEdgeId) {
+      const edge = graph.edges.find((e) => e.id === selectedEdgeId);
+      if (edge && (delSet.has(edge.source_id) || delSet.has(edge.target_id))) {
+        selectedEdgeId = null;
+        edgePopoverPos = null;
+      }
+    }
+    selectedNodeIds = selectedNodeIds.filter((id) => !delSet.has(id));
+    if (stringLink) {
+      const rem = stringLink.sourceIds.filter((id) => !delSet.has(id));
+      stringLink = rem.length > 0 ? { ...stringLink, sourceIds: rem } : null;
+    }
+    commitGraph({
+      scenes: graph.scenes.filter((n) => !delSet.has(n.id)),
+      edges: graph.edges.filter((e) => !delSet.has(e.source_id) && !delSet.has(e.target_id))
+    });
+  }
+
+  // Character Traits & Multi-Textbox helpers
+  function addTraitToNode(node: StoryboardNode) {
+    const draft = (traitDraftByNode[node.id] || '').trim();
+    if (!draft) return;
+    const nextTraits = [...(node.traits ?? []), draft].slice(0, 40);
+    traitDraftByNode = { ...traitDraftByNode, [node.id]: '' };
+    updateNode(node.id, { traits: nextTraits, char_traits: nextTraits.join(', ') });
+  }
+
+  function updateTraitInNode(node: StoryboardNode, idx: number, value: string) {
+    const nextTraits = (node.traits ?? []).map((t, i) => (i === idx ? value : t));
+    updateNode(node.id, { traits: nextTraits, char_traits: nextTraits.filter((t) => t.trim()).join(', ') });
+  }
+
+  function removeTraitFromNode(node: StoryboardNode, idx: number) {
+    const nextTraits = (node.traits ?? []).filter((_, i) => i !== idx);
+    updateNode(node.id, { traits: nextTraits, char_traits: nextTraits.join(', ') });
+  }
+
+  function addTextBoxToNode(node: StoryboardNode) {
+    const nextBlocks = [...(node.text_blocks ?? []), ''].slice(0, 20);
+    updateNode(node.id, { text_blocks: nextBlocks });
+  }
+
+  function updateTextBoxInNode(node: StoryboardNode, idx: number, value: string) {
+    const nextBlocks = (node.text_blocks ?? []).map((b, i) => (i === idx ? value : b));
+    updateNode(node.id, { text_blocks: nextBlocks });
+  }
+
+  function removeTextBoxFromNode(node: StoryboardNode, idx: number) {
+    const nextBlocks = (node.text_blocks ?? []).filter((_, i) => i !== idx);
+    updateNode(node.id, { text_blocks: nextBlocks });
+  }
+
+  // Multi-Select -> 1-Target String Linking
+  function startStringLinkFrom(sourceIds: string[], clientX?: number, clientY?: number) {
+    const valid = sourceIds.filter((id) => graph.scenes.some((n) => n.id === id));
+    if (valid.length === 0) return;
+    selectedEdgeId = null;
+    edgePopoverPos = null;
+    connecting = null;
+    let cur = { x: 0, y: 0 };
+    if (clientX !== undefined && clientY !== undefined) {
+      cur = screenToWorld(clientX, clientY);
+    } else {
+      const first = graph.scenes.find((n) => n.id === valid[0]);
+      if (first) {
+        const p = nodePinPoint(first);
+        cur = { x: p.x + 80, y: p.y + 40 };
+      }
+    }
+    stringLink = {
+      sourceIds: valid,
+      curX: cur.x,
+      curY: cur.y,
+      hoverTargetId: null
+    };
+  }
+
+  function finishStringLinkToTarget(targetId: string) {
+    if (!stringLink) return;
+    const sources = stringLink.sourceIds;
+    stringLink = null;
+    const existingPairs = new Set(graph.edges.map((e) => `${e.source_id}->${e.target_id}`));
+    const stamp = Date.now().toString(36);
+    const created: StoryboardEdge[] = [];
+    sources.forEach((srcId, i) => {
+      if (!srcId || srcId === targetId) return;
+      const pair = `${srcId}->${targetId}`;
+      if (existingPairs.has(pair)) return;
+      existingPairs.add(pair);
+      created.push({
+        id: `edge_str_${stamp}_${i + 1}`,
+        source_id: srcId,
+        target_id: targetId,
+        label: '',
+        color: ''
+      });
+    });
+    if (created.length > 0) {
+      commitGraph({ edges: [...graph.edges, ...created] });
+      const targetNode = graph.scenes.find((n) => n.id === targetId);
+      onNotify(
+        `Tied ${created.length} string${created.length === 1 ? '' : 's'} → "${targetNode?.title || 'Target'}".`
+      );
+    } else {
+      onNotify('All selected nodes are already linked to that target.');
+    }
+  }
+
+  // Right-Click Context Menus (Empty Canvas & Nodes)
+  function handleCanvasContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    if (stringLink) {
+      stringLink = null;
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.sb-node-card, .edge-popover, .sb-edge-group')) return;
+    const worldPt = screenToWorld(e.clientX, e.clientY);
+    ctxMenu = {
+      open: true,
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { type: 'header', label: 'Add at Cursor' },
+        { icon: '🎬', label: 'Add Scene', action: () => addNode('scene', worldPt) },
+        { icon: '👤', label: 'Add Character', action: () => addNode('character', worldPt) },
+        { icon: '🖼', label: 'Add Image', action: () => addNode('image', worldPt) },
+        { icon: '📝', label: 'Add Note', action: () => addNode('note', worldPt) },
+        { type: 'divider' },
+        { icon: '▢', label: 'Add Group', action: () => addGroupFrame(worldPt) }
+      ]
+    };
+  }
+
+  function handleNodeContextMenu(e: MouseEvent, node: StoryboardNode) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (stringLink) {
+      stringLink = null;
+      return;
+    }
+    if (!selectedNodeSet.has(node.id)) {
+      selectedNodeIds = [node.id];
+    }
+    const activeIds = selectedNodeSet.has(node.id) ? [...selectedNodeIds] : [node.id];
+    const multi = activeIds.length > 1;
+    const cx = e.clientX;
+    const cy = e.clientY;
+    ctxMenu = {
+      open: true,
+      x: cx,
+      y: cy,
+      items: [
+        {
+          icon: '🧵',
+          label: multi ? `Link ${activeIds.length} Strings to…` : 'Link String to…',
+          accent: true,
+          action: () => startStringLinkFrom(activeIds, cx, cy)
+        },
+        {
+          icon: '⇄',
+          label: 'Change Type',
+          children: (['scene', 'character', 'image', 'note'] as StoryboardNodeType[]).map((t) => ({
+            icon: t === node.node_type ? '✓' : '·',
+            label: NODE_TYPE_META[t].label,
+            action: () => {
+              const idSet = new Set(activeIds);
+              commitGraph({
+                scenes: graph.scenes.map((n) => (idSet.has(n.id) ? { ...n, node_type: t } : n))
+              });
+            }
+          }))
+        },
+        {
+          icon: '⧉',
+          label: multi ? `Duplicate (${activeIds.length})` : 'Duplicate',
+          action: () => duplicateNodes(activeIds)
+        },
+        { type: 'divider' },
+        {
+          icon: '🗑',
+          label: multi ? `Delete Selected (${activeIds.length})` : 'Delete Note',
+          danger: true,
+          action: () => deleteNodes(activeIds)
+        }
+      ]
+    };
   }
 
   // Auto-create missing Scene nodes from the active Word document's H1 / H2 headings (preserves existing nodes & positions)
@@ -969,7 +1251,9 @@
       image_fit: 'cover',
       char_role: '',
       char_arc: '',
-      char_traits: ''
+      char_traits: '',
+      traits: [],
+      text_blocks: []
     }));
 
     // Connect sequential newly synced scenes lightly when creating multiple outline scenes
@@ -998,17 +1282,7 @@
   }
 
   function deleteNode(id: string) {
-    if (selectedEdgeId) {
-      const edge = graph.edges.find((e) => e.id === selectedEdgeId);
-      if (edge && (edge.source_id === id || edge.target_id === id)) {
-        selectedEdgeId = null;
-        edgePopoverPos = null;
-      }
-    }
-    commitGraph({
-      scenes: graph.scenes.filter((n) => n.id !== id),
-      edges: graph.edges.filter((e) => e.source_id !== id && e.target_id !== id)
-    });
+    deleteNodes([id]);
   }
 
   function createEdge(sourceId: string, targetId: string) {
@@ -1165,17 +1439,41 @@
 
   // Canvas pointer & wheel events
   function handleCanvasPointerDown(e: PointerEvent) {
-    // Middle click, Space+click, or left-click directly on empty canvas surface starts pan
     const target = e.target as HTMLElement | null;
+    if (stringLink && e.button === 0 && !target?.closest('.sb-node-card')) {
+      stringLink = null;
+      return;
+    }
     const clickedOnInteractive = Boolean(
       target?.closest(
         '.sb-node-card, .edge-popover, .sb-group-head, .sb-group-resize, .sb-minimap, .sb-empty-card, button, input, textarea, select, a'
       )
     );
+    if (!clickedOnInteractive && e.button === 0 && e.shiftKey && !spacePressed) {
+      e.preventDefault();
+      const wPt = screenToWorld(e.clientX, e.clientY);
+      marquee = {
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        curClientX: e.clientX,
+        curClientY: e.clientY,
+        startWX: wPt.x,
+        startWY: wPt.y,
+        curWX: wPt.x,
+        curWY: wPt.y,
+        additive: e.ctrlKey || e.metaKey
+      };
+      canvasEl?.setPointerCapture?.(e.pointerId);
+      return;
+    }
+
     const shouldPan = e.button === 1 || (spacePressed && e.button === 0) || (!clickedOnInteractive && e.button === 0);
 
     if (!shouldPan) return;
     if (e.button === 1) e.preventDefault();
+    if (!clickedOnInteractive && e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      selectedNodeIds = [];
+    }
     if (!target?.closest('.edge-popover')) {
       selectedEdgeId = null;
       edgePopoverPos = null;
@@ -1212,13 +1510,56 @@
     }, 450);
   }
 
+  function handleNodeCardClick(e: MouseEvent, node: StoryboardNode) {
+    if (suppressNodeClickAfterDrag) {
+      suppressNodeClickAfterDrag = false;
+      e.stopPropagation();
+      return;
+    }
+    if (stringLink) {
+      e.preventDefault();
+      e.stopPropagation();
+      finishStringLinkToTarget(node.id);
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select, button, .cp-wrap')) {
+      if (!selectedNodeSet.has(node.id)) selectedNodeIds = [node.id];
+      return;
+    }
+    e.stopPropagation();
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      if (selectedNodeSet.has(node.id)) {
+        selectedNodeIds = selectedNodeIds.filter((id) => id !== node.id);
+      } else {
+        selectedNodeIds = [...selectedNodeIds, node.id];
+      }
+    } else {
+      selectedNodeIds = [node.id];
+    }
+  }
+
   function startNodeDrag(e: PointerEvent, node: StoryboardNode) {
     if (e.button !== 0 || spacePressed) return;
+    if (stringLink) {
+      e.stopPropagation();
+      return;
+    }
     const target = e.target as HTMLElement | null;
-    if (target?.closest('input, textarea, select, button, .cp-wrap')) return;
+    if (target?.closest('input, textarea, select, button, a, .cp-wrap, .node-port, .img-overlay-tools')) return;
     e.stopPropagation();
+    e.preventDefault();
     selectedEdgeId = null;
     edgePopoverPos = null;
+    let groupIds: string[];
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      return;
+    } else if (selectedNodeSet.has(node.id) && selectedNodeIds.length > 1) {
+      groupIds = [...selectedNodeIds];
+    } else {
+      selectedNodeIds = [node.id];
+      groupIds = [node.id];
+    }
     draggingNode = {
       nodeId: node.id,
       startClientX: e.clientX,
@@ -1226,7 +1567,10 @@
       origX: node.x,
       origY: node.y,
       liveX: node.x,
-      liveY: node.y
+      liveY: node.y,
+      dx: 0,
+      dy: 0,
+      groupIds
     };
   }
 
@@ -1250,21 +1594,28 @@
     };
   }
 
-  function handleWindowPointerMove(e: PointerEvent) {
+  function flushPendingPointerMove() {
+    dragRafId = null;
+    const pt = pendingPointerPt;
+    if (!pt) return;
+    pendingPointerPt = null;
+
     if (panning) {
       vp = {
         ...vp,
-        x: Math.round(panning.origX + (e.clientX - panning.startClientX)),
-        y: Math.round(panning.origY + (e.clientY - panning.startClientY))
+        x: Math.round(panning.origX + (pt.x - panning.startClientX)),
+        y: Math.round(panning.origY + (pt.y - panning.startClientY))
       };
       return;
     }
 
     if (draggingNode) {
-      const dx = (e.clientX - draggingNode.startClientX) / vp.zoom;
-      const dy = (e.clientY - draggingNode.startClientY) / vp.zoom;
+      const dx = (pt.x - draggingNode.startClientX) / vp.zoom;
+      const dy = (pt.y - draggingNode.startClientY) / vp.zoom;
       draggingNode = {
         ...draggingNode,
+        dx,
+        dy,
         liveX: Math.round(draggingNode.origX + dx),
         liveY: Math.round(draggingNode.origY + dy)
       };
@@ -1272,20 +1623,57 @@
     }
 
     if (draggingGroup) {
-      const dx = (e.clientX - draggingGroup.startClientX) / vp.zoom;
-      const dy = (e.clientY - draggingGroup.startClientY) / vp.zoom;
+      const dx = (pt.x - draggingGroup.startClientX) / vp.zoom;
+      const dy = (pt.y - draggingGroup.startClientY) / vp.zoom;
       draggingGroup = { ...draggingGroup, dx, dy };
       return;
     }
 
     if (resizingGroup) {
-      const dw = (e.clientX - resizingGroup.startClientX) / vp.zoom;
-      const dh = (e.clientY - resizingGroup.startClientY) / vp.zoom;
+      const dw = (pt.x - resizingGroup.startClientX) / vp.zoom;
+      const dh = (pt.y - resizingGroup.startClientY) / vp.zoom;
       resizingGroup = {
         ...resizingGroup,
         liveW: Math.max(MIN_GROUP_W, Math.round(resizingGroup.origW + dw)),
         liveH: Math.max(MIN_GROUP_H, Math.round(resizingGroup.origH + dh))
       };
+      return;
+    }
+  }
+
+  function handleWindowPointerMove(e: PointerEvent) {
+    if (marquee) {
+      const wPt = screenToWorld(e.clientX, e.clientY);
+      marquee = {
+        ...marquee,
+        curClientX: e.clientX,
+        curClientY: e.clientY,
+        curWX: wPt.x,
+        curWY: wPt.y
+      };
+      return;
+    }
+
+    if (stringLink) {
+      const pt = screenToWorld(e.clientX, e.clientY);
+      const elAtPt = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const cardEl = elAtPt?.closest('[data-sb-node-id]') as HTMLElement | null;
+      const candId = cardEl?.getAttribute('data-sb-node-id') || null;
+      const validHover = candId && !stringLink.sourceIds.includes(candId) ? candId : null;
+      stringLink = {
+        ...stringLink,
+        curX: pt.x,
+        curY: pt.y,
+        hoverTargetId: validHover
+      };
+      return;
+    }
+
+    if (panning || draggingNode || draggingGroup || resizingGroup) {
+      pendingPointerPt = { x: e.clientX, y: e.clientY };
+      if (dragRafId === null) {
+        dragRafId = requestAnimationFrame(flushPendingPointerMove);
+      }
       return;
     }
 
@@ -1306,6 +1694,29 @@
   }
 
   function handleWindowPointerUp(e: PointerEvent) {
+    if (dragRafId !== null) {
+      cancelAnimationFrame(dragRafId);
+      dragRafId = null;
+    }
+    if (pendingPointerPt) {
+      flushPendingPointerMove();
+    }
+    if (marquee) {
+      const mq = marquee;
+      marquee = null;
+      const x1 = Math.min(mq.startWX, mq.curWX);
+      const y1 = Math.min(mq.startWY, mq.curWY);
+      const x2 = Math.max(mq.startWX, mq.curWX);
+      const y2 = Math.max(mq.startWY, mq.curWY);
+      if (x2 - x1 > 6 || y2 - y1 > 6) {
+        const hitIds = filteredScenes
+          .filter((n) => n.x + NODE_W >= x1 && n.x <= x2 && n.y + EST_NODE_H >= y1 && n.y <= y2)
+          .map((n) => n.id);
+        selectedNodeIds = mq.additive
+          ? Array.from(new Set([...selectedNodeIds, ...hitIds]))
+          : hitIds;
+      }
+    }
     if (panning) {
       panning = null;
       commitGraph({ viewport: vp });
@@ -1313,8 +1724,16 @@
     if (draggingNode) {
       const finished = draggingNode;
       draggingNode = null;
-      if (finished.liveX !== finished.origX || finished.liveY !== finished.origY) {
-        updateNode(finished.nodeId, { x: finished.liveX, y: finished.liveY });
+      const rdx = Math.round((e.clientX - finished.startClientX) / vp.zoom);
+      const rdy = Math.round((e.clientY - finished.startClientY) / vp.zoom);
+      if (Math.abs(rdx) > 2 || Math.abs(rdy) > 2) {
+        suppressNodeClickAfterDrag = true;
+      }
+      if (rdx !== 0 || rdy !== 0) {
+        const gSet = new Set(finished.groupIds);
+        commitGraph({
+          scenes: graph.scenes.map((n) => (gSet.has(n.id) ? { ...n, x: n.x + rdx, y: n.y + rdy } : n))
+        });
       }
     }
     if (draggingGroup) {
@@ -1362,8 +1781,15 @@
       selectedEdgeId = null;
       edgePopoverPos = null;
       connecting = null;
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEdgeId && !isEditing) {
-      deleteEdge(selectedEdgeId);
+      stringLink = null;
+      marquee = null;
+      ctxMenu = { ...ctxMenu, open: false };
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && !isEditing) {
+      if (selectedEdgeId) {
+        deleteEdge(selectedEdgeId);
+      } else if (selectedNodeIds.length > 0) {
+        deleteNodes(selectedNodeIds);
+      }
     }
   }
 
@@ -1471,6 +1897,7 @@
 
   onDestroy(() => {
     if (wheelSaveTimer) clearTimeout(wheelSaveTimer);
+    if (dragRafId !== null) cancelAnimationFrame(dragRafId);
     window.removeEventListener('pointermove', handleWindowPointerMove);
     window.removeEventListener('pointerup', handleWindowPointerUp);
     window.removeEventListener('keydown', handleKeyDown);
@@ -1483,12 +1910,23 @@
   <!-- Compact Theme-Reflective Toolbar -->
   <header class="sb-toolbar hairline-b">
     <div class="sb-tb-left">
-      <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')} title="Add a new Storyboard node">
+      <button type="button" class="orange-pop-cta sb-primary-btn" onclick={() => addNode('scene')} title="Add a new Scene node (or right-click canvas for all types)">
         + Node
       </button>
-      <button type="button" class="sb-tb-btn inner-fill" onclick={addGroupFrame} title="Add a draggable Act / Chapter group frame">
+      <button type="button" class="sb-tb-btn inner-fill" onclick={() => addGroupFrame()} title="Add a draggable Act / Chapter group frame">
         + Group
       </button>
+      {#if selectedNodeIds.length > 0 && viewMode === 'canvas'}
+        <button
+          type="button"
+          class="sb-tb-btn inner-fill sb-link-pill"
+          class:active={Boolean(stringLink)}
+          onclick={() => (stringLink ? (stringLink = null) : startStringLinkFrom(selectedNodeIds))}
+          title="Tie corkboard strings from all selected nodes to one target node"
+        >
+          🧵 Link ({selectedNodeIds.length})
+        </button>
+      {/if}
       <button
         type="button"
         class="sb-tb-btn inner-fill"
@@ -1535,8 +1973,11 @@
       <button type="button" class="sb-flt-btn" class:active={activeFilter === 'character'} onclick={() => (activeFilter = 'character')} title="Show Character nodes">
         Characters <span class="sb-flt-cnt">{filterCounts.character}</span>
       </button>
-      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'plot_beat'} onclick={() => (activeFilter = 'plot_beat')} title="Show Plot Beat nodes">
-        Beats <span class="sb-flt-cnt">{filterCounts.plot_beat}</span>
+      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'image'} onclick={() => (activeFilter = 'image')} title="Show Image nodes">
+        Images <span class="sb-flt-cnt">{filterCounts.image}</span>
+      </button>
+      <button type="button" class="sb-flt-btn" class:active={activeFilter === 'note'} onclick={() => (activeFilter = 'note')} title="Show Note nodes">
+        Notes <span class="sb-flt-cnt">{filterCounts.note}</span>
       </button>
       <button type="button" class="sb-flt-btn" class:active={activeFilter === 'unlinked'} onclick={() => (activeFilter = 'unlinked')} title="Show nodes not linked to a Word heading">
         Unlinked <span class="sb-flt-cnt">{filterCounts.unlinked}</span>
@@ -1760,12 +2201,29 @@
     class="sb-canvas"
     class:is-panning={Boolean(panning)}
     class:space-pan={spacePressed && !panning}
+    class:is-string-linking={Boolean(stringLink)}
     role="application"
     aria-label="Infinite Storyboard Workflow Node Canvas"
     style="background-size: {Math.max(10, 24 * vp.zoom)}px {Math.max(10, 24 * vp.zoom)}px; background-position: {vp.x}px {vp.y}px;"
     onpointerdown={handleCanvasPointerDown}
+    oncontextmenu={handleCanvasContextMenu}
     onwheel={handleCanvasWheel}
   >
+    {#if stringLink}
+      <div class="sb-string-banner aerogel-rain" role="status">
+        <span>🧵 Click one target node to tie {stringLink.sourceIds.length} string{stringLink.sourceIds.length === 1 ? '' : 's'} · Esc or Right-Click to cancel</span>
+        <button type="button" class="sb-tb-btn inner-fill" onclick={() => (stringLink = null)}>Cancel</button>
+      </div>
+    {/if}
+
+    {#if marquee && canvasEl}
+      {@const cr = canvasEl.getBoundingClientRect()}
+      {@const ml = Math.min(marquee.startClientX, marquee.curClientX) - cr.left}
+      {@const mt = Math.min(marquee.startClientY, marquee.curClientY) - cr.top}
+      {@const mw = Math.abs(marquee.curClientX - marquee.startClientX)}
+      {@const mh = Math.abs(marquee.curClientY - marquee.startClientY)}
+      <div class="sb-marquee-box" style="left:{ml}px; top:{mt}px; width:{mw}px; height:{mh}px;"></div>
+    {/if}
     {#if graph.scenes.length === 0 && groupsList.length === 0}
       <div class="sb-empty-card inner-fill">
         <strong class="sb-empty-title font-juno-serif">Visual Storyboard Canvas</strong>
@@ -1850,9 +2308,9 @@
           {@const geom = edgeGeometry(edge)}
           {#if geom}
             {@const isSel = selectedEdgeId === edge.id}
-            {@const strokeCol = edge.color || (isSel ? 'var(--brand)' : 'var(--accent)')}
+            {@const strokeCol = edge.color || (isSel ? 'var(--brand)' : '#ef4444')}
             <g class="sb-edge-group" style="color: {strokeCol};">
-              <!-- Wide transparent click target -->
+              <!-- Wide transparent click/right-click target -->
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <path
@@ -1862,17 +2320,23 @@
                 stroke-width="18"
                 class="sb-edge-hit"
                 onclick={(e) => handleEdgeClick(e, edge)}
+                oncontextmenu={(e) => {
+                  e.preventDefault();
+                  handleEdgeClick(e, edge);
+                }}
               />
-              <!-- Visible Bezier curve -->
+              <!-- Corkboard string curve -->
               <path
                 d={geom.path}
                 fill="none"
                 stroke={strokeCol}
-                stroke-width={isSel ? 3.2 : 2.2}
+                stroke-width={isSel ? 3.2 : 2.3}
                 stroke-linecap="round"
-                marker-end="url(#sb-arrow)"
-                class="sb-edge-stroke"
+                class="sb-edge-stroke sb-cork-string"
               />
+              <!-- Corkboard pin anchor dots -->
+              <circle cx={geom.x1} cy={geom.y1} r="4.5" fill={strokeCol} class="sb-pin-dot" />
+              <circle cx={geom.x2} cy={geom.y2} r="4.5" fill={strokeCol} class="sb-pin-dot" />
               {#if edge.label.trim()}
                 <!-- svelte-ignore a11y_click_events_have_key_events -->
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1895,23 +2359,47 @@
           {/if}
         {/each}
 
-        <!-- Active Live Connection Draft Wire -->
+        <!-- Active Live Connection Draft Wire (Port Drag) -->
         {#if connecting}
           <path
-            d={bezierPath(connecting.startX, connecting.startY, connecting.curX, connecting.curY)}
+            d={stringPath(connecting.startX, connecting.startY, connecting.curX, connecting.curY)}
             fill="none"
             stroke="var(--brand)"
             stroke-width="2.4"
             stroke-dasharray="6 5"
             stroke-linecap="round"
           />
+          <circle cx={connecting.startX} cy={connecting.startY} r="4.5" fill="var(--brand)" />
           <circle cx={connecting.curX} cy={connecting.curY} r="4.5" fill="var(--brand)" />
+        {/if}
+
+        <!-- Multi-Select -> 1-Target Live Corkboard String Preview Lines -->
+        {#if stringLink}
+          {#each stringLink.sourceIds as srcId (srcId)}
+            {@const srcNode = graph.scenes.find((n) => n.id === srcId)}
+            {#if srcNode}
+              {@const sp = nodePinPoint(srcNode)}
+              <path
+                d={stringPath(sp.x, sp.y, stringLink.curX, stringLink.curY)}
+                fill="none"
+                stroke="#ef4444"
+                stroke-width="2.4"
+                stroke-dasharray="6 4"
+                stroke-linecap="round"
+              />
+              <circle cx={sp.x} cy={sp.y} r="4.5" fill="#ef4444" class="sb-pin-dot" />
+            {/if}
+          {/each}
+          <circle cx={stringLink.curX} cy={stringLink.curY} r="5.5" fill="#ef4444" class="sb-pin-dot" />
         {/if}
       </svg>
 
       <!-- Storyboard Node Cards -->
       {#each filteredScenes as node (node.id)}
         {@const pos = getNodePos(node)}
+        {@const dragTx = pos.x - node.x}
+        {@const dragTy = pos.y - node.y}
+        {@const isNodeDragging = draggingNode?.nodeId === node.id || Boolean(draggingNode?.groupIds.includes(node.id)) || Boolean(draggingGroup?.memberIds.includes(node.id))}
         {@const typeMeta = NODE_TYPE_META[node.node_type] ?? NODE_TYPE_META.scene}
         {@const accent = node.color || typeMeta.color}
         {@const imgUrl = imageUrlForNode(node)}
@@ -1921,23 +2409,34 @@
           : undefined}
         {@const linkedLabel = matchedHeading?.text || node.section_anchor}
         {@const resolvedSelectVal = matchedHeading ? matchedHeading.id : node.section_anchor}
-        {@const isDropTarget = connecting?.hoverTargetId === node.id}
+        {@const isDropTarget = connecting?.hoverTargetId === node.id || stringLink?.hoverTargetId === node.id}
+        {@const isSelected = selectedNodeSet.has(node.id)}
         {@const charMentions = node.node_type === 'character' ? (characterMentionMap.get(node.id) ?? 0) : 0}
 
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <article
-          class="sb-node-card"
-          class:is-dragging={draggingNode?.nodeId === node.id}
+          class="sb-node-card type-{node.node_type}"
+          class:is-selected={isSelected}
+          class:is-dragging={isNodeDragging}
           class:is-connect-target={isDropTarget}
           data-sb-node-id={node.id}
-          style="left: {pos.x}px; top: {pos.y}px; width: {NODE_W}px; --node-accent: {accent};"
+          style="left: {node.x}px; top: {node.y}px; width: {NODE_W}px; --node-accent: {accent};{dragTx !== 0 || dragTy !== 0 ? ` transform: translate3d(${dragTx}px, ${dragTy}px, 0);` : ''}"
+          onpointerdown={(e) => startNodeDrag(e, node)}
+          onclick={(e) => handleNodeCardClick(e, node)}
+          oncontextmenu={(e) => handleNodeContextMenu(e, node)}
           ondragover={(e) => {
-            e.preventDefault();
-            dragOverImageNodeId = node.id;
+            if (node.node_type !== 'note') {
+              e.preventDefault();
+              dragOverImageNodeId = node.id;
+            }
           }}
           ondragleave={() => {
             if (dragOverImageNodeId === node.id) dragOverImageNodeId = null;
           }}
-          ondrop={(e) => handleImageDrop(e, node.id)}
+          ondrop={(e) => {
+            if (node.node_type !== 'note') void handleImageDrop(e, node.id);
+          }}
         >
           <!-- Top Accent Bar + Compact Type Strip -->
           <div class="node-accent-bar" style="background: {accent};"></div>
@@ -1946,7 +2445,7 @@
               class="node-type-sel"
               value={node.node_type}
               aria-label="Node type"
-              title="Node type (Scene, Character, Note, Plot Beat)"
+              title="Node type (Scene, Character, Image, Note)"
               style="color: {accent};"
               onchange={(e) =>
                 updateNode(node.id, {
@@ -1955,8 +2454,8 @@
             >
               <option value="scene">Scene</option>
               <option value="character">Character</option>
+              <option value="image">Image</option>
               <option value="note">Note</option>
-              <option value="plot_beat">Plot Beat</option>
             </select>
             <div class="node-strip-right">
               {#if node.node_type === 'character'}
@@ -1972,16 +2471,36 @@
                   {charMentions} {charMentions === 1 ? 'hit' : 'hits'}
                 </button>
               {/if}
-              <button
-                type="button"
-                class="node-cmt-btn"
-                title={isLinked
-                  ? `Send to Word Comment linked to "${linkedLabel}"`
-                  : 'Send this node as a margin comment in Juno Word'}
-                onclick={() => onSendToComment(node)}
-              >
-                💬
-              </button>
+              {#if node.node_type === 'scene'}
+                <button
+                  type="button"
+                  class="node-cmt-btn"
+                  title={isLinked
+                    ? `Send to Word Comment linked to "${linkedLabel}"`
+                    : 'Send this node as a margin comment in Juno Word'}
+                  onclick={() => onSendToComment(node)}
+                >
+                  💬
+                </button>
+              {/if}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div class="node-head-tools" onpointerdown={(e) => e.stopPropagation()}>
+                <ColorPalettePicker
+                  value={node.color || accent}
+                  variant="swatch"
+                  title="Node accent color"
+                  allowClear={true}
+                  onChange={(hex) => updateNode(node.id, { color: hex })}
+                  onClear={() => updateNode(node.id, { color: '' })}
+                />
+                <button
+                  type="button"
+                  class="node-del-btn"
+                  title="Delete node"
+                  aria-label="Delete node"
+                  onclick={() => deleteNode(node.id)}
+                >×</button>
+              </div>
             </div>
           </div>
 
@@ -1990,7 +2509,7 @@
             type="button"
             class="node-port port-in"
             class:port-hot={isDropTarget}
-            title="Drop connector here to link into this node"
+            title="Drop string here to link into this node"
             aria-label="Input connection port"
             onpointerdown={(e) => e.stopPropagation()}
           ></button>
@@ -2004,188 +2523,312 @@
             onpointerdown={(e) => startConnecting(e, node)}
           ></button>
 
-          <!-- Draggable Node Header -->
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="node-header" onpointerdown={(e) => startNodeDrag(e, node)}>
-            <span class="drag-grip" title="Drag card">⋮⋮</span>
-            {#if isLinked}
-              <span class="linked-badge" title="Linked to Word heading: {linkedLabel}" aria-label="Linked to Word section">
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7">
-                  <path d="M6.8 9.2a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 0 0-4.2-4.2L7.5 4.3" stroke-linecap="round" />
-                  <path d="M9.2 6.8a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 1 0 4.2 4.2l1.1-1.1" stroke-linecap="round" />
-                </svg>
-              </span>
-            {/if}
-            <input
-              type="text"
-              class="node-title-inp"
-              value={node.title}
-              placeholder="Node title…"
-              aria-label="Node title"
-              onpointerdown={(e) => e.stopPropagation()}
-              oninput={(e) => updateNode(node.id, { title: (e.currentTarget as HTMLInputElement).value })}
-            />
-            <div class="node-head-tools" onpointerdown={(e) => e.stopPropagation()}>
-              <ColorPalettePicker
-                value={node.color || '#4F46E5'}
-                variant="swatch"
-                title="Node accent color"
-                allowClear={true}
-                onChange={(hex) => updateNode(node.id, { color: hex })}
-                onClear={() => updateNode(node.id, { color: '' })}
-              />
+          {#if node.node_type === 'character'}
+            <!-- CHARACTER CARD: 3 DISTINCT SECTIONS -->
+            <!-- Section 1: Name (+ optional small avatar) -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="node-header char-sec-name" onpointerdown={(e) => startNodeDrag(e, node)}>
+              <span class="drag-grip" title="Drag card">⋮⋮</span>
               <button
                 type="button"
-                class="node-del-btn"
-                title="Delete node"
-                aria-label="Delete node"
-                onclick={() => deleteNode(node.id)}
-              >×</button>
-            </div>
-          </div>
-
-          <!-- Encapsulated Auto-Centered Drag-and-Drop Image Frame -->
-          <div
-            class="node-img-frame"
-            class:has-img={Boolean(imgUrl)}
-            class:drag-over={dragOverImageNodeId === node.id}
-          >
-            {#if uploadingNodeId === node.id}
-              <div class="img-uploading">Uploading image…</div>
-            {:else if imgUrl}
-              <img
-                src={imgUrl}
-                alt={node.title || 'Storyboard reference'}
-                class="node-img"
-                style="object-fit: {node.image_fit}; object-position: center;"
-                draggable="false"
-              />
-              <div class="img-overlay-tools">
-                <button
-                  type="button"
-                  class="img-pill"
-                  title={node.image_fit === 'cover' ? 'Switch to Contain (show full image)' : 'Switch to Cover (fill frame cleanly)'}
-                  onclick={() => updateNode(node.id, { image_fit: node.image_fit === 'cover' ? 'contain' : 'cover' })}
-                >
-                  {node.image_fit === 'cover' ? 'Contain' : 'Cover'}
-                </button>
-                <button
-                  type="button"
-                  class="img-pill"
-                  title="Upload replacement from disk"
-                  onclick={() => triggerDiskImagePicker(node.id)}
-                >Disk</button>
-                <button
-                  type="button"
-                  class="img-pill"
-                  title="Pick from Juno Gallery"
-                  onclick={() => openGalleryForNode(node.id)}
-                >Gallery</button>
-                <button
-                  type="button"
-                  class="img-pill img-rm"
-                  title="Remove image"
-                  aria-label="Remove image"
-                  onclick={() => updateNode(node.id, { image_filename: '', image_src_kind: '' })}
-                >×</button>
-              </div>
-            {:else}
-              <div class="img-empty">
-                <button
-                  type="button"
-                  class="img-pick-main"
-                  onclick={() => triggerDiskImagePicker(node.id)}
-                  title="Drop an image here or click to pick from disk"
-                >
-                  <span class="img-drop-ic">🖼</span>
-                  <span>Drop image or Disk</span>
-                </button>
-                <button
-                  type="button"
-                  class="img-gal-btn"
-                  onclick={() => openGalleryForNode(node.id)}
-                  title="Pick from local Juno Gallery"
-                >
-                  Juno Gallery
-                </button>
-              </div>
-            {/if}
-          </div>
-
-          <!-- Character Profile Fields (Role / Arc / Traits) -->
-          {#if node.node_type === 'character'}
-            <div class="char-profile-box node-char-pad">
-              <div class="char-row-2">
-                <input
-                  type="text"
-                  class="char-inp"
-                  placeholder="Role (e.g. Protagonist)"
-                  aria-label="Character role"
-                  value={node.char_role}
-                  oninput={(e) => updateNode(node.id, { char_role: (e.currentTarget as HTMLInputElement).value })}
-                />
-                <input
-                  type="text"
-                  class="char-inp"
-                  placeholder="Arc (e.g. Reluctant → Leader)"
-                  aria-label="Character arc"
-                  value={node.char_arc}
-                  oninput={(e) => updateNode(node.id, { char_arc: (e.currentTarget as HTMLInputElement).value })}
-                />
-              </div>
+                class="char-avatar-btn"
+                title={imgUrl ? 'Change character avatar (Disk)' : 'Add optional small avatar'}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  triggerDiskImagePicker(node.id);
+                }}
+              >
+                {#if imgUrl}
+                  <img src={imgUrl} alt={node.title} class="char-avatar-img" />
+                {:else}
+                  <span>👤</span>
+                {/if}
+              </button>
               <input
                 type="text"
-                class="char-inp"
-                placeholder="Traits (e.g. sharp, guarded, loyal)"
-                aria-label="Character traits"
-                value={node.char_traits}
-                oninput={(e) => updateNode(node.id, { char_traits: (e.currentTarget as HTMLInputElement).value })}
+                class="node-title-inp char-name-inp"
+                value={node.title}
+                placeholder="Character name…"
+                aria-label="Character name"
+                onpointerdown={(e) => e.stopPropagation()}
+                oninput={(e) => updateNode(node.id, { title: (e.currentTarget as HTMLInputElement).value })}
               />
             </div>
-          {/if}
 
-          <!-- Editable Description -->
-          <div class="node-body">
-            <textarea
-              class="node-desc"
-              rows="3"
-              placeholder="Write scene notes, beat details, or cause & effect…"
-              aria-label="Node description"
-              value={node.summary}
-              oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
-            ></textarea>
-          </div>
-
-          <!-- Live Two-Way Link to Word Document Section (stable heading IDs + legacy text fallback) -->
-          <div class="node-footer hairline-t">
-            <select
-              class="node-anchor-sel"
-              value={resolvedSelectVal}
-              aria-label="Link to Word document heading"
-              title={headingOptions.length === 0 ? 'Add H1/H2/H3 headings in your Word document to link sections' : 'Link this node to a Word section heading'}
-              onchange={(e) => updateNode(node.id, { section_anchor: (e.currentTarget as HTMLSelectElement).value })}
-            >
-              <option value="">— Link Word section —</option>
-              {#if !matchedHeading && isLinked}
-                <option value={node.section_anchor}>Saved · {node.section_anchor}</option>
+            <!-- Section 2: Attributes & Traits (list style) -->
+            <div class="char-sec-block hairline-t">
+              <div class="char-sec-label">Attributes &amp; Traits</div>
+              {#if (node.traits ?? []).length > 0}
+                <ul class="char-trait-list">
+                  {#each node.traits as tr, tIdx (tIdx)}
+                    <li class="char-trait-row">
+                      <span class="char-trait-dot" style="background:{accent};"></span>
+                      <input
+                        type="text"
+                        class="char-trait-inp"
+                        value={tr}
+                        aria-label="Character trait {tIdx + 1}"
+                        oninput={(e) => updateTraitInNode(node, tIdx, (e.currentTarget as HTMLInputElement).value)}
+                      />
+                      <button
+                        type="button"
+                        class="char-trait-rm"
+                        title="Remove trait"
+                        aria-label="Remove trait"
+                        onclick={() => removeTraitFromNode(node, tIdx)}
+                      >×</button>
+                    </li>
+                  {/each}
+                </ul>
               {/if}
-              {#each headingOptions as h, hIdx (h.id)}
-                <option value={h.id}>{'  '.repeat(Math.max(0, h.level - 1))}H{h.level} #{hIdx + 1} · {h.text}</option>
-              {/each}
-            </select>
+              <div class="char-trait-add">
+                <input
+                  type="text"
+                  class="char-inp"
+                  placeholder="Add trait or attribute…"
+                  aria-label="New character trait"
+                  value={traitDraftByNode[node.id] || ''}
+                  oninput={(e) => {
+                    traitDraftByNode = { ...traitDraftByNode, [node.id]: (e.currentTarget as HTMLInputElement).value };
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addTraitToNode(node);
+                    }
+                  }}
+                />
+                <button type="button" class="char-add-btn" title="Add trait" onclick={() => addTraitToNode(node)}>+</button>
+              </div>
+            </div>
 
-            <button
-              type="button"
-              class="node-goto-btn"
-              disabled={!isLinked}
-              title={isLinked ? `Jump to "${matchedHeading?.text || node.section_anchor}" in Word` : 'Select a Word heading first'}
-              onclick={() => {
-                if (isLinked) onJumpAnchor(matchedHeading?.id || node.section_anchor);
-              }}
+            <!-- Section 3: Empty Multi-Textbox -->
+            <div class="char-sec-block hairline-t">
+              <div class="char-sec-head-row">
+                <span class="char-sec-label">Notes</span>
+                <button type="button" class="char-addbox-btn" onclick={() => addTextBoxToNode(node)}>+ Add box</button>
+              </div>
+              <textarea
+                class="node-desc char-multi-ta"
+                rows="2"
+                placeholder="Backstory, motivation, voice…"
+                aria-label="Character notes"
+                value={node.summary}
+                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+              ></textarea>
+              {#each node.text_blocks ?? [] as blk, bIdx (bIdx)}
+                <div class="char-extra-box">
+                  <textarea
+                    class="node-desc char-multi-ta"
+                    rows="2"
+                    placeholder="Additional notes…"
+                    aria-label="Additional character textbox {bIdx + 1}"
+                    value={blk}
+                    oninput={(e) => updateTextBoxInNode(node, bIdx, (e.currentTarget as HTMLTextAreaElement).value)}
+                  ></textarea>
+                  <button
+                    type="button"
+                    class="char-box-rm"
+                    title="Remove textbox"
+                    aria-label="Remove textbox"
+                    onclick={() => removeTextBoxFromNode(node, bIdx)}
+                  >×</button>
+                </div>
+              {/each}
+            </div>
+
+          {:else if node.node_type === 'image'}
+            <!-- IMAGE-FIRST CARD -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="img-card-drag-bar" onpointerdown={(e) => startNodeDrag(e, node)} title="Drag image card">
+              <span class="drag-grip">⋮⋮</span>
+            </div>
+            <div
+              class="node-img-frame is-image-card"
+              class:has-img={Boolean(imgUrl)}
+              class:drag-over={dragOverImageNodeId === node.id}
             >
-              Go to section →
-            </button>
-          </div>
+              {#if uploadingNodeId === node.id}
+                <div class="img-uploading">Uploading image…</div>
+              {:else if imgUrl}
+                <img
+                  src={imgUrl}
+                  alt={node.title || 'Storyboard image'}
+                  class="node-img"
+                  style="object-fit: {node.image_fit}; object-position: center;"
+                  draggable="false"
+                />
+                <div class="img-overlay-tools">
+                  <button
+                    type="button"
+                    class="img-pill"
+                    onclick={() => updateNode(node.id, { image_fit: node.image_fit === 'cover' ? 'contain' : 'cover' })}
+                  >{node.image_fit === 'cover' ? 'Contain' : 'Cover'}</button>
+                  <button type="button" class="img-pill" onclick={() => triggerDiskImagePicker(node.id)}>Disk</button>
+                  <button type="button" class="img-pill" onclick={() => openGalleryForNode(node.id)}>Gallery</button>
+                  <button
+                    type="button"
+                    class="img-pill img-rm"
+                    aria-label="Remove image"
+                    onclick={() => updateNode(node.id, { image_filename: '', image_src_kind: '' })}
+                  >×</button>
+                </div>
+              {:else}
+                <div class="img-empty">
+                  <button type="button" class="img-pick-main" onclick={() => triggerDiskImagePicker(node.id)}>
+                    <span class="img-drop-ic">🖼</span>
+                    <span>Drop image or Disk</span>
+                  </button>
+                  <button type="button" class="img-gal-btn" onclick={() => openGalleryForNode(node.id)}>
+                    Juno Gallery
+                  </button>
+                </div>
+              {/if}
+            </div>
+            <div class="img-caption-row">
+              <input
+                type="text"
+                class="img-caption-inp"
+                value={node.title}
+                placeholder="Caption…"
+                aria-label="Image caption"
+                oninput={(e) => updateNode(node.id, { title: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+
+          {:else if node.node_type === 'note'}
+            <!-- COMPACT STICKY-NOTE CARD (no image box, no Word-link footer) -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="node-header" onpointerdown={(e) => startNodeDrag(e, node)}>
+              <span class="drag-grip" title="Drag sticky note">⋮⋮</span>
+              <input
+                type="text"
+                class="node-title-inp"
+                value={node.title}
+                placeholder="Note title…"
+                aria-label="Note title"
+                onpointerdown={(e) => e.stopPropagation()}
+                oninput={(e) => updateNode(node.id, { title: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+            <div class="node-body note-body">
+              <textarea
+                class="node-desc note-ta"
+                rows="4"
+                placeholder="Jot down a quick idea, reminder, or clue…"
+                aria-label="Sticky note text"
+                value={node.summary}
+                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+              ></textarea>
+            </div>
+
+          {:else}
+            <!-- SCENE CARD: Title, optional compact image dropzone, scene notes, Word section link -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="node-header" onpointerdown={(e) => startNodeDrag(e, node)}>
+              <span class="drag-grip" title="Drag card">⋮⋮</span>
+              {#if isLinked}
+                <span class="linked-badge" title="Linked to Word heading: {linkedLabel}" aria-label="Linked to Word section">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7">
+                    <path d="M6.8 9.2a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 0 0-4.2-4.2L7.5 4.3" stroke-linecap="round" />
+                    <path d="M9.2 6.8a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 1 0 4.2 4.2l1.1-1.1" stroke-linecap="round" />
+                  </svg>
+                </span>
+              {/if}
+              <input
+                type="text"
+                class="node-title-inp"
+                value={node.title}
+                placeholder="Scene title…"
+                aria-label="Scene title"
+                onpointerdown={(e) => e.stopPropagation()}
+                oninput={(e) => updateNode(node.id, { title: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+
+            <div
+              class="node-img-frame is-scene-compact"
+              class:has-img={Boolean(imgUrl)}
+              class:drag-over={dragOverImageNodeId === node.id}
+            >
+              {#if uploadingNodeId === node.id}
+                <div class="img-uploading">Uploading image…</div>
+              {:else if imgUrl}
+                <img
+                  src={imgUrl}
+                  alt={node.title || 'Scene reference'}
+                  class="node-img"
+                  style="object-fit: {node.image_fit}; object-position: center;"
+                  draggable="false"
+                />
+                <div class="img-overlay-tools">
+                  <button
+                    type="button"
+                    class="img-pill"
+                    onclick={() => updateNode(node.id, { image_fit: node.image_fit === 'cover' ? 'contain' : 'cover' })}
+                  >{node.image_fit === 'cover' ? 'Contain' : 'Cover'}</button>
+                  <button type="button" class="img-pill" onclick={() => triggerDiskImagePicker(node.id)}>Disk</button>
+                  <button type="button" class="img-pill" onclick={() => openGalleryForNode(node.id)}>Gallery</button>
+                  <button
+                    type="button"
+                    class="img-pill img-rm"
+                    aria-label="Remove image"
+                    onclick={() => updateNode(node.id, { image_filename: '', image_src_kind: '' })}
+                  >×</button>
+                </div>
+              {:else}
+                <div class="img-empty is-compact-row">
+                  <button type="button" class="img-pick-compact" onclick={() => triggerDiskImagePicker(node.id)}>
+                    🖼 Drop / Disk
+                  </button>
+                  <button type="button" class="img-gal-btn" onclick={() => openGalleryForNode(node.id)}>
+                    Juno Gallery
+                  </button>
+                </div>
+              {/if}
+            </div>
+
+            <div class="node-body">
+              <textarea
+                class="node-desc"
+                rows="3"
+                placeholder="Write scene notes, beats, or cause & effect…"
+                aria-label="Scene notes"
+                value={node.summary}
+                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+              ></textarea>
+            </div>
+
+            <div class="node-footer hairline-t">
+              <select
+                class="node-anchor-sel"
+                value={resolvedSelectVal}
+                aria-label="Link to Word document heading"
+                title={headingOptions.length === 0 ? 'Add H1/H2/H3 headings in your Word document to link sections' : 'Link this scene to a Word section heading'}
+                onchange={(e) => updateNode(node.id, { section_anchor: (e.currentTarget as HTMLSelectElement).value })}
+              >
+                <option value="">— Link Word section —</option>
+                {#if !matchedHeading && isLinked}
+                  <option value={node.section_anchor}>Saved · {node.section_anchor}</option>
+                {/if}
+                {#each headingOptions as h, hIdx (h.id)}
+                  <option value={h.id}>{'  '.repeat(Math.max(0, h.level - 1))}H{h.level} #{hIdx + 1} · {h.text}</option>
+                {/each}
+              </select>
+
+              <button
+                type="button"
+                class="node-goto-btn"
+                disabled={!isLinked}
+                title={isLinked ? `Jump to "${matchedHeading?.text || node.section_anchor}" in Word` : 'Select a Word heading first'}
+                onclick={() => {
+                  if (isLinked) onJumpAnchor(matchedHeading?.id || node.section_anchor);
+                }}
+              >
+                Go →
+              </button>
+            </div>
+          {/if}
         </article>
       {/each}
     </div>
@@ -2315,6 +2958,14 @@
   {/if}
 </section>
 
+<ContextMenu
+  open={ctxMenu.open}
+  x={ctxMenu.x}
+  y={ctxMenu.y}
+  items={ctxMenu.items}
+  onClose={() => (ctxMenu = { ...ctxMenu, open: false })}
+/>
+
 <GalleryImagePickerModal
   open={showGalleryModal}
   items={galleryItems}
@@ -2353,12 +3004,15 @@
     display: flex;
     align-items: center;
     gap: 7px;
+    flex-wrap: wrap;
   }
 
   .sb-primary-btn {
     padding: 5px 12px;
     font-size: 11.5px;
     border-radius: 9px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .sb-tb-btn {
@@ -2366,6 +3020,8 @@
     font-size: 11.5px;
     border-radius: 9px;
     color: var(--ink);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .sb-tb-btn:hover {
@@ -2386,6 +3042,8 @@
     font-size: 11px;
     font-weight: 600;
     color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: background 0.12s ease, color 0.12s ease;
   }
 
@@ -2404,6 +3062,8 @@
     color: var(--muted);
     background: rgba(var(--bg-rgb), 0.34);
     border: 1px solid rgba(var(--accent-rgb), 0.16);
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
   }
 
@@ -2478,6 +3138,7 @@
     min-height: 0;
     overflow: hidden;
     user-select: none;
+    touch-action: none;
     cursor: grab;
     background-color: rgba(var(--bg-rgb), 0.55);
     background-image: radial-gradient(circle, rgba(var(--accent-rgb), 0.28) 1.25px, transparent 1.25px);
@@ -2580,12 +3241,17 @@
     display: flex;
     flex-direction: column;
     overflow: visible;
-    user-select: text;
+    user-select: none;
+    touch-action: none;
+    cursor: grab;
     transition: box-shadow 0.14s ease, border-color 0.14s ease;
   }
 
   .sb-node-card.is-dragging {
     z-index: 20;
+    cursor: grabbing;
+    will-change: transform;
+    transition: none;
     box-shadow: 0 20px 44px rgba(0, 0, 0, 0.32);
     border-color: var(--node-accent, var(--brand));
   }
@@ -2920,6 +3586,7 @@
     font-size: 10.5px;
     font-weight: 600;
     white-space: nowrap;
+    flex-shrink: 0;
     background: var(--brand);
     color: var(--brand-ink);
     transition: opacity 0.12s ease;
@@ -3346,6 +4013,230 @@
     justify-content: space-between;
     padding-top: 4px;
     border-top: 1px solid rgba(var(--accent-rgb), 0.14);
+  }
+
+  .sb-node-card.is-selected {
+    box-shadow: 0 0 0 2.5px var(--brand, #f97316), 0 12px 28px rgba(0, 0, 0, 0.28);
+  }
+  .sb-node-card.type-note {
+    background: color-mix(in srgb, var(--node-accent, #f59e0b) 12%, var(--panel, #1e293b));
+  }
+  .sb-canvas.is-string-linking {
+    cursor: crosshair;
+  }
+  .sb-link-pill.active {
+    background: var(--brand, #f97316);
+    color: var(--brand-ink, #ffffff);
+  }
+  .sb-string-banner {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink);
+    border: 1px solid rgba(239, 68, 68, 0.45);
+  }
+  .sb-marquee-box {
+    position: absolute;
+    z-index: 42;
+    pointer-events: none;
+    border: 1.5px dashed var(--brand, #f97316);
+    background: rgba(var(--accent-rgb, 249, 115, 22), 0.14);
+    border-radius: 6px;
+  }
+  .sb-cork-string {
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.25));
+  }
+  .sb-pin-dot {
+    stroke: #ffffff;
+    stroke-width: 1.5;
+  }
+  .char-sec-name {
+    gap: 8px;
+  }
+  .char-avatar-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: rgba(var(--bg-rgb), 0.35);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 0;
+    flex-shrink: 0;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .char-avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .char-name-inp {
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .char-sec-block {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .char-sec-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .char-sec-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .char-trait-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .char-trait-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .char-trait-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .char-trait-inp {
+    flex: 1;
+    min-width: 0;
+    background: rgba(var(--bg-rgb), 0.24);
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px 6px;
+    font-size: 11.5px;
+    color: var(--ink);
+  }
+  .char-trait-inp:focus {
+    border-color: var(--node-accent, var(--brand));
+    outline: none;
+  }
+  .char-trait-rm,
+  .char-box-rm {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .char-trait-rm:hover,
+  .char-box-rm:hover {
+    color: #ef4444;
+  }
+  .char-trait-add {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .char-add-btn,
+  .char-addbox-btn {
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: rgba(var(--bg-rgb), 0.35);
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .char-multi-ta {
+    min-height: 46px;
+  }
+  .char-extra-box {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .char-extra-box .char-multi-ta {
+    flex: 1;
+  }
+  .img-card-drag-bar {
+    padding: 2px 10px;
+    cursor: grab;
+    display: flex;
+    align-items: center;
+    color: var(--muted);
+  }
+  .node-img-frame.is-image-card {
+    min-height: 168px;
+    margin: 0 8px 6px;
+  }
+  .node-img-frame.is-scene-compact:not(.has-img) {
+    height: auto;
+    min-height: 36px;
+    padding: 5px 8px;
+  }
+  .img-empty.is-compact-row {
+    flex-direction: row;
+    justify-content: space-between;
+    padding: 0;
+    gap: 6px;
+  }
+  .img-pick-compact {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+    padding: 2px 4px;
+  }
+  .img-pick-compact:hover {
+    color: var(--ink);
+  }
+  .img-caption-row {
+    padding: 2px 10px 8px;
+  }
+  .img-caption-inp {
+    width: 100%;
+    background: transparent;
+    border: none;
+    font-size: 11.5px;
+    color: var(--muted);
+    text-align: center;
+    outline: none;
+  }
+  .img-caption-inp:focus {
+    color: var(--ink);
+  }
+  .note-body {
+    padding-top: 2px;
+    padding-bottom: 10px;
+  }
+  .note-ta {
+    min-height: 82px;
   }
 
   @media (max-width: 1120px) {

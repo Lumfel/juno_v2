@@ -161,8 +161,9 @@
     width: min(640px, 95vw);
     max-height: min(78vh, 660px);
     border-radius: 16px;
-    border: 1px solid var(--line);
-    background: var(--panel, rgba(20, 26, 38, 0.96));
+    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    backdrop-filter: blur(18px);
     color: var(--ink);
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
     display: flex;
