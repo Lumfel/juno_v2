@@ -83,8 +83,19 @@ DEFAULT_HEADER_FOOTER: dict[str, Any] = {
     "header_border": False,
     "footer_border": False,
     "font_size_pt": 10,
+    "font_family": "",
+    "text_color": "",
     "bold": False,
     "italic": False,
+    "author": "",
+    "header_bg_tint": "",
+    "footer_bg_tint": "",
+    "header_logo_url": "",
+    "header_logo_height_px": 32,
+    "header_logo_align": "left",
+    "footer_logo_url": "",
+    "footer_logo_height_px": 24,
+    "footer_logo_align": "left",
 }
 _HF_TEXT_KEYS = (
     "header_left",
@@ -107,6 +118,162 @@ _HF_TEXT_KEYS = (
     "even_footer_right",
 )
 
+_HF_ALLOWED_TAGS = frozenset({"b", "strong", "i", "em", "u", "br", "span", "font", "div", "p"})
+_HF_BLOCKED_TAGS = frozenset({"script", "style", "iframe", "object", "embed", "svg", "math", "template", "noscript"})
+_HF_LOCAL_IMG_RE = re.compile(r"^/(?:gallery|media)/[A-Za-z0-9._%-]+$")
+_HF_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_HF_RGB_COLOR_RE = re.compile(
+    r"^rgba?\(\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$"
+)
+_HF_FONT_FAMILY_RE = re.compile(r"^[A-Za-z0-9 ,_-]{1,80}$")
+_HF_FONT_SIZE_RE = re.compile(r"^(\d{1,2}(?:\.\d)?)(pt|px)$", re.IGNORECASE)
+
+
+def _sanitize_hf_css_color(raw: Any) -> str:
+    val = str(raw or "").strip()
+    if not val or len(val) > 48:
+        return ""
+    if _HF_HEX_COLOR_RE.match(val) or _HF_RGB_COLOR_RE.match(val):
+        return val
+    return ""
+
+
+def _sanitize_hf_font_family(raw: Any) -> str:
+    val = str(raw or "").strip().strip("'\"")
+    if not val or len(val) > 80:
+        return ""
+    cleaned = re.sub(r"[^A-Za-z0-9 ,_-]", "", val).strip()
+    return cleaned if _HF_FONT_FAMILY_RE.match(cleaned) else ""
+
+
+def _sanitize_hf_logo_url(raw: Any) -> str:
+    val = str(raw or "").strip()
+    if not val or ".." in val or "\\" in val or "\x00" in val:
+        return ""
+    return val if _HF_LOCAL_IMG_RE.match(val) else ""
+
+
+def _sanitize_hf_inline_style(style_raw: str) -> str:
+    safe: list[str] = []
+    for part in (style_raw or "").split(";"):
+        if ":" not in part:
+            continue
+        k, v = part.split(":", 1)
+        prop = k.strip().lower()
+        val = v.strip()
+        if not val:
+            continue
+        low_v = val.lower()
+        if any(bad in low_v for bad in ("url(", "expression(", "javascript:", "vbscript:", "@import")):
+            continue
+        if prop == "color":
+            c = _sanitize_hf_css_color(val)
+            if c:
+                safe.append(f"color: {c}")
+        elif prop == "font-family":
+            ff = _sanitize_hf_font_family(val)
+            if ff:
+                safe.append(f"font-family: {ff}")
+        elif prop == "font-size":
+            m = _HF_FONT_SIZE_RE.match(val)
+            if m:
+                num = float(m.group(1))
+                unit = m.group(2).lower()
+                if (unit == "pt" and 7.0 <= num <= 28.0) or (unit == "px" and 9.0 <= num <= 38.0):
+                    safe.append(f"font-size: {m.group(1)}{unit}")
+        elif prop == "font-weight" and low_v in ("normal", "bold", "600", "700"):
+            safe.append(f"font-weight: {low_v}")
+        elif prop == "font-style" and low_v in ("normal", "italic"):
+            safe.append(f"font-style: {low_v}")
+        elif prop == "text-decoration" and low_v in ("none", "underline"):
+            safe.append(f"text-decoration: {low_v}")
+    return "; ".join(safe)
+
+
+class _StrictHfSlotSanitizer(HTMLParser):
+    """Strict allowlist sanitizer for rich Header/Footer contenteditable slot HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._blocked_depth = 0
+        self._open_stack: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _HF_BLOCKED_TAGS:
+            self._blocked_depth += 1
+            return
+        if self._blocked_depth > 0 or t not in _HF_ALLOWED_TAGS:
+            return
+        if t == "br":
+            self.parts.append("<br />")
+            return
+        amap = {k.lower(): (v or "") for k, v in attrs if k}
+        safe_attrs: list[str] = []
+        css = _sanitize_hf_inline_style(amap.get("style", ""))
+        if css:
+            safe_attrs.append(f'style="{html.escape(css, quote=True)}"')
+        if t == "font":
+            c = _sanitize_hf_css_color(amap.get("color", ""))
+            if c:
+                safe_attrs.append(f'color="{c}"')
+            ff = _sanitize_hf_font_family(amap.get("face", ""))
+            if ff:
+                safe_attrs.append(f'face="{html.escape(ff, quote=True)}"')
+        attr_str = (" " + " ".join(safe_attrs)) if safe_attrs else ""
+        self.parts.append(f"<{t}{attr_str}>")
+        self._open_stack.append(t)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _HF_BLOCKED_TAGS:
+            if self._blocked_depth > 0:
+                self._blocked_depth -= 1
+            return
+        if self._blocked_depth > 0 or t not in _HF_ALLOWED_TAGS or t == "br":
+            return
+        if t in self._open_stack:
+            while self._open_stack:
+                top = self._open_stack.pop()
+                self.parts.append(f"</{top}>")
+                if top == t:
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self._blocked_depth > 0:
+            return
+        self.parts.append(html.escape(data, quote=False))
+
+    def finish(self) -> str:
+        while self._open_stack:
+            self.parts.append(f"</{self._open_stack.pop()}>")
+        return "".join(self.parts)
+
+
+def sanitize_hf_slot_html(raw: Any) -> str:
+    """Sanitize a rich Header/Footer slot while leaving plain-text values intact."""
+    txt = str(raw or "").replace("\x00", "")[:2000]
+    if not txt:
+        return ""
+    if "<" not in txt and ">" not in txt:
+        return txt
+    san = _StrictHfSlotSanitizer()
+    san.feed(txt)
+    san.close()
+    return san.finish()
+
+
+def _hf_slot_to_plain(raw: Any) -> str:
+    txt = str(raw or "")
+    if not txt:
+        return ""
+    if "<" not in txt:
+        return txt.strip()
+    no_br = re.sub(r"<\s*(?:br|/div|/p)\s*/?\s*>", " ", txt, flags=re.IGNORECASE)
+    stripped = re.sub(r"<[^>]+>", "", no_br)
+    return re.sub(r"\s+", " ", html.unescape(stripped)).strip()
+
 
 def _normalize_header_footer(
     raw: Any,
@@ -118,12 +285,12 @@ def _normalize_header_footer(
     src = raw if isinstance(raw, dict) else {}
     for k in _HF_TEXT_KEYS:
         if k in src and src[k] is not None:
-            out[k] = str(src[k]).replace("\x00", "")[:240]
+            out[k] = sanitize_hf_slot_html(src[k])
     if not src:
         if fallback_header:
-            out["header_left"] = str(fallback_header).replace("\x00", "")[:240]
+            out["header_left"] = sanitize_hf_slot_html(fallback_header)
         if fallback_footer:
-            out["footer_left"] = str(fallback_footer).replace("\x00", "")[:240]
+            out["footer_left"] = sanitize_hf_slot_html(fallback_footer)
     out["different_first_page"] = bool(src.get("different_first_page", out["different_first_page"]))
     out["different_odd_even"] = bool(src.get("different_odd_even", out["different_odd_even"]))
     out["show_page_numbers"] = bool(src.get("show_page_numbers", out["show_page_numbers"]))
@@ -147,8 +314,91 @@ def _normalize_header_footer(
         out["font_size_pt"] = max(7, min(18, int(src.get("font_size_pt", out["font_size_pt"]))))
     except (TypeError, ValueError):
         out["font_size_pt"] = 10
+    out["font_family"] = _sanitize_hf_font_family(src.get("font_family", out["font_family"]))
+    out["text_color"] = _sanitize_hf_css_color(src.get("text_color", out["text_color"]))
     out["bold"] = bool(src.get("bold", out["bold"]))
     out["italic"] = bool(src.get("italic", out["italic"]))
+    out["author"] = str(src.get("author") or "").replace("\x00", "").strip()[:120]
+    out["header_bg_tint"] = _sanitize_hf_css_color(src.get("header_bg_tint", ""))
+    out["footer_bg_tint"] = _sanitize_hf_css_color(src.get("footer_bg_tint", ""))
+    out["header_logo_url"] = _sanitize_hf_logo_url(src.get("header_logo_url", ""))
+    try:
+        out["header_logo_height_px"] = max(18, min(72, int(src.get("header_logo_height_px", 32))))
+    except (TypeError, ValueError):
+        out["header_logo_height_px"] = 32
+    hl_al = str(src.get("header_logo_align") or "left").strip().lower()
+    out["header_logo_align"] = hl_al if hl_al in ("left", "center", "right") else "left"
+    out["footer_logo_url"] = _sanitize_hf_logo_url(src.get("footer_logo_url", ""))
+    try:
+        out["footer_logo_height_px"] = max(18, min(72, int(src.get("footer_logo_height_px", 24))))
+    except (TypeError, ValueError):
+        out["footer_logo_height_px"] = 24
+    fl_al = str(src.get("footer_logo_align") or "left").strip().lower()
+    out["footer_logo_align"] = fl_al if fl_al in ("left", "center", "right") else "left"
+    return out
+
+
+_SECTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,48}$")
+
+
+def _normalize_sections(
+    raw: Any,
+    *,
+    fallback_orientation: str = "portrait",
+    fallback_hf: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    base_orient = "landscape" if fallback_orientation == "landscape" else "portrait"
+    for idx, item in enumerate(raw[:40]):
+        if not isinstance(item, dict):
+            continue
+        raw_id = str(item.get("id") or f"sec_{idx + 1}").strip()
+        sec_id = raw_id if _SECTION_ID_RE.match(raw_id) else f"sec_{idx + 1}"
+        if sec_id in seen_ids:
+            sec_id = f"sec_{idx + 1}_{uuid.uuid4().hex[:4]}"
+        seen_ids.add(sec_id)
+
+        bt = str(item.get("break_type") or "next_page").strip().lower()
+        break_type = "continuous" if bt == "continuous" else "next_page"
+        orient = str(item.get("orientation") or base_orient).strip().lower()
+        orientation = "landscape" if orient == "landscape" else "portrait"
+        try:
+            cols = int(item.get("columns", 1))
+        except (TypeError, ValueError):
+            cols = 1
+        cols = cols if cols in (1, 2, 3) else 1
+        fmt = str(item.get("page_num_format") or "page_x_of_y").strip().lower()
+        if fmt not in ("plain", "page_x_of_y", "roman_lower", "roman_upper"):
+            fmt = "page_x_of_y"
+        raw_start = item.get("page_num_start")
+        pn_start: int | None = None
+        if raw_start is not None and raw_start != "":
+            try:
+                pn_start = max(0, min(999, int(raw_start)))
+            except (TypeError, ValueError):
+                pn_start = None
+        raw_hf = item.get("header_footer")
+        sec_hf = (
+            _normalize_header_footer(raw_hf)
+            if isinstance(raw_hf, dict) and len(raw_hf) > 0
+            else (dict(fallback_hf) if (idx == 0 and isinstance(fallback_hf, dict)) else _normalize_header_footer({}))
+        )
+        out.append(
+            {
+                "id": sec_id,
+                "break_type": break_type,
+                "orientation": orientation,
+                "columns": cols,
+                "page_num_format": fmt,
+                "page_num_start": pn_start,
+                "link_header_prev": True if idx == 0 else bool(item.get("link_header_prev", True)),
+                "link_footer_prev": True if idx == 0 else bool(item.get("link_footer_prev", True)),
+                "header_footer": sec_hf,
+            }
+        )
     return out
 
 
@@ -160,26 +410,98 @@ def _clamp_in(val: Any, lo: float, hi: float, default: float) -> float:
     return round(max(lo, min(hi, f)), 2)
 
 
-def _normalize_custom_margins(raw: Any) -> dict[str, float]:
+def _normalize_custom_margins(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        return dict(DEFAULT_CUSTOM_MARGINS)
+        return {**DEFAULT_CUSTOM_MARGINS, "mirror_margins": False, "gutter_in": 0.0}
     return {
         "top_in": _clamp_in(raw.get("top_in"), 0.25, 2.5, 1.0),
         "bottom_in": _clamp_in(raw.get("bottom_in"), 0.25, 2.5, 1.0),
         "left_in": _clamp_in(raw.get("left_in"), 0.25, 2.5, 1.0),
         "right_in": _clamp_in(raw.get("right_in"), 0.25, 2.5, 1.0),
+        "mirror_margins": bool(raw.get("mirror_margins", False)),
+        "gutter_in": _clamp_in(raw.get("gutter_in"), 0.0, 1.5, 0.0),
     }
 
 
-def _normalize_indents(raw: Any) -> dict[str, float]:
+def _normalize_tab_stops(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[:16]:
+        if not isinstance(item, dict):
+            continue
+        pos = _clamp_in(item.get("pos_in"), 0.1, 12.0, -1.0)
+        if pos < 0.1:
+            continue
+        al = str(item.get("align") or "left").strip().lower()
+        align = al if al in ("left", "center", "right") else "left"
+        out.append({"pos_in": pos, "align": align})
+    out.sort(key=lambda t: t["pos_in"])
+    return out
+
+
+def _normalize_indents(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        return dict(DEFAULT_INDENTS)
+        return {**DEFAULT_INDENTS, "tab_stops": []}
     return {
         "first_line_in": _clamp_in(raw.get("first_line_in"), 0.0, 2.5, 0.0),
         "hanging_in": _clamp_in(raw.get("hanging_in"), 0.0, 2.5, 0.0),
         "left_in": _clamp_in(raw.get("left_in"), 0.0, 2.5, 0.0),
         "right_in": _clamp_in(raw.get("right_in"), 0.0, 2.5, 0.0),
+        "tab_stops": _normalize_tab_stops(raw.get("tab_stops")),
     }
+
+
+VALID_STYLE_KEYS = ("normal", "h1", "h2", "h3", "quote")
+
+
+def _normalize_style_set(raw: Any) -> dict[str, dict[str, Any]]:
+    """Sanitize and normalize custom document Style Set definitions (`normal`, `h1`, `h2`, `h3`, `quote`)."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key in VALID_STYLE_KEYS:
+        entry = raw.get(key)
+        if not isinstance(entry, dict):
+            continue
+        clean: dict[str, Any] = {}
+        ff = _sanitize_hf_font_family(entry.get("font_family", ""))
+        if ff:
+            clean["font_family"] = ff
+        if entry.get("font_size_pt") is not None:
+            try:
+                pt = round(max(7.0, min(72.0, float(entry["font_size_pt"]))), 1)
+                clean["font_size_pt"] = pt
+            except (TypeError, ValueError):
+                pass
+        col = _sanitize_hf_css_color(entry.get("color", ""))
+        if col:
+            clean["color"] = col
+        bcol = _sanitize_hf_css_color(entry.get("border_color", ""))
+        if bcol:
+            clean["border_color"] = bcol
+        for bkey in ("bold", "italic", "underline"):
+            if bkey in entry and isinstance(entry[bkey], bool):
+                clean[bkey] = entry[bkey]
+        if entry.get("line_height") is not None:
+            try:
+                lh = round(max(1.0, min(3.0, float(entry["line_height"]))), 2)
+                clean["line_height"] = lh
+            except (TypeError, ValueError):
+                pass
+        if entry.get("space_before_px") is not None:
+            try:
+                clean["space_before_px"] = max(0, min(64, int(round(float(entry["space_before_px"])))))
+            except (TypeError, ValueError):
+                pass
+        if entry.get("space_after_px") is not None:
+            try:
+                clean["space_after_px"] = max(0, min(64, int(round(float(entry["space_after_px"])))))
+            except (TypeError, ValueError):
+                pass
+        if clean:
+            out[key] = clean
+    return out
 
 
 _HEX6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -218,8 +540,13 @@ def _sanitize_storyboard_image_filename(val: Any) -> str:
     return name
 
 
-def _extract_media_filenames_from_doc(doc_html: str, storyboard: Any) -> set[str]:
-    """Extract all `media/` filenames referenced by a document's HTML or storyboard nodes."""
+def _extract_media_filenames_from_doc(
+    doc_html: str,
+    storyboard: Any,
+    header_footer: Any = None,
+    sections: Any = None,
+) -> set[str]:
+    """Extract all `media/` filenames referenced by a document's HTML, storyboard nodes, or header/footer logos."""
     names: set[str] = set()
     for m in _MEDIA_HTML_REF_RE.finditer(doc_html or ""):
         clean = _sanitize_storyboard_image_filename(m.group(1))
@@ -231,6 +558,20 @@ def _extract_media_filenames_from_doc(doc_html: str, storyboard: Any) -> set[str
                 continue
             if str(sc.get("image_src_kind") or "").lower() == "media":
                 clean = _sanitize_storyboard_image_filename(sc.get("image_filename", ""))
+                if clean:
+                    names.add(clean)
+    hf_dicts: list[dict[str, Any]] = []
+    if isinstance(header_footer, dict):
+        hf_dicts.append(header_footer)
+    if isinstance(sections, list):
+        for sec in sections:
+            if isinstance(sec, dict) and isinstance(sec.get("header_footer"), dict):
+                hf_dicts.append(sec["header_footer"])
+    for hfd in hf_dicts:
+        for logo_key in ("header_logo_url", "footer_logo_url"):
+            lurl = str(hfd.get(logo_key) or "").strip()
+            if lurl.startswith("/media/"):
+                clean = _sanitize_storyboard_image_filename(lurl[len("/media/") :])
                 if clean:
                     names.add(clean)
     return names
@@ -651,6 +992,7 @@ _ALLOWED_HTML_TAGS = frozenset(
         "i",
         "u",
         "s",
+        "ins",
         "del",
         "strike",
         "sub",
@@ -689,11 +1031,25 @@ _SAFE_CSS_PROPS = frozenset(
         "text-decoration",
         "text-align",
         "margin-left",
+        "margin-top",
+        "margin-bottom",
         "padding-left",
+        "padding-right",
+        "text-indent",
         "width",
+        "min-width",
         "line-height",
+        "clip-path",
     }
 )
+_CLIP_PATH_INSET_RE = re.compile(
+    r"^inset\(\s*\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s*\)$",
+    re.IGNORECASE,
+)
+_CROP_ATTR_RE = re.compile(r"^\d{1,2},\d{1,2},\d{1,2},\d{1,2}$")
+_PTABS_ATTR_RE = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})?:(?:left|center|right))(?:,\d{1,2}(?:\.\d{1,2})?:(?:left|center|right)){0,15}$")
+_SAFE_ID_ATTR_RE = re.compile(r"^[A-Za-z0-9_-]{2,48}$")
+_TABLE_FORMULA_RE = re.compile(r"^=(?:SUM|AVG|COUNT)\((?:ABOVE|LEFT)\)$", re.IGNORECASE)
 _LOCAL_IMG_RE = re.compile(r"^/(?:gallery|media)/[A-Za-z0-9._%-]+$")
 
 
@@ -719,6 +1075,8 @@ def _sanitize_css_style(style: str) -> str:
             continue
         val_low = val_clean.lower()
         if any(bad in val_low for bad in ("url(", "expression(", "javascript:", "vbscript:", "@import")):
+            continue
+        if prop_low == "clip-path" and not _CLIP_PATH_INSET_RE.match(val_clean):
             continue
         safe_decls.append(f"{prop_low}: {val_clean}")
     return "; ".join(safe_decls)
@@ -768,10 +1126,78 @@ class _StrictHtmlSanitizer(HTMLParser):
             dw = amap.get("data-w", "").strip()
             if dw.isdigit():
                 safe_attrs.append(f'data-w="{max(10, min(100, int(dw)))}"')
+            dcrop = amap.get("data-crop", "").strip()
+            if _CROP_ATTR_RE.match(dcrop):
+                vals = [max(0, min(45, int(x))) for x in dcrop.split(",")]
+                if vals[0] + vals[2] <= 80 and vals[1] + vals[3] <= 80:
+                    safe_attrs.append(f'data-crop="{vals[0]},{vals[1]},{vals[2]},{vals[3]}"')
         elif t == "figure":
             al = amap.get("data-align", "").strip().lower()
             if al in ("left", "center", "right"):
                 safe_attrs.append(f'data-align="{al}"')
+            wr = amap.get("data-wrap", "").strip().lower()
+            if wr in ("inline", "square_left", "square_right", "top_bottom"):
+                safe_attrs.append(f'data-wrap="{wr}"')
+            fid = amap.get("data-juno-fid", "").strip()
+            if fid and _SAFE_ID_ATTR_RE.match(fid):
+                safe_attrs.append(f'data-juno-fid="{fid}"')
+        elif t == "figcaption":
+            ck = amap.get("data-caption-kind", "").strip().lower()
+            if ck in ("figure", "table"):
+                safe_attrs.append(f'data-caption-kind="{ck}"')
+            cid = amap.get("data-caption-id", "").strip()
+            if cid and _SAFE_ID_ATTR_RE.match(cid):
+                safe_attrs.append(f'data-caption-id="{cid}"')
+            cnum = amap.get("data-caption-num", "").strip()
+            if cnum.isdigit():
+                safe_attrs.append(f'data-caption-num="{max(1, min(999, int(cnum)))}"')
+        elif t in ("p", "li", "blockquote"):
+            ck = amap.get("data-caption-kind", "").strip().lower()
+            if ck in ("figure", "table"):
+                safe_attrs.append(f'data-caption-kind="{ck}"')
+            cid = amap.get("data-caption-id", "").strip()
+            if cid and _SAFE_ID_ATTR_RE.match(cid):
+                safe_attrs.append(f'data-caption-id="{cid}"')
+            cnum = amap.get("data-caption-num", "").strip()
+            if cnum.isdigit():
+                safe_attrs.append(f'data-caption-num="{max(1, min(999, int(cnum)))}"')
+            for p_attr in ("data-p-left", "data-p-first", "data-p-hang", "data-p-right"):
+                pv = amap.get(p_attr, "").strip()
+                if pv:
+                    try:
+                        fval = round(max(0.0, min(3.5, float(pv))), 2)
+                        safe_attrs.append(f'{p_attr}="{fval}"')
+                    except ValueError:
+                        pass
+            ptabs = amap.get("data-p-tabs", "").strip().lower()
+            if ptabs and _PTABS_ATTR_RE.match(ptabs):
+                safe_attrs.append(f'data-p-tabs="{ptabs}"')
+            for pg_attr in ("data-keep-next", "data-keep-lines", "data-widow-ctrl"):
+                if amap.get(pg_attr, "").strip().lower() == "true":
+                    safe_attrs.append(f'{pg_attr}="true"')
+        elif t == "table":
+            if amap.get("data-repeat-header", "").strip().lower() == "true":
+                safe_attrs.append('data-repeat-header="true"')
+        elif t in ("ins", "del"):
+            auth = amap.get("data-author", "").replace("\x00", "").strip()[:80]
+            if auth:
+                safe_attrs.append(f'data-author="{html.escape(auth, quote=True)}"')
+            ts = amap.get("data-ts", "").replace("\x00", "").strip()[:40]
+            if ts:
+                safe_attrs.append(f'data-ts="{html.escape(ts, quote=True)}"')
+            ttl = amap.get("title", "").replace("\x00", "").strip()[:140]
+            if ttl:
+                safe_attrs.append(f'title="{html.escape(ttl, quote=True)}"')
+        elif t == "span":
+            ta = amap.get("data-tab-align", "").strip().lower()
+            if ta in ("left", "center", "right"):
+                safe_attrs.append(f'data-tab-align="{ta}"')
+            sbn = amap.get("data-sb-node-id", "").strip()
+            if sbn and re.match(r"^[A-Za-z0-9_-]{2,48}$", sbn):
+                safe_attrs.append(f'data-sb-node-id="{sbn}"')
+                ttl = amap.get("title", "").replace("\x00", "").strip()[:140]
+                if ttl:
+                    safe_attrs.append(f'title="{html.escape(ttl, quote=True)}"')
         elif t == "sup":
             if amap.get("data-fn"):
                 safe_attrs.append(f'data-fn="{html.escape(amap["data-fn"][:500], quote=True)}"')
@@ -795,16 +1221,32 @@ class _StrictHtmlSanitizer(HTMLParser):
                 n = max(1, min(12, int(rs)))
                 if n > 1:
                     safe_attrs.append(f'rowspan="{n}"')
+            df = amap.get("data-formula", "").strip().upper()
+            if df and _TABLE_FORMULA_RE.match(df):
+                safe_attrs.append(f'data-formula="{df}"')
         elif t in ("h1", "h2", "h3"):
             anc = amap.get("data-juno-anchor", "").strip()
             if anc and re.match(r"^[A-Za-z0-9_-]{2,48}$", anc):
                 safe_attrs.append(f'data-juno-anchor="{anc}"')
+            for pg_attr in ("data-keep-next", "data-keep-lines", "data-widow-ctrl"):
+                if amap.get(pg_attr, "").strip().lower() == "true":
+                    safe_attrs.append(f'{pg_attr}="true"')
         elif t == "div":
             if amap.get("data-juno-toc", "").lower() == "true":
                 safe_attrs.append('data-juno-toc="true"')
+            if amap.get("data-juno-lof", "").lower() == "true":
+                safe_attrs.append('data-juno-lof="true"')
             lang = amap.get("data-lang", "").strip()
             if lang and re.match(r"^[A-Za-z0-9_+.# -]{1,24}$", lang):
                 safe_attrs.append(f'data-lang="{html.escape(lang, quote=True)}"')
+            sec_id = amap.get("data-section-id", "").strip()
+            if sec_id and _SECTION_ID_RE.match(sec_id):
+                safe_attrs.append(f'data-section-id="{sec_id}"')
+            bt = amap.get("data-break-type", "").strip().lower()
+            if bt in ("next_page", "continuous"):
+                safe_attrs.append(f'data-break-type="{bt}"')
+            if "doc-section-break" in cls.split():
+                safe_attrs.append('contenteditable="false"')
         elif t == "font":
             col = amap.get("color", "").strip()
             if re.match(r"^#[0-9a-fA-F]{3,6}$", col):
@@ -854,6 +1296,51 @@ def sanitize_document_html(raw_html: str) -> str:
     san.feed(raw_html)
     san.close()
     return san.finish()
+
+
+def resolve_tracked_changes_html(raw_html: str, track_mode: str = "accept") -> str:
+    """Resolve `<ins class="doc-ins|tc-ins">` and `<del class="doc-del|tc-del">` for clean export.
+
+    - `accept`: keep inserted text (unwrap `<ins>` / `.tc-ins`) and remove `<del>` blocks.
+    - `reject`: remove inserted blocks (`<ins>` / `.tc-ins`) and keep deleted text (unwrap `<del>`).
+    - `markup`: preserve both `<ins>` and `<del>` for redline export.
+    """
+    if not raw_html or track_mode == "markup":
+        return raw_html or ""
+    mode = "reject" if track_mode == "reject" else "accept"
+    out = raw_html
+    if mode == "accept":
+        # Remove deleted spans completely
+        out = re.sub(
+            r"<del\b[^>]*>.*?</del>",
+            "",
+            out,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        # Unwrap <ins> and legacy <span class="tc-ins">
+        out = re.sub(r"</?ins\b[^>]*>", "", out, flags=re.IGNORECASE)
+        out = re.sub(
+            r'<span\b[^>]*class="[^"]*\b(?:tc-ins|doc-ins)\b[^"]*"[^>]*>(.*?)</span>',
+            r"\1",
+            out,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+    else:
+        # Reject: remove inserted blocks, unwrap deleted blocks
+        out = re.sub(
+            r"<ins\b[^>]*>.*?</ins>",
+            "",
+            out,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        out = re.sub(
+            r'<span\b[^>]*class="[^"]*\b(?:tc-ins|doc-ins)\b[^"]*"[^>]*>.*?</span>',
+            "",
+            out,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        out = re.sub(r"</?del\b[^>]*>", "", out, flags=re.IGNORECASE)
+    return out
 
 
 def html_to_plain_text(content_html: str) -> str:
@@ -969,7 +1456,9 @@ class _RichHtmlToBlocks(HTMLParser):
         self.endnotes: list[str] = []
         self._block_kind: str = "p"
         self._block_align: str = ""
+        self._block_meta: dict[str, Any] = {}
         self._figure_align: str = "center"
+        self._figure_wrap: str = "top_bottom"
         self._runs: list[dict[str, Any]] = []
         self._list_stack: list[str] = []
         self._bold = 0
@@ -986,11 +1475,13 @@ class _RichHtmlToBlocks(HTMLParser):
 
         # Table parsing state
         self._in_table = False
+        self._table_repeat_header = False
         self._table_rows: list[list[tuple[str, bool]]] = []
         self._current_row: list[tuple[str, bool]] = []
         self._in_cell = False
         self._cell_is_header = False
         self._cell_text: list[str] = []
+        self._section_break_depth = 0
 
     def _top_non_none(self, stack: list[Any]) -> Any:
         for item in reversed(stack):
@@ -1003,15 +1494,51 @@ class _RichHtmlToBlocks(HTMLParser):
 
     def _flush_runs(self) -> None:
         if self._runs:
-            self.blocks.append(
-                {
-                    "kind": self._block_kind,
-                    "align": self._block_align,
-                    "runs": list(self._runs),
-                }
-            )
+            blk: dict[str, Any] = {
+                "kind": self._block_kind,
+                "align": self._block_align,
+                "runs": list(self._runs),
+            }
+            if self._block_meta:
+                blk.update(self._block_meta)
+            self.blocks.append(blk)
             self._runs.clear()
             self._block_align = ""
+            self._block_meta = {}
+
+    def _capture_para_meta(self, attr_map: dict[str, str]) -> dict[str, Any]:
+        meta: dict[str, Any] = {}
+        for k, attr in (
+            ("p_left", "data-p-left"),
+            ("p_first", "data-p-first"),
+            ("p_hang", "data-p-hang"),
+            ("p_right", "data-p-right"),
+        ):
+            raw_v = attr_map.get(attr, "").strip()
+            if raw_v:
+                try:
+                    meta[k] = round(max(0.0, min(3.5, float(raw_v))), 2)
+                except ValueError:
+                    pass
+        ptabs = attr_map.get("data-p-tabs", "").strip().lower()
+        if ptabs and _PTABS_ATTR_RE.match(ptabs):
+            parsed_tabs: list[dict[str, Any]] = []
+            for tok in ptabs.split(","):
+                if ":" in tok:
+                    ps, al = tok.split(":", 1)
+                    try:
+                        parsed_tabs.append({"pos_in": round(max(0.1, min(12.0, float(ps))), 2), "align": al})
+                    except ValueError:
+                        pass
+            if parsed_tabs:
+                meta["p_tabs"] = parsed_tabs
+        if attr_map.get("data-keep-next", "").strip().lower() == "true":
+            meta["keep_with_next"] = True
+        if attr_map.get("data-keep-lines", "").strip().lower() == "true":
+            meta["keep_together"] = True
+        if attr_map.get("data-widow-ctrl", "").strip().lower() == "true":
+            meta["widow_control"] = True
+        return meta
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -1022,10 +1549,13 @@ class _RichHtmlToBlocks(HTMLParser):
         if t == "table":
             self._flush_runs()
             self._in_table = True
+            self._table_repeat_header = attr_map.get("data-repeat-header", "").strip().lower() == "true"
             self._table_rows = []
             return
         if self._in_table:
-            if t == "tr":
+            if t == "thead":
+                self._table_repeat_header = True
+            elif t == "tr":
                 self._current_row = []
             elif t in ("th", "td"):
                 self._in_cell = True
@@ -1035,7 +1565,14 @@ class _RichHtmlToBlocks(HTMLParser):
 
         if t == "figure":
             self._flush_runs()
-            self._figure_align = _parse_css_align(style) or attr_map.get("data-align", "center") or "center"
+            wr = attr_map.get("data-wrap", "").strip().lower()
+            self._figure_wrap = wr if wr in ("inline", "square_left", "square_right", "top_bottom") else "top_bottom"
+            if self._figure_wrap == "square_left":
+                self._figure_align = "left"
+            elif self._figure_wrap == "square_right":
+                self._figure_align = "right"
+            else:
+                self._figure_align = _parse_css_align(style) or attr_map.get("data-align", "center") or "center"
         elif t == "figcaption":
             self._flush_runs()
             self._block_kind = "p"
@@ -1045,10 +1582,23 @@ class _RichHtmlToBlocks(HTMLParser):
             self._flush_runs()
             self._block_kind = t
             self._block_align = _parse_css_align(style)
+            self._block_meta = self._capture_para_meta(attr_map)
         elif t in ("p", "div"):
             self._flush_runs()
+            if t == "div" and ("doc-section-break" in cls.split() or attr_map.get("data-section-id")):
+                self._section_break_depth += 1
+                bt = attr_map.get("data-break-type", "next_page").strip().lower()
+                self.blocks.append(
+                    {
+                        "kind": "section_break",
+                        "section_id": attr_map.get("data-section-id", "").strip(),
+                        "break_type": "continuous" if bt == "continuous" else "next_page",
+                    }
+                )
+                return
             self._block_kind = "p"
             self._block_align = _parse_css_align(style) or attr_map.get("align", "").lower()
+            self._block_meta = self._capture_para_meta(attr_map)
         elif t == "hr":
             self._flush_runs()
             if attr_map.get("data-page-break", "").lower() == "true" or "juno-page-break" in cls:
@@ -1059,6 +1609,7 @@ class _RichHtmlToBlocks(HTMLParser):
             self._flush_runs()
             src = attr_map.get("src", "").strip()
             alt = attr_map.get("alt", "").strip()
+            crop_str = attr_map.get("data-crop", "").strip()
             if src:
                 self.blocks.append(
                     {
@@ -1067,6 +1618,8 @@ class _RichHtmlToBlocks(HTMLParser):
                         "alt": alt,
                         "width_pct": _parse_img_width_pct(attr_map),
                         "align": self._figure_align,
+                        "wrap": self._figure_wrap,
+                        "crop": crop_str if _CROP_ATTR_RE.match(crop_str) else "",
                     }
                 )
         elif t == "input" and attr_map.get("type", "").lower() == "checkbox":
@@ -1093,14 +1646,20 @@ class _RichHtmlToBlocks(HTMLParser):
             self._flush_runs()
             top = self._list_stack[-1] if self._list_stack else "ul"
             self._block_kind = "p" if top == "checklist" else ("ol_li" if top == "ol" else "ul_li")
+            self._block_meta = self._capture_para_meta(attr_map)
         elif t in ("strong", "b"):
             self._bold += 1
         elif t in ("em", "i"):
             self._italic += 1
         elif t == "u":
             self._underline += 1
+        elif t == "ins":
+            self._underline += 1
+            self._color_stack.append((5, 150, 105))  # Emerald green for redline insertions
         elif t in ("s", "del", "strike"):
             self._strike += 1
+            if t == "del":
+                self._color_stack.append((220, 38, 38))  # Red for redline deletions
         elif t == "sub":
             self._sub += 1
         elif t == "sup":
@@ -1112,6 +1671,28 @@ class _RichHtmlToBlocks(HTMLParser):
                 else:
                     self.footnotes.append(fn_note)
         elif t in ("span", "font"):
+            if t == "span" and "doc-tab" in cls.split():
+                self._runs.append(
+                    {
+                        "text": "\t",
+                        "bold": False,
+                        "italic": False,
+                        "underline": False,
+                        "strike": False,
+                        "sub": False,
+                        "sup": False,
+                        "color": None,
+                        "bg_color": None,
+                        "font_family": None,
+                        "font_size_pt": None,
+                    }
+                )
+                self._color_stack.append(None)
+                self._bg_stack.append(None)
+                self._font_stack.append(None)
+                self._size_stack.append(None)
+                self._span_flags_stack.append((False, False, False, False))
+                return
             col = _parse_css_color(style)
             if col is None and t == "font" and attr_map.get("color"):
                 col = _parse_hex_or_rgb(attr_map["color"])
@@ -1155,8 +1736,15 @@ class _RichHtmlToBlocks(HTMLParser):
         t = tag.lower()
         if t == "table" and self._in_table:
             if self._table_rows:
-                self.blocks.append({"kind": "table", "rows": self._table_rows})
+                self.blocks.append(
+                    {
+                        "kind": "table",
+                        "rows": self._table_rows,
+                        "repeat_header": self._table_repeat_header,
+                    }
+                )
             self._in_table = False
+            self._table_repeat_header = False
             self._table_rows = []
             return
         if self._in_table:
@@ -1172,11 +1760,15 @@ class _RichHtmlToBlocks(HTMLParser):
         if t == "figure":
             self._flush_runs()
             self._figure_align = "center"
+            self._figure_wrap = "top_bottom"
         elif t == "figcaption":
             self._flush_runs()
             self._italic = max(0, self._italic - 1)
             self._block_kind = "p"
         elif t in ("h1", "h2", "h3", "p", "div", "li", "blockquote", "pre"):
+            if t == "div" and self._section_break_depth > 0:
+                self._section_break_depth -= 1
+                return
             self._flush_runs()
             self._block_kind = "p"
         elif t in ("ul", "ol"):
@@ -1190,8 +1782,14 @@ class _RichHtmlToBlocks(HTMLParser):
             self._italic = max(0, self._italic - 1)
         elif t == "u":
             self._underline = max(0, self._underline - 1)
+        elif t == "ins":
+            self._underline = max(0, self._underline - 1)
+            if self._color_stack:
+                self._color_stack.pop()
         elif t in ("s", "del", "strike"):
             self._strike = max(0, self._strike - 1)
+            if t == "del" and self._color_stack:
+                self._color_stack.pop()
         elif t == "sub":
             self._sub = max(0, self._sub - 1)
         elif t == "sup":
@@ -1217,7 +1815,7 @@ class _RichHtmlToBlocks(HTMLParser):
                     self._strike = max(0, self._strike - 1)
 
     def handle_data(self, data: str) -> None:
-        if not data:
+        if not data or self._section_break_depth > 0:
             return
         if self._in_table:
             if self._in_cell:
@@ -1404,6 +2002,20 @@ def _row_to_doc(row: Any) -> dict[str, Any]:
         fallback_header=str(d.get("header_text") or ""),
         fallback_footer=str(d.get("footer_text") or ""),
     )
+    try:
+        sec_raw = json.loads(d.pop("sections_json", "[]"))
+    except Exception:
+        sec_raw = []
+    d["sections"] = _normalize_sections(
+        sec_raw,
+        fallback_orientation=str(d.get("orientation") or "portrait"),
+        fallback_hf=d["header_footer"],
+    )
+    try:
+        st_raw = json.loads(d.pop("styles_json", "{}"))
+    except Exception:
+        st_raw = {}
+    d["styles"] = _normalize_style_set(st_raw)
     return d
 
 
@@ -1443,6 +2055,8 @@ class DocumentsService:
                 ("indents_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ("storyboard_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ("header_footer_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("sections_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("styles_json", "TEXT NOT NULL DEFAULT '{}'"),
             )
             for col_name, col_def in additions:
                 if col_name not in existing_cols:
@@ -1524,6 +2138,8 @@ class DocumentsService:
         indents: dict[str, Any] | None = None,
         storyboard: dict[str, Any] | None = None,
         header_footer: dict[str, Any] | None = None,
+        sections: list[dict[str, Any]] | None = None,
+        styles: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         resolved_dialect = dialect if dialect in ("en-US", "en-GB") else "en-US"
         resolved_title = (title or "Untitled Document").strip() or "Untitled Document"
@@ -1545,13 +2161,24 @@ class DocumentsService:
             fallback_header=header_text,
             fallback_footer=footer_text,
         )
+        sections_norm = _normalize_sections(
+            sections,
+            fallback_orientation=orientation if orientation in ("portrait", "landscape") else "portrait",
+            fallback_hf=hf_norm,
+        )
         effective_hdr = header_text if header_text else (
-            hf_norm["header_left"] or hf_norm["header_center"] or hf_norm["header_right"]
+            _hf_slot_to_plain(hf_norm["header_left"])
+            or _hf_slot_to_plain(hf_norm["header_center"])
+            or _hf_slot_to_plain(hf_norm["header_right"])
         )
         effective_ftr = footer_text if footer_text else (
-            hf_norm["footer_left"] or hf_norm["footer_center"] or hf_norm["footer_right"]
+            _hf_slot_to_plain(hf_norm["footer_left"])
+            or _hf_slot_to_plain(hf_norm["footer_center"])
+            or _hf_slot_to_plain(hf_norm["footer_right"])
         )
         hf_json = json.dumps(hf_norm, ensure_ascii=False)
+        sections_json = json.dumps(sections_norm, ensure_ascii=False)
+        styles_json = json.dumps(_normalize_style_set(styles), ensure_ascii=False)
         now = utc_now_iso()
 
         with self.db.transaction() as conn:
@@ -1561,9 +2188,9 @@ class DocumentsService:
                     title, content_html, plain_text, dialect, ignored_rules_json, word_count,
                     page_size, margins, orientation, paper_style, header_text, footer_text,
                     line_spacing, comments_json, word_goal, custom_margins_json, indents_json,
-                    storyboard_json, header_footer_json, created_at, updated_at
+                    storyboard_json, header_footer_json, sections_json, styles_json, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_title,
@@ -1585,6 +2212,8 @@ class DocumentsService:
                     indents_json,
                     storyboard_json,
                     hf_json,
+                    sections_json,
+                    styles_json,
                     now,
                     now,
                 ),
@@ -1614,6 +2243,8 @@ class DocumentsService:
         indents: dict[str, Any] | None = None,
         storyboard: dict[str, Any] | None = None,
         header_footer: dict[str, Any] | None = None,
+        sections: list[dict[str, Any]] | None = None,
+        styles: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         current = self.get_document(doc_id)
         if current is None:
@@ -1639,12 +2270,20 @@ class DocumentsService:
             next_hdr = (
                 header_text
                 if header_text is not None
-                else (next_hf["header_left"] or next_hf["header_center"] or next_hf["header_right"])
+                else (
+                    _hf_slot_to_plain(next_hf["header_left"])
+                    or _hf_slot_to_plain(next_hf["header_center"])
+                    or _hf_slot_to_plain(next_hf["header_right"])
+                )
             )
             next_ftr = (
                 footer_text
                 if footer_text is not None
-                else (next_hf["footer_left"] or next_hf["footer_center"] or next_hf["footer_right"])
+                else (
+                    _hf_slot_to_plain(next_hf["footer_left"])
+                    or _hf_slot_to_plain(next_hf["footer_center"])
+                    or _hf_slot_to_plain(next_hf["footer_right"])
+                )
             )
         else:
             next_hdr = header_text if header_text is not None else current.get("header_text", "")
@@ -1655,6 +2294,16 @@ class DocumentsService:
             if footer_text is not None:
                 next_hf["footer_left"] = next_ftr
             next_hf = _normalize_header_footer(next_hf)
+        next_sections = (
+            _normalize_sections(sections, fallback_orientation=next_or, fallback_hf=next_hf)
+            if sections is not None
+            else current.get("sections", [])
+        )
+        next_styles = (
+            _normalize_style_set(styles)
+            if styles is not None
+            else current.get("styles", {})
+        )
         next_ls = line_spacing if line_spacing in ("1.15", "1.5", "2.0") else current.get("line_spacing", "1.5")
         next_comments = comments if comments is not None else current.get("comments", [])
         next_goal = max(0, int(word_goal)) if word_goal is not None else int(current.get("word_goal", 0))
@@ -1664,8 +2313,10 @@ class DocumentsService:
         prev_media = _extract_media_filenames_from_doc(
             str(current.get("content_html") or ""),
             current.get("storyboard"),
+            current.get("header_footer"),
+            current.get("sections"),
         )
-        next_media = _extract_media_filenames_from_doc(next_html, next_sb)
+        next_media = _extract_media_filenames_from_doc(next_html, next_sb, next_hf, next_sections)
         removed_media = prev_media - next_media
         wc = count_words(next_plain)
         now = utc_now_iso()
@@ -1679,7 +2330,7 @@ class DocumentsService:
                     orientation = ?, paper_style = ?, header_text = ?, footer_text = ?,
                     line_spacing = ?, comments_json = ?, word_goal = ?,
                     custom_margins_json = ?, indents_json = ?, storyboard_json = ?,
-                    header_footer_json = ?, updated_at = ?
+                    header_footer_json = ?, sections_json = ?, styles_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -1702,6 +2353,8 @@ class DocumentsService:
                     json.dumps(next_ind),
                     json.dumps(next_sb, ensure_ascii=False),
                     json.dumps(next_hf, ensure_ascii=False),
+                    json.dumps(next_sections, ensure_ascii=False),
+                    json.dumps(next_styles, ensure_ascii=False),
                     now,
                     doc_id,
                 ),
@@ -1770,13 +2423,21 @@ class DocumentsService:
             return 0
         referenced: set[str] = set()
         with self.db.transaction() as conn:
-            for r in conn.execute("SELECT content_html, storyboard_json FROM documents").fetchall():
+            for r in conn.execute("SELECT content_html, storyboard_json, header_footer_json, sections_json FROM documents").fetchall():
                 c_html = str(r["content_html"] or "")
                 try:
                     sb_obj = json.loads(str(r["storyboard_json"] or "{}"))
                 except Exception:
                     sb_obj = {}
-                referenced.update(_extract_media_filenames_from_doc(c_html, sb_obj))
+                try:
+                    hf_obj = json.loads(str(r["header_footer_json"] or "{}"))
+                except Exception:
+                    hf_obj = {}
+                try:
+                    sec_obj = json.loads(str(r["sections_json"] or "[]"))
+                except Exception:
+                    sec_obj = []
+                referenced.update(_extract_media_filenames_from_doc(c_html, sb_obj, hf_obj, sec_obj))
             for r in conn.execute("SELECT content_html FROM document_versions").fetchall():
                 referenced.update(_extract_media_filenames_from_doc(str(r["content_html"] or ""), {}))
             # Also protect any media images referenced by Juno Slides decks
@@ -1808,6 +2469,8 @@ class DocumentsService:
             _extract_media_filenames_from_doc(
                 str(existing.get("content_html") or ""),
                 existing.get("storyboard"),
+                existing.get("header_footer"),
+                existing.get("sections"),
             )
             if existing is not None
             else set()
@@ -2155,13 +2818,17 @@ class DocumentsService:
             if ln.strip()
         ]
 
-    def export_markdown_bytes(self, doc_id: int) -> tuple[bytes, str]:
+    def export_markdown_bytes(self, doc_id: int, *, track_mode: str = "accept") -> tuple[bytes, str]:
         record = self.get_document(doc_id)
         if record is None:
             raise LookupError(f"Document #{doc_id} not found.")
         parser_obj = _RichHtmlToBlocks()
         if str(record.get("content_html") or "").strip():
-            parser_obj.feed(str(record["content_html"]))
+            resolved_export_html = resolve_tracked_changes_html(
+                str(record["content_html"]),
+                track_mode=track_mode,
+            )
+            parser_obj.feed(resolved_export_html)
             parser_obj.close()
             parser_obj._flush_runs()
             blocks = parser_obj.blocks
@@ -2170,12 +2837,22 @@ class DocumentsService:
         md = _blocks_to_markdown(blocks, footnotes=parser_obj.footnotes)
         return md.encode("utf-8"), safe_doc_filename(str(record["title"]), "md")
 
-    def export_html_bytes(self, doc_id: int) -> tuple[bytes, str]:
+    def export_html_bytes(self, doc_id: int, *, track_mode: str = "accept") -> tuple[bytes, str]:
         record = self.get_document(doc_id)
         if record is None:
             raise LookupError(f"Document #{doc_id} not found.")
         title_esc = html.escape(str(record["title"]))
-        body_html = sanitize_document_html(str(record.get("content_html") or ""))
+        body_html = resolve_tracked_changes_html(
+            sanitize_document_html(str(record.get("content_html") or "")),
+            track_mode=track_mode,
+        )
+        # Hide visual section-break markers in standalone HTML export
+        body_html = re.sub(
+            r'<div\b[^>]*class="[^"]*\bdoc-section-break\b[^"]*"[^>]*>.*?</div>',
+            "",
+            body_html,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
         doc_html = (
             f"<!doctype html><html lang='{record.get('dialect', 'en-US')}'><head><meta charset='utf-8'>"
             f"<title>{title_esc}</title>"
@@ -2187,16 +2864,103 @@ class DocumentsService:
         )
         return doc_html.encode("utf-8"), safe_doc_filename(str(record["title"]), "html")
 
-    def export_docx_bytes(self, doc_id: int) -> tuple[bytes, str]:
+    def export_docx_bytes(self, doc_id: int, *, track_mode: str = "accept") -> tuple[bytes, str]:
         """Render a stored Juno Word document to `.docx` with tables, images, page setup, & headers/footers."""
         record = self.get_document(doc_id)
         if record is None:
             raise LookupError(f"Document #{doc_id} not found.")
+        return self._render_record_to_docx_bytes(record, track_mode=track_mode)
+
+    def export_mail_merge_bytes(
+        self,
+        doc_id: int,
+        rows: list[dict[str, Any]],
+        *,
+        output_format: str = "docx_zip",
+        filename_column: str = "",
+        track_mode: str = "accept",
+    ) -> tuple[bytes, str, str]:
+        """Offline CSV Mail Merge: substitute `{{column}}` placeholders safely into `.docx` zip or printable HTML pack."""
+        import zipfile
+
+        record = self.get_document(doc_id)
+        if record is None:
+            raise LookupError(f"Document #{doc_id} not found.")
+        if not rows:
+            raise ValueError("Provide at least 1 CSV row for Mail Merge.")
+        capped_rows = rows[:200]
+        template_html = resolve_tracked_changes_html(
+            sanitize_document_html(str(record.get("content_html") or "")),
+            track_mode=track_mode,
+        )
+        base_title = str(record.get("title") or "Merged Document")
+
+        def _substitute_row(src_html: str, row_dict: dict[str, Any]) -> str:
+            ci_map = {str(k).strip().lower(): str(v or "").replace("\x00", "") for k, v in row_dict.items() if str(k).strip()}
+
+            def _repl(match: re.Match[str]) -> str:
+                key = match.group(1).strip().lower()
+                if key in ci_map:
+                    return html.escape(ci_map[key], quote=True)
+                return match.group(0)
+
+            return re.sub(r"\{\{\s*([^{}]+?)\s*\}\}", _repl, src_html)
+
+        if output_format == "html_pack":
+            pages: list[str] = []
+            for idx, rdict in enumerate(capped_rows):
+                merged_html = sanitize_document_html(_substitute_row(template_html, rdict))
+                brk = " style='break-before: page; page-break-before: always;'" if idx > 0 else ""
+                pages.append(f"<section class='mm-page'{brk}>{merged_html}</section>")
+            pack_html = (
+                f"<!doctype html><html lang='{record.get('dialect', 'en-US')}'><head><meta charset='utf-8'>"
+                f"<title>{html.escape(base_title)} — Mail Merge ({len(capped_rows)})</title>"
+                "<style>*{print-color-adjust:exact;-webkit-print-color-adjust:exact;}"
+                "body{font-family:Georgia,serif;max-width:780px;margin:36px auto;padding:0 24px;line-height:1.6;color:#111827;}"
+                ".mm-page{padding:24px 0;}table{border-collapse:collapse;width:100%;margin:14px 0;}"
+                "th,td{border:1px solid #cbd5e1;padding:7px 10px;text-align:left;}thead{display:table-header-group;}"
+                "th{background:#f1f5f9;}@media print{body{margin:0;max-width:none;padding:0.75in;}}</style></head><body>"
+                + "\n".join(pages)
+                + "</body></html>"
+            )
+            return (
+                pack_html.encode("utf-8"),
+                safe_doc_filename(f"{base_title}_mail_merge", "html"),
+                "text/html; charset=utf-8",
+            )
+
+        zip_buf = io.BytesIO()
+        fn_col_low = (filename_column or "").strip().lower()
+        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, rdict in enumerate(capped_rows, start=1):
+                merged_html = sanitize_document_html(_substitute_row(template_html, rdict))
+                row_record = {
+                    **record,
+                    "content_html": merged_html,
+                    "plain_text": html_to_plain_text(merged_html),
+                }
+                docx_bytes, _ = self._render_record_to_docx_bytes(row_record, track_mode="accept")
+                suffix = ""
+                if fn_col_low:
+                    for k, v in rdict.items():
+                        if str(k).strip().lower() == fn_col_low and str(v or "").strip():
+                            suffix = "_" + _SAFE_FILENAME_RE.sub("", str(v).strip()).replace(" ", "_")[:40]
+                            break
+                entry_name = f"{idx:03d}_{safe_doc_filename(base_title + suffix, 'docx')}"
+                zf.writestr(entry_name, docx_bytes)
+        return (
+            zip_buf.getvalue(),
+            safe_doc_filename(f"{base_title}_mail_merge", "zip"),
+            "application/zip",
+        )
+
+    def _render_record_to_docx_bytes(self, record: dict[str, Any], *, track_mode: str = "accept") -> tuple[bytes, str]:
+        """Internal renderer from a document record dict to `.docx` bytes."""
 
         try:
             from docx import Document as DocxDocument
-            from docx.enum.section import WD_ORIENT
-            from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
+            from docx.enum.section import WD_ORIENT, WD_SECTION
+            from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX, WD_TAB_ALIGNMENT
             from docx.shared import Inches, Pt, RGBColor
         except ImportError as exc:
             raise RuntimeError("python-docx is not installed in the local venv.") from exc
@@ -2215,230 +2979,460 @@ class DocumentsService:
 
         docx_obj = DocxDocument()
 
-        # Page setup (A4 / Letter / Legal / A5 / B5, Portrait / Landscape, Standard or Custom Margins)
-        sec = docx_obj.sections[0]
         ps_key = str(record.get("page_size") or "a4").lower()
         w_in, h_in = PAGE_DIMENSIONS_IN.get(ps_key, (8.27, 11.69))
-        if record.get("orientation") == "landscape":
-            sec.orientation = WD_ORIENT.LANDSCAPE
-            sec.page_width = Inches(h_in)
-            sec.page_height = Inches(w_in)
-            usable_w = h_in
-        else:
-            sec.orientation = WD_ORIENT.PORTRAIT
-            sec.page_width = Inches(w_in)
-            sec.page_height = Inches(h_in)
-            usable_w = w_in
-
-        if record.get("margins") == "custom":
-            cm = _normalize_custom_margins(record.get("custom_margins"))
-            sec.top_margin = Inches(cm["top_in"])
-            sec.bottom_margin = Inches(cm["bottom_in"])
-            sec.left_margin = Inches(cm["left_in"])
-            sec.right_margin = Inches(cm["right_in"])
-            max_img_w = max(2.2, usable_w - cm["left_in"] - cm["right_in"])
-        else:
-            mg_val = 0.5 if record.get("margins") == "narrow" else (1.25 if record.get("margins") == "wide" else 1.0)
-            sec.top_margin = Inches(mg_val)
-            sec.bottom_margin = Inches(mg_val)
-            sec.left_margin = Inches(mg_val)
-            sec.right_margin = Inches(mg_val)
-            max_img_w = max(2.2, usable_w - 2 * mg_val)
-
         doc_indents = _normalize_indents(record.get("indents"))
         try:
             doc_line_spacing = max(1.0, min(3.0, float(record.get("line_spacing") or 1.5)))
         except (TypeError, ValueError):
             doc_line_spacing = 1.5
 
-        hf_cfg = _normalize_header_footer(
+        base_hf_cfg = _normalize_header_footer(
             record.get("header_footer"),
             fallback_header=str(record.get("header_text") or ""),
             fallback_footer=str(record.get("footer_text") or ""),
         )
-        try:
-            from docx.enum.text import WD_TAB_ALIGNMENT
-            from docx.oxml import OxmlElement
-            from docx.oxml.ns import qn
+        doc_sections = _normalize_sections(
+            record.get("sections"),
+            fallback_orientation=str(record.get("orientation") or "portrait"),
+            fallback_hf=base_hf_cfg,
+        )
+        sections_by_id: dict[str, dict[str, Any]] = {str(s["id"]): s for s in doc_sections}
 
-            sec.header_distance = Inches(float(hf_cfg["header_from_top_in"]))
-            sec.footer_distance = Inches(float(hf_cfg["footer_from_bottom_in"]))
-            sec.different_first_page_header_footer = bool(hf_cfg["different_first_page"])
-            if hf_cfg["different_odd_even"]:
-                docx_obj.settings.odd_and_even_pages_header_footer = True
+        def _default_sec_cfg(idx: int) -> dict[str, Any]:
+            if 0 <= idx < len(doc_sections):
+                return doc_sections[idx]
+            return {
+                "id": f"sec_{idx + 1}",
+                "break_type": "next_page",
+                "orientation": str(record.get("orientation") or "portrait"),
+                "columns": 1,
+                "page_num_format": str(base_hf_cfg.get("page_num_format") or "page_x_of_y"),
+                "page_num_start": base_hf_cfg.get("page_num_start", 1) if idx == 0 else None,
+                "link_header_prev": True,
+                "link_footer_prev": True,
+                "header_footer": dict(base_hf_cfg),
+            }
 
-            # Set page number start / format on section properties when non-default
-            pn_start = int(hf_cfg.get("page_num_start") or 1)
-            pn_fmt = str(hf_cfg.get("page_num_format") or "page_x_of_y")
-            if pn_start != 1 or pn_fmt in ("roman_lower", "roman_upper"):
-                pg_num_el = OxmlElement("w:pgNumType")
-                if pn_start != 1:
-                    pg_num_el.set(qn("w:start"), str(pn_start))
-                if pn_fmt == "roman_lower":
-                    pg_num_el.set(qn("w:fmt"), "lowerRoman")
-                elif pn_fmt == "roman_upper":
-                    pg_num_el.set(qn("w:fmt"), "upperRoman")
-                sec._sectPr.append(pg_num_el)
+        max_img_w = 6.27
 
-            doc_title_txt = str(record.get("title") or "Untitled Document")
-            today_txt = utc_now_iso()[:10]
-            hf_pt = float(hf_cfg.get("font_size_pt") or 10)
-            hf_bold = bool(hf_cfg.get("bold"))
-            hf_italic = bool(hf_cfg.get("italic"))
+        def _configure_docx_section(target_sec: Any, sec_cfg: dict[str, Any], sec_index: int) -> float:
+            sec_orient = str(sec_cfg.get("orientation") or record.get("orientation") or "portrait")
+            if sec_orient == "landscape":
+                target_sec.orientation = WD_ORIENT.LANDSCAPE
+                target_sec.page_width = Inches(h_in)
+                target_sec.page_height = Inches(w_in)
+                usable_w = h_in
+            else:
+                target_sec.orientation = WD_ORIENT.PORTRAIT
+                target_sec.page_width = Inches(w_in)
+                target_sec.page_height = Inches(h_in)
+                usable_w = w_in
 
-            def _add_word_field(paragraph: Any, field_name: str) -> None:
-                run_b = paragraph.add_run()
-                run_b.font.size = Pt(hf_pt)
-                run_b.bold = hf_bold
-                run_b.italic = hf_italic
-                fld_begin = OxmlElement("w:fldChar")
-                fld_begin.set(qn("w:fldCharType"), "begin")
-                run_b._r.append(fld_begin)
+            cm = _normalize_custom_margins(record.get("custom_margins"))
+            if record.get("margins") == "custom":
+                target_sec.top_margin = Inches(cm["top_in"])
+                target_sec.bottom_margin = Inches(cm["bottom_in"])
+                target_sec.left_margin = Inches(cm["left_in"])
+                target_sec.right_margin = Inches(cm["right_in"])
+                sec_max_w = max(2.2, usable_w - cm["left_in"] - cm["right_in"] - cm["gutter_in"])
+            else:
+                mg_val = 0.5 if record.get("margins") == "narrow" else (1.25 if record.get("margins") == "wide" else 1.0)
+                target_sec.top_margin = Inches(mg_val)
+                target_sec.bottom_margin = Inches(mg_val)
+                target_sec.left_margin = Inches(mg_val)
+                target_sec.right_margin = Inches(mg_val)
+                sec_max_w = max(2.2, usable_w - 2 * mg_val - cm["gutter_in"])
 
-                run_i = paragraph.add_run()
-                run_i.font.size = Pt(hf_pt)
-                instr = OxmlElement("w:instrText")
-                instr.set(qn("xml:space"), "preserve")
-                instr.text = f" {field_name} "
-                run_i._r.append(instr)
+            if cm.get("gutter_in", 0.0) > 0:
+                target_sec.gutter = Inches(float(cm["gutter_in"]))
+            if sec_index == 0 and cm.get("mirror_margins"):
+                try:
+                    from docx.oxml import OxmlElement as _MirEl
+                    from docx.oxml.ns import qn as _mir_qn
 
-                run_s = paragraph.add_run()
-                fld_sep = OxmlElement("w:fldChar")
-                fld_sep.set(qn("w:fldCharType"), "separate")
-                run_s._r.append(fld_sep)
+                    if docx_obj.settings.element.find(_mir_qn("w:mirrorMargins")) is None:
+                        docx_obj.settings.element.append(_MirEl("w:mirrorMargins"))
+                except Exception:
+                    pass
 
-                run_e = paragraph.add_run()
-                fld_end = OxmlElement("w:fldChar")
-                fld_end.set(qn("w:fldCharType"), "end")
-                run_e._r.append(fld_end)
+            hf_cfg = _normalize_header_footer(sec_cfg.get("header_footer")) if sec_cfg.get("header_footer") else dict(base_hf_cfg)
+            link_hdr = True if sec_index == 0 else bool(sec_cfg.get("link_header_prev", True))
+            link_ftr = True if sec_index == 0 else bool(sec_cfg.get("link_footer_prev", True))
 
-            def _append_hf_tokens(paragraph: Any, text: str) -> None:
-                expanded = text.replace("{date}", today_txt).replace("{title}", doc_title_txt)
-                parts = re.split(r"(\{page\}|\{pages\})", expanded)
-                for part in parts:
-                    if part == "{page}":
-                        _add_word_field(paragraph, "PAGE")
-                    elif part == "{pages}":
-                        _add_word_field(paragraph, "NUMPAGES")
-                    elif part:
-                        r_hf = paragraph.add_run(part)
-                        r_hf.font.size = Pt(hf_pt)
-                        r_hf.bold = hf_bold
-                        r_hf.italic = hf_italic
+            try:
+                from docx.enum.text import WD_TAB_ALIGNMENT
+                from docx.oxml import OxmlElement
+                from docx.oxml.ns import qn
 
-            def _write_hf_part(
-                part_obj: Any,
-                left_t: str,
-                center_t: str,
-                right_t: str,
-                *,
-                is_header: bool,
-                include_auto_pn: bool,
-                add_border: bool,
-            ) -> None:
-                l_txt = left_t.strip()
-                c_txt = center_t.strip()
-                r_txt = right_t.strip()
-                has_explicit_pn = "{page}" in f"{l_txt} {c_txt} {r_txt}"
-                if include_auto_pn and not has_explicit_pn:
-                    pn_token = "Page {page} of {pages}" if pn_fmt == "page_x_of_y" else "{page}"
-                    align_slot = str(hf_cfg.get("page_num_align") or "right")
-                    if align_slot == "left":
-                        l_txt = f"{l_txt}  {pn_token}".strip() if l_txt else pn_token
-                    elif align_slot == "center":
-                        c_txt = f"{c_txt}  {pn_token}".strip() if c_txt else pn_token
+                # Multi-column layout (<w:cols w:num="...">)
+                sec_cols = int(sec_cfg.get("columns") or 1)
+                if sec_cols in (2, 3):
+                    existing_cols = target_sec._sectPr.find(qn("w:cols"))
+                    if existing_cols is not None:
+                        target_sec._sectPr.remove(existing_cols)
+                    cols_el = OxmlElement("w:cols")
+                    cols_el.set(qn("w:num"), str(sec_cols))
+                    cols_el.set(qn("w:space"), "720")
+                    target_sec._sectPr.append(cols_el)
+
+                target_sec.header_distance = Inches(float(hf_cfg["header_from_top_in"]))
+                target_sec.footer_distance = Inches(float(hf_cfg["footer_from_bottom_in"]))
+                target_sec.different_first_page_header_footer = bool(hf_cfg["different_first_page"])
+                if hf_cfg["different_odd_even"]:
+                    docx_obj.settings.odd_and_even_pages_header_footer = True
+
+                # Per-section page number format (Roman/Arabic) & optional restart
+                raw_sec_start = sec_cfg.get("page_num_start")
+                pn_start: int | None = (
+                    int(raw_sec_start)
+                    if raw_sec_start is not None
+                    else (int(hf_cfg.get("page_num_start") or 1) if sec_index == 0 else None)
+                )
+                pn_fmt = str(sec_cfg.get("page_num_format") or hf_cfg.get("page_num_format") or "page_x_of_y")
+                if (pn_start is not None and (sec_index > 0 or pn_start != 1)) or pn_fmt in ("roman_lower", "roman_upper"):
+                    existing_pg = target_sec._sectPr.find(qn("w:pgNumType"))
+                    if existing_pg is not None:
+                        target_sec._sectPr.remove(existing_pg)
+                    pg_num_el = OxmlElement("w:pgNumType")
+                    if pn_start is not None:
+                        pg_num_el.set(qn("w:start"), str(pn_start))
+                    if pn_fmt == "roman_lower":
+                        pg_num_el.set(qn("w:fmt"), "lowerRoman")
+                    elif pn_fmt == "roman_upper":
+                        pg_num_el.set(qn("w:fmt"), "upperRoman")
                     else:
-                        r_txt = f"{r_txt}  {pn_token}".strip() if r_txt else pn_token
-                if not (l_txt or c_txt or r_txt):
-                    return
-                p_hf = part_obj.paragraphs[0]
-                p_hf.text = ""
-                p_hf.paragraph_format.tab_stops.add_tab_stop(Inches(max_img_w / 2.0), WD_TAB_ALIGNMENT.CENTER)
-                p_hf.paragraph_format.tab_stops.add_tab_stop(Inches(max_img_w), WD_TAB_ALIGNMENT.RIGHT)
-                if l_txt:
-                    _append_hf_tokens(p_hf, l_txt)
-                if c_txt:
-                    p_hf.add_run("\t")
-                    _append_hf_tokens(p_hf, c_txt)
-                if r_txt:
-                    p_hf.add_run("\t" if c_txt else "\t\t")
-                    _append_hf_tokens(p_hf, r_txt)
-                if add_border:
+                        pg_num_el.set(qn("w:fmt"), "decimal")
+                    target_sec._sectPr.append(pg_num_el)
+
+                if sec_index > 0:
+                    target_sec.header.is_linked_to_previous = link_hdr
+                    target_sec.footer.is_linked_to_previous = link_ftr
+                    if hf_cfg["different_first_page"]:
+                        target_sec.first_page_header.is_linked_to_previous = link_hdr
+                        target_sec.first_page_footer.is_linked_to_previous = link_ftr
+                    if hf_cfg["different_odd_even"]:
+                        target_sec.even_page_header.is_linked_to_previous = link_hdr
+                        target_sec.even_page_footer.is_linked_to_previous = link_ftr
+
+                doc_title_txt = str(record.get("title") or "Untitled Document")
+                now_iso = utc_now_iso()
+                today_txt = now_iso[:10]
+                now_time_txt = now_iso[11:16]
+                doc_author_txt = str(hf_cfg.get("author") or "").strip() or "Author"
+                doc_wc_txt = str(int(record.get("word_count") or 0))
+                hf_pt = float(hf_cfg.get("font_size_pt") or 10)
+                hf_font_family = str(hf_cfg.get("font_family") or "").strip()
+                hf_base_rgb = _parse_hex_or_rgb(str(hf_cfg.get("text_color") or ""))
+                hf_bold = bool(hf_cfg.get("bold"))
+                hf_italic = bool(hf_cfg.get("italic"))
+
+                def _style_hf_run(
+                    run: Any,
+                    *,
+                    bold: bool | None = None,
+                    italic: bool | None = None,
+                    underline: bool = False,
+                    rgb: tuple[int, int, int] | None = None,
+                    font_name: str | None = None,
+                    font_pt: float | None = None,
+                ) -> None:
+                    run.bold = hf_bold if bold is None else (hf_bold or bold)
+                    run.italic = hf_italic if italic is None else (hf_italic or italic)
+                    if underline:
+                        run.underline = True
+                    run.font.size = Pt(float(font_pt or hf_pt))
+                    eff_ff = font_name or hf_font_family
+                    if eff_ff:
+                        run.font.name = eff_ff
+                    eff_rgb = rgb or hf_base_rgb
+                    if isinstance(eff_rgb, tuple) and len(eff_rgb) == 3:
+                        run.font.color.rgb = RGBColor(eff_rgb[0], eff_rgb[1], eff_rgb[2])
+
+                def _add_word_field(
+                    paragraph: Any,
+                    field_instr: str,
+                    *,
+                    display_fallback: str = "",
+                    run_style: dict[str, Any] | None = None,
+                ) -> None:
+                    rs = run_style or {}
+                    run_b = paragraph.add_run()
+                    _style_hf_run(run_b, **rs)
+                    fld_begin = OxmlElement("w:fldChar")
+                    fld_begin.set(qn("w:fldCharType"), "begin")
+                    run_b._r.append(fld_begin)
+
+                    run_i = paragraph.add_run()
+                    _style_hf_run(run_i, **rs)
+                    instr = OxmlElement("w:instrText")
+                    instr.set(qn("xml:space"), "preserve")
+                    instr.text = f" {field_instr} "
+                    run_i._r.append(instr)
+
+                    run_s = paragraph.add_run()
+                    fld_sep = OxmlElement("w:fldChar")
+                    fld_sep.set(qn("w:fldCharType"), "separate")
+                    run_s._r.append(fld_sep)
+
+                    if display_fallback:
+                        run_val = paragraph.add_run(display_fallback)
+                        _style_hf_run(run_val, **rs)
+
+                    run_e = paragraph.add_run()
+                    fld_end = OxmlElement("w:fldChar")
+                    fld_end.set(qn("w:fldCharType"), "end")
+                    run_e._r.append(fld_end)
+
+                _HF_FIELD_RE = re.compile(
+                    r"(\{page\}|\{pages\}|\{chapter\}|\{heading\}|\{wordcount\})",
+                    re.IGNORECASE,
+                )
+
+                def _append_hf_text_with_tokens(
+                    paragraph: Any,
+                    text: str,
+                    run_style: dict[str, Any] | None = None,
+                ) -> None:
+                    rs = run_style or {}
+                    expanded = (
+                        text.replace("{date}", today_txt)
+                        .replace("{DATE}", today_txt)
+                        .replace("{time}", now_time_txt)
+                        .replace("{TIME}", now_time_txt)
+                        .replace("{title}", doc_title_txt)
+                        .replace("{TITLE}", doc_title_txt)
+                        .replace("{author}", doc_author_txt)
+                        .replace("{AUTHOR}", doc_author_txt)
+                    )
+                    parts = _HF_FIELD_RE.split(expanded)
+                    for part in parts:
+                        low_p = part.lower()
+                        if low_p == "{page}":
+                            _add_word_field(paragraph, "PAGE", run_style=rs)
+                        elif low_p == "{pages}":
+                            _add_word_field(paragraph, "NUMPAGES", run_style=rs)
+                        elif low_p == "{chapter}":
+                            _add_word_field(paragraph, 'STYLEREF "Heading 1" \\* MERGEFORMAT', run_style=rs)
+                        elif low_p == "{heading}":
+                            _add_word_field(paragraph, 'STYLEREF "Heading 2" \\* MERGEFORMAT', run_style=rs)
+                        elif low_p == "{wordcount}":
+                            _add_word_field(paragraph, "NUMWORDS", display_fallback=doc_wc_txt, run_style=rs)
+                        elif part:
+                            r_hf = paragraph.add_run(part)
+                            _style_hf_run(r_hf, **rs)
+
+                def _append_hf_rich_slot(paragraph: Any, raw_slot: str) -> None:
+                    clean_slot = sanitize_hf_slot_html(raw_slot).strip()
+                    if not clean_slot:
+                        return
+                    if "<" not in clean_slot:
+                        lines = clean_slot.splitlines()
+                        for li, ln in enumerate(lines):
+                            if li > 0:
+                                paragraph.add_run().add_break()
+                            _append_hf_text_with_tokens(paragraph, ln)
+                        return
+                    slot_parser = _RichHtmlToBlocks()
+                    slot_parser.feed(clean_slot)
+                    slot_parser.close()
+                    slot_parser._flush_runs()
+                    slot_blocks = slot_parser.blocks
+                    for bi, sblk in enumerate(slot_blocks):
+                        if bi > 0:
+                            paragraph.add_run().add_break()
+                        for r in sblk.get("runs", []):
+                            txt = r.get("text", "")
+                            if txt == "\n":
+                                paragraph.add_run().add_break()
+                                continue
+                            r_style = {
+                                "bold": bool(r.get("bold")),
+                                "italic": bool(r.get("italic")),
+                                "underline": bool(r.get("underline")),
+                                "rgb": r.get("color"),
+                                "font_name": r.get("font_family"),
+                                "font_pt": r.get("font_size_pt"),
+                            }
+                            _append_hf_text_with_tokens(paragraph, txt, r_style)
+
+                def _write_hf_part(
+                    part_obj: Any,
+                    left_t: str,
+                    center_t: str,
+                    right_t: str,
+                    *,
+                    is_header: bool,
+                    include_auto_pn: bool,
+                    add_border: bool,
+                    logo_url: str = "",
+                    logo_height_px: int = 32,
+                    logo_align: str = "left",
+                    bg_tint: str = "",
+                ) -> None:
+                    l_txt = sanitize_hf_slot_html(left_t).strip()
+                    c_txt = sanitize_hf_slot_html(center_t).strip()
+                    r_txt = sanitize_hf_slot_html(right_t).strip()
+                    logo_path = self._resolve_local_image(logo_url) if logo_url else None
+                    has_explicit_pn = "{page}" in f"{l_txt} {c_txt} {r_txt}".lower()
+                    if include_auto_pn and not has_explicit_pn:
+                        pn_token = "Page {page} of {pages}" if pn_fmt == "page_x_of_y" else "{page}"
+                        align_slot = str(hf_cfg.get("page_num_align") or "right")
+                        if align_slot == "left":
+                            l_txt = f"{l_txt}  {pn_token}".strip() if l_txt else pn_token
+                        elif align_slot == "center":
+                            c_txt = f"{c_txt}  {pn_token}".strip() if c_txt else pn_token
+                        else:
+                            r_txt = f"{r_txt}  {pn_token}".strip() if r_txt else pn_token
+                    if not (l_txt or c_txt or r_txt or logo_path):
+                        return
+                    p_hf = part_obj.paragraphs[0]
+                    p_hf.text = ""
+                    p_hf.paragraph_format.tab_stops.add_tab_stop(Inches(sec_max_w / 2.0), WD_TAB_ALIGNMENT.CENTER)
+                    p_hf.paragraph_format.tab_stops.add_tab_stop(Inches(sec_max_w), WD_TAB_ALIGNMENT.RIGHT)
+
+                    def _emit_slot(slot_name: str, slot_html: str) -> None:
+                        if logo_path is not None and logo_align == slot_name:
+                            try:
+                                run_img = p_hf.add_run()
+                                run_img.add_picture(str(logo_path), height=Inches(max(18, min(72, int(logo_height_px))) / 96.0))
+                                if slot_html:
+                                    p_hf.add_run("  ")
+                            except Exception:
+                                pass
+                        if slot_html:
+                            _append_hf_rich_slot(p_hf, slot_html)
+
+                    has_left = bool(l_txt) or (logo_path is not None and logo_align == "left")
+                    has_center = bool(c_txt) or (logo_path is not None and logo_align == "center")
+                    has_right = bool(r_txt) or (logo_path is not None and logo_align == "right")
+
+                    if has_left:
+                        _emit_slot("left", l_txt)
+                    if has_center:
+                        p_hf.add_run("\t")
+                        _emit_slot("center", c_txt)
+                    if has_right:
+                        p_hf.add_run("\t" if has_center else "\t\t")
+                        _emit_slot("right", r_txt)
+
                     pPr = p_hf._p.get_or_add_pPr()
-                    pBdr = OxmlElement("w:pBdr")
-                    edge = OxmlElement("w:bottom" if is_header else "w:top")
-                    edge.set(qn("w:val"), "single")
-                    edge.set(qn("w:sz"), "4")
-                    edge.set(qn("w:space"), "4")
-                    edge.set(qn("w:color"), "94A3B8")
-                    pBdr.append(edge)
-                    pPr.append(pBdr)
+                    if add_border:
+                        pBdr = OxmlElement("w:pBdr")
+                        edge = OxmlElement("w:bottom" if is_header else "w:top")
+                        edge.set(qn("w:val"), "single")
+                        edge.set(qn("w:sz"), "4")
+                        edge.set(qn("w:space"), "4")
+                        edge.set(qn("w:color"), "94A3B8")
+                        pBdr.append(edge)
+                        pPr.append(pBdr)
+                    tint_rgb = _parse_hex_or_rgb(bg_tint)
+                    if tint_rgb is not None:
+                        shd = OxmlElement("w:shd")
+                        shd.set(qn("w:val"), "clear")
+                        shd.set(qn("w:color"), "auto")
+                        shd.set(qn("w:fill"), f"{tint_rgb[0]:02X}{tint_rgb[1]:02X}{tint_rgb[2]:02X}")
+                        pPr.append(shd)
 
-            show_pn = bool(hf_cfg.get("show_page_numbers", True))
-            pn_in_header = show_pn and hf_cfg.get("page_num_position") == "header"
-            pn_in_footer = show_pn and hf_cfg.get("page_num_position") == "footer"
+                show_pn = bool(hf_cfg.get("show_page_numbers", True))
+                pn_in_header = show_pn and hf_cfg.get("page_num_position") == "header"
+                pn_in_footer = show_pn and hf_cfg.get("page_num_position") == "footer"
 
-            _write_hf_part(
-                sec.header,
-                hf_cfg["header_left"],
-                hf_cfg["header_center"],
-                hf_cfg["header_right"],
-                is_header=True,
-                include_auto_pn=pn_in_header,
-                add_border=bool(hf_cfg["header_border"]),
-            )
-            _write_hf_part(
-                sec.footer,
-                hf_cfg["footer_left"],
-                hf_cfg["footer_center"],
-                hf_cfg["footer_right"],
-                is_header=False,
-                include_auto_pn=pn_in_footer,
-                add_border=bool(hf_cfg["footer_border"]),
-            )
-            if hf_cfg["different_first_page"]:
-                _write_hf_part(
-                    sec.first_page_header,
-                    hf_cfg["first_header_left"],
-                    hf_cfg["first_header_center"],
-                    hf_cfg["first_header_right"],
-                    is_header=True,
-                    include_auto_pn=False,
-                    add_border=bool(hf_cfg["header_border"]),
-                )
-                _write_hf_part(
-                    sec.first_page_footer,
-                    hf_cfg["first_footer_left"],
-                    hf_cfg["first_footer_center"],
-                    hf_cfg["first_footer_right"],
-                    is_header=False,
-                    include_auto_pn=False,
-                    add_border=bool(hf_cfg["footer_border"]),
-                )
-            if hf_cfg["different_odd_even"]:
-                _write_hf_part(
-                    sec.even_page_header,
-                    hf_cfg["even_header_left"],
-                    hf_cfg["even_header_center"],
-                    hf_cfg["even_header_right"],
-                    is_header=True,
-                    include_auto_pn=pn_in_header,
-                    add_border=bool(hf_cfg["header_border"]),
-                )
-                _write_hf_part(
-                    sec.even_page_footer,
-                    hf_cfg["even_footer_left"],
-                    hf_cfg["even_footer_center"],
-                    hf_cfg["even_footer_right"],
-                    is_header=False,
-                    include_auto_pn=pn_in_footer,
-                    add_border=bool(hf_cfg["footer_border"]),
-                )
-        except Exception:
-            if str(record.get("header_text") or "").strip():
-                sec.header.paragraphs[0].text = str(record["header_text"]).strip()
-            if str(record.get("footer_text") or "").strip():
-                sec.footer.paragraphs[0].text = str(record["footer_text"]).strip()
+                if sec_index == 0 or not link_hdr:
+                    _write_hf_part(
+                        target_sec.header,
+                        hf_cfg["header_left"],
+                        hf_cfg["header_center"],
+                        hf_cfg["header_right"],
+                        is_header=True,
+                        include_auto_pn=pn_in_header,
+                        add_border=bool(hf_cfg["header_border"]),
+                        logo_url=str(hf_cfg.get("header_logo_url") or ""),
+                        logo_height_px=int(hf_cfg.get("header_logo_height_px") or 32),
+                        logo_align=str(hf_cfg.get("header_logo_align") or "left"),
+                        bg_tint=str(hf_cfg.get("header_bg_tint") or ""),
+                    )
+                    if hf_cfg["different_first_page"]:
+                        _write_hf_part(
+                            target_sec.first_page_header,
+                            hf_cfg["first_header_left"],
+                            hf_cfg["first_header_center"],
+                            hf_cfg["first_header_right"],
+                            is_header=True,
+                            include_auto_pn=False,
+                            add_border=bool(hf_cfg["header_border"]),
+                            logo_url=str(hf_cfg.get("header_logo_url") or ""),
+                            logo_height_px=int(hf_cfg.get("header_logo_height_px") or 32),
+                            logo_align=str(hf_cfg.get("header_logo_align") or "left"),
+                            bg_tint=str(hf_cfg.get("header_bg_tint") or ""),
+                        )
+                    if hf_cfg["different_odd_even"]:
+                        _write_hf_part(
+                            target_sec.even_page_header,
+                            hf_cfg["even_header_left"],
+                            hf_cfg["even_header_center"],
+                            hf_cfg["even_header_right"],
+                            is_header=True,
+                            include_auto_pn=pn_in_header,
+                            add_border=bool(hf_cfg["header_border"]),
+                            logo_url=str(hf_cfg.get("header_logo_url") or ""),
+                            logo_height_px=int(hf_cfg.get("header_logo_height_px") or 32),
+                            logo_align=str(hf_cfg.get("header_logo_align") or "left"),
+                            bg_tint=str(hf_cfg.get("header_bg_tint") or ""),
+                        )
+
+                if sec_index == 0 or not link_ftr:
+                    _write_hf_part(
+                        target_sec.footer,
+                        hf_cfg["footer_left"],
+                        hf_cfg["footer_center"],
+                        hf_cfg["footer_right"],
+                        is_header=False,
+                        include_auto_pn=pn_in_footer,
+                        add_border=bool(hf_cfg["footer_border"]),
+                        logo_url=str(hf_cfg.get("footer_logo_url") or ""),
+                        logo_height_px=int(hf_cfg.get("footer_logo_height_px") or 24),
+                        logo_align=str(hf_cfg.get("footer_logo_align") or "left"),
+                        bg_tint=str(hf_cfg.get("footer_bg_tint") or ""),
+                    )
+                    if hf_cfg["different_first_page"]:
+                        _write_hf_part(
+                            target_sec.first_page_footer,
+                            hf_cfg["first_footer_left"],
+                            hf_cfg["first_footer_center"],
+                            hf_cfg["first_footer_right"],
+                            is_header=False,
+                            include_auto_pn=False,
+                            add_border=bool(hf_cfg["footer_border"]),
+                            logo_url=str(hf_cfg.get("footer_logo_url") or ""),
+                            logo_height_px=int(hf_cfg.get("footer_logo_height_px") or 24),
+                            logo_align=str(hf_cfg.get("footer_logo_align") or "left"),
+                            bg_tint=str(hf_cfg.get("footer_bg_tint") or ""),
+                        )
+                    if hf_cfg["different_odd_even"]:
+                        _write_hf_part(
+                            target_sec.even_page_footer,
+                            hf_cfg["even_footer_left"],
+                            hf_cfg["even_footer_center"],
+                            hf_cfg["even_footer_right"],
+                            is_header=False,
+                            include_auto_pn=pn_in_footer,
+                            add_border=bool(hf_cfg["footer_border"]),
+                            logo_url=str(hf_cfg.get("footer_logo_url") or ""),
+                            logo_height_px=int(hf_cfg.get("footer_logo_height_px") or 24),
+                            logo_align=str(hf_cfg.get("footer_logo_align") or "left"),
+                            bg_tint=str(hf_cfg.get("footer_bg_tint") or ""),
+                        )
+            except Exception:
+                if sec_index == 0:
+                    if str(record.get("header_text") or "").strip():
+                        target_sec.header.paragraphs[0].text = str(record["header_text"]).strip()
+                    if str(record.get("footer_text") or "").strip():
+                        target_sec.footer.paragraphs[0].text = str(record["footer_text"]).strip()
+            return sec_max_w
+
+        max_img_w = _configure_docx_section(docx_obj.sections[0], _default_sec_cfg(0), 0)
+        section_cursor = 1
 
         align_map = {
             "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -2449,7 +3443,11 @@ class DocumentsService:
 
         parser_obj = _RichHtmlToBlocks()
         if str(record.get("content_html") or "").strip():
-            parser_obj.feed(str(record["content_html"]))
+            resolved_export_html = resolve_tracked_changes_html(
+                str(record["content_html"]),
+                track_mode=track_mode,
+            )
+            parser_obj.feed(resolved_export_html)
             parser_obj.close()
             parser_obj._flush_runs()
             blocks = parser_obj.blocks
@@ -2462,6 +3460,15 @@ class DocumentsService:
 
         for blk in blocks:
             kind = blk["kind"]
+            if kind == "section_break":
+                sid = str(blk.get("section_id") or "").strip()
+                bt = str(blk.get("break_type") or "next_page").lower()
+                next_sec_cfg = sections_by_id.get(sid) or _default_sec_cfg(section_cursor)
+                start_kind = WD_SECTION.CONTINUOUS if bt == "continuous" else WD_SECTION.NEW_PAGE
+                new_sec = docx_obj.add_section(start_kind)
+                max_img_w = _configure_docx_section(new_sec, next_sec_cfg, section_cursor)
+                section_cursor += 1
+                continue
             if kind == "page_break":
                 docx_obj.add_page_break()
                 continue
@@ -2477,8 +3484,26 @@ class DocumentsService:
                     p.alignment = align_map.get(img_al, WD_ALIGN_PARAGRAPH.CENTER)
                     w_pct = int(blk.get("width_pct", 85))
                     target_w = max(1.2, min(max_img_w, max_img_w * (w_pct / 100.0)))
+                    crop_raw = str(blk.get("crop") or "").strip()
                     try:
-                        p.add_run().add_picture(str(img_path), width=Inches(target_w))
+                        img_source: Any = str(img_path)
+                        if crop_raw and _CROP_ATTR_RE.match(crop_raw):
+                            ct, cr, cb, cl = [max(0, min(45, int(v))) for v in crop_raw.split(",")]
+                            if any((ct, cr, cb, cl)) and (ct + cb <= 80) and (cl + cr <= 80):
+                                with Image.open(img_path) as im_orig:
+                                    iw, ih = im_orig.size
+                                    box = (
+                                        int(round(iw * (cl / 100.0))),
+                                        int(round(ih * (ct / 100.0))),
+                                        max(1, int(round(iw * (1.0 - cr / 100.0)))),
+                                        max(1, int(round(ih * (1.0 - cb / 100.0)))),
+                                    )
+                                    cropped = im_orig.crop(box)
+                                    cbuf = io.BytesIO()
+                                    cropped.save(cbuf, format="PNG")
+                                    cbuf.seek(0)
+                                    img_source = cbuf
+                        p.add_run().add_picture(img_source, width=Inches(target_w))
                     except Exception:
                         pass
                 continue
@@ -2498,7 +3523,28 @@ class DocumentsService:
                             run = cell_p.add_run(txt)
                             if is_hdr or r_i == 0:
                                 run.bold = True
+                    if blk.get("repeat_header") and len(tbl.rows) > 0:
+                        try:
+                            from docx.oxml import OxmlElement as _TblHdrEl
+                            trPr = tbl.rows[0]._tr.get_or_add_trPr()
+                            trPr.append(_TblHdrEl("w:tblHeader"))
+                        except Exception:
+                            pass
                 continue
+
+            doc_styles = _normalize_style_set(record.get("styles"))
+            style_key = (
+                "h1"
+                if kind == "h1"
+                else "h2"
+                if kind == "h2"
+                else "h3"
+                if kind == "h3"
+                else "quote"
+                if kind == "blockquote"
+                else "normal"
+            )
+            style_def = doc_styles.get(style_key) or {}
 
             if kind == "h1":
                 p = docx_obj.add_heading("", level=1)
@@ -2515,11 +3561,11 @@ class DocumentsService:
                 p.paragraph_format.left_indent = Inches(0.4)
             else:
                 p = docx_obj.add_paragraph()
-                # Preserve horizontal indentation ruler settings (first-line, hanging, left, right)
-                left_in = doc_indents["left_in"]
-                right_in = doc_indents["right_in"]
-                first_in = doc_indents["first_line_in"]
-                hang_in = doc_indents["hanging_in"]
+                # Preserve per-paragraph OR document horizontal indentation ruler settings
+                left_in = float(blk.get("p_left", doc_indents["left_in"]))
+                right_in = float(blk.get("p_right", doc_indents["right_in"]))
+                first_in = float(blk.get("p_first", doc_indents["first_line_in"]))
+                hang_in = float(blk.get("p_hang", doc_indents["hanging_in"]))
                 if hang_in > 0:
                     p.paragraph_format.left_indent = Inches(left_in + hang_in)
                     p.paragraph_format.first_line_indent = Inches(-hang_in)
@@ -2531,11 +3577,43 @@ class DocumentsService:
                 if right_in > 0:
                     p.paragraph_format.right_indent = Inches(right_in)
 
+            # Apply per-paragraph or document Tab Stops (OOXML <w:tabs>)
+            para_tabs = blk.get("p_tabs") or doc_indents.get("tab_stops") or []
+            if isinstance(para_tabs, list) and para_tabs:
+                tab_align_map = {
+                    "left": WD_TAB_ALIGNMENT.LEFT,
+                    "center": WD_TAB_ALIGNMENT.CENTER,
+                    "right": WD_TAB_ALIGNMENT.RIGHT,
+                }
+                for tb in para_tabs:
+                    if isinstance(tb, dict) and tb.get("pos_in"):
+                        try:
+                            p.paragraph_format.tab_stops.add_tab_stop(
+                                Inches(float(tb["pos_in"])),
+                                tab_align_map.get(str(tb.get("align", "left")), WD_TAB_ALIGNMENT.LEFT),
+                            )
+                        except Exception:
+                            pass
+
             al = str(blk.get("align", "")).lower()
             if al in align_map:
                 p.alignment = align_map[al]
-            if kind in ("p", "ul_li", "ol_li", "blockquote"):
+            if style_def.get("line_height"):
+                p.paragraph_format.line_spacing = float(style_def["line_height"])
+            elif kind in ("p", "ul_li", "ol_li", "blockquote"):
                 p.paragraph_format.line_spacing = doc_line_spacing
+            if style_def.get("space_before_px") is not None:
+                p.paragraph_format.space_before = Pt(round(float(style_def["space_before_px"]) * 0.75, 1))
+            if style_def.get("space_after_px") is not None:
+                p.paragraph_format.space_after = Pt(round(float(style_def["space_after_px"]) * 0.75, 1))
+            if blk.get("keep_with_next"):
+                p.paragraph_format.keep_with_next = True
+            if blk.get("keep_together"):
+                p.paragraph_format.keep_together = True
+            if blk.get("widow_control"):
+                p.paragraph_format.widow_control = True
+
+            st_rgb = _parse_hex_or_rgb(str(style_def.get("color") or "")) if style_def.get("color") else None
 
             for r in blk.get("runs", []):
                 txt = r["text"]
@@ -2543,25 +3621,25 @@ class DocumentsService:
                     p.add_run().add_break()
                     continue
                 run = p.add_run(txt)
-                run.bold = bool(r.get("bold"))
-                run.italic = bool(r.get("italic")) or (kind == "blockquote")
-                run.underline = bool(r.get("underline"))
+                run.bold = bool(r.get("bold")) or bool(style_def.get("bold"))
+                run.italic = bool(r.get("italic")) or bool(style_def.get("italic")) or (kind == "blockquote")
+                run.underline = bool(r.get("underline")) or bool(style_def.get("underline"))
                 if r.get("strike"):
                     run.font.strike = True
                 if r.get("sub"):
                     run.font.subscript = True
                 if r.get("sup"):
                     run.font.superscript = True
-                col = r.get("color")
+                col = r.get("color") or st_rgb
                 if isinstance(col, tuple) and len(col) == 3:
                     run.font.color.rgb = RGBColor(col[0], col[1], col[2])
                 bg_col = r.get("bg_color")
                 if isinstance(bg_col, tuple) and len(bg_col) == 3:
                     run.font.highlight_color = _nearest_highlight(bg_col)
-                ff = r.get("font_family")
+                ff = r.get("font_family") or style_def.get("font_family")
                 if ff:
                     run.font.name = str(ff)
-                fpt = r.get("font_size_pt")
+                fpt = r.get("font_size_pt") or style_def.get("font_size_pt")
                 if fpt:
                     run.font.size = Pt(float(fpt))
 

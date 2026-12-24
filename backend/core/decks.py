@@ -48,7 +48,10 @@ VALID_TRANSITION_EASINGS = (
     "linear",
 )
 VALID_ELEMENT_ANIMS = ("none", "fade_in", "fly_up", "zoom_in")
-VALID_SHAPE_KINDS = ("rect", "rounded", "circle", "line", "arrow", "callout", "triangle", "star", "diamond", "badge")
+VALID_SHAPE_KINDS = ("rect", "rounded", "circle", "line", "arrow", "callout", "triangle", "star", "diamond", "badge", "custom_svg")
+VALID_IMAGE_CROP_SHAPES = ("rect", "rounded", "circle", "diamond", "hexagon", "pill", "triangle")
+VALID_IMAGE_COLOR_FILTERS = ("none", "grayscale", "warm", "high_contrast", "soft_fade")
+_SAFE_SVG_PATH_D_RE = re.compile(r"^[0-9MmLlHhVvCcSsQqTtAaZz.,\s-]+$")
 
 DECK_THEMES: dict[str, dict[str, str]] = {
     "match_juno": {
@@ -196,6 +199,180 @@ _RGB_COLOR_STRICT_RE = re.compile(
     r"^rgba?\(\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$"
 )
 _UNSAFE_CSS_GRADIENT_RE = re.compile(r"[;{}<>\\]|url\s*\(|expression\s*\(|javascript:", re.IGNORECASE)
+_LOCAL_ASSET_URL_RE = re.compile(r"^/(?:gallery|media)/[A-Za-z0-9._%-]+$")
+
+VALID_HF_ZONES = (
+    "header_left",
+    "header_center",
+    "header_right",
+    "footer_left",
+    "footer_center",
+    "footer_right",
+)
+
+DEFAULT_SLIDE_HEADER_FOOTER: dict[str, Any] = {
+    "header_left": "",
+    "header_center": "",
+    "header_right": "",
+    "footer_left": "",
+    "footer_center": "",
+    "footer_right": "",
+    "show_date": False,
+    "date_mode": "auto",
+    "fixed_date": "",
+    "date_zone": "footer_left",
+    "show_slide_number": False,
+    "slide_num_format": "slash",  # "plain" | "slash" | "slide_x_of_y"
+    "slide_num_start": 1,
+    "slide_num_zone": "footer_right",
+    "dont_show_on_title": True,
+    "font_family": "",
+    "font_size": 11,
+    "color": "",
+    "opacity": 0.78,
+    "header_divider": False,
+    "footer_divider": False,
+}
+
+DEFAULT_SLIDE_MASTER: dict[str, Any] = {
+    "logo_url": "",
+    "logo_position": "top_right",  # "top_left" | "top_right" | "bottom_left" | "bottom_right"
+    "logo_height_px": 30,
+    "accent_bar_position": "none",  # "none" | "top" | "bottom" | "left"
+    "accent_bar_color": "",
+    "accent_bar_thickness_px": 6,
+    "title_font_family": "",
+    "body_font_family": "",
+    "title_color": "",
+    "body_color": "",
+    "header_y_pct": 2.5,
+    "footer_y_pct": 92.5,
+}
+
+
+def _sanitize_local_asset_url(raw: Any) -> str:
+    cleaned = str(raw or "").strip()
+    if not cleaned or ".." in cleaned or "\\" in cleaned or "\x00" in cleaned:
+        return ""
+    return cleaned if _LOCAL_ASSET_URL_RE.match(cleaned) else ""
+
+
+def _normalize_slide_header_footer(raw: Any, *, partial: bool = False) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    out: dict[str, Any] = {} if partial else dict(DEFAULT_SLIDE_HEADER_FOOTER)
+    for k in VALID_HF_ZONES:
+        if k in src and src[k] is not None:
+            out[k] = str(src[k]).replace("\x00", "")[:200]
+    if "show_date" in src or not partial:
+        out["show_date"] = bool(src.get("show_date", DEFAULT_SLIDE_HEADER_FOOTER["show_date"]))
+    if "date_mode" in src or not partial:
+        dm = str(src.get("date_mode") or "auto").strip().lower()
+        out["date_mode"] = "fixed" if dm == "fixed" else "auto"
+    if "fixed_date" in src or not partial:
+        out["fixed_date"] = str(src.get("fixed_date") or "").replace("\x00", "")[:80]
+    if "date_zone" in src or not partial:
+        dz = str(src.get("date_zone") or "footer_left").strip().lower()
+        out["date_zone"] = dz if dz in VALID_HF_ZONES else "footer_left"
+    if "show_slide_number" in src or not partial:
+        out["show_slide_number"] = bool(src.get("show_slide_number", DEFAULT_SLIDE_HEADER_FOOTER["show_slide_number"]))
+    if "slide_num_format" in src or not partial:
+        sf = str(src.get("slide_num_format") or "slash").strip().lower()
+        out["slide_num_format"] = sf if sf in ("plain", "slash", "slide_x_of_y") else "slash"
+    if "slide_num_start" in src or not partial:
+        try:
+            out["slide_num_start"] = max(0, min(999, int(src.get("slide_num_start", 1))))
+        except (TypeError, ValueError):
+            out["slide_num_start"] = 1
+    if "slide_num_zone" in src or not partial:
+        sz = str(src.get("slide_num_zone") or "footer_right").strip().lower()
+        out["slide_num_zone"] = sz if sz in VALID_HF_ZONES else "footer_right"
+    if "dont_show_on_title" in src or not partial:
+        out["dont_show_on_title"] = bool(src.get("dont_show_on_title", True))
+    if "font_family" in src or not partial:
+        ff_raw = str(src.get("font_family") or "").strip()
+        out["font_family"] = _sanitize_font_family(ff_raw, "") if ff_raw else ""
+    if "font_size" in src or not partial:
+        out["font_size"] = int(_clamp(src.get("font_size"), 8, 18, 11))
+    if "color" in src or not partial:
+        c = _sanitize_css_color(src.get("color", ""), "")
+        out["color"] = "" if c == "transparent" else c
+    if "opacity" in src or not partial:
+        out["opacity"] = _clamp(src.get("opacity"), 0.25, 1.0, 0.78)
+    if "header_divider" in src or not partial:
+        out["header_divider"] = bool(src.get("header_divider", False))
+    if "footer_divider" in src or not partial:
+        out["footer_divider"] = bool(src.get("footer_divider", False))
+    return out
+
+
+def _normalize_slide_master(raw: Any) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULT_SLIDE_MASTER)
+    out["logo_url"] = _sanitize_local_asset_url(src.get("logo_url", ""))
+    lpos = str(src.get("logo_position") or "top_right").strip().lower()
+    out["logo_position"] = lpos if lpos in ("top_left", "top_right", "bottom_left", "bottom_right") else "top_right"
+    out["logo_height_px"] = int(_clamp(src.get("logo_height_px"), 18, 64, 30))
+    bpos = str(src.get("accent_bar_position") or "none").strip().lower()
+    out["accent_bar_position"] = bpos if bpos in ("none", "top", "bottom", "left") else "none"
+    bc = _sanitize_css_color(src.get("accent_bar_color", ""), "")
+    out["accent_bar_color"] = "" if bc == "transparent" else bc
+    out["accent_bar_thickness_px"] = int(_clamp(src.get("accent_bar_thickness_px"), 2, 16, 6))
+    tff = str(src.get("title_font_family") or "").strip()
+    out["title_font_family"] = _sanitize_font_family(tff, "") if tff else ""
+    bff = str(src.get("body_font_family") or "").strip()
+    out["body_font_family"] = _sanitize_font_family(bff, "") if bff else ""
+    tc = _sanitize_css_color(src.get("title_color", ""), "")
+    out["title_color"] = "" if tc == "transparent" else tc
+    bdc = _sanitize_css_color(src.get("body_color", ""), "")
+    out["body_color"] = "" if bdc == "transparent" else bdc
+    out["header_y_pct"] = _clamp(src.get("header_y_pct"), 1.5, 10.0, 2.5)
+    out["footer_y_pct"] = _clamp(src.get("footer_y_pct"), 88.0, 96.0, 92.5)
+    return out
+
+
+def _normalize_deck_meta(raw: Any) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    sections_in = src.get("sections")
+    clean_sections: list[dict[str, Any]] = []
+    if isinstance(sections_in, list):
+        for sec in sections_in[:60]:
+            if not isinstance(sec, dict):
+                continue
+            sid = str(sec.get("id") or "").strip()[:64]
+            title = str(sec.get("title") or "").strip()[:120]
+            start_id = str(sec.get("startSlideId") or "").strip()[:64]
+            if sid and start_id:
+                clean_sections.append(
+                    {
+                        "id": sid,
+                        "title": title or "Section",
+                        "startSlideId": start_id,
+                        "collapsed": bool(sec.get("collapsed", False)),
+                    }
+                )
+    custom_shows_in = src.get("customShows")
+    clean_shows: list[dict[str, Any]] = []
+    if isinstance(custom_shows_in, list):
+        for sh in custom_shows_in[:40]:
+            if not isinstance(sh, dict):
+                continue
+            sh_id = str(sh.get("id") or "").strip()[:64]
+            sh_name = str(sh.get("name") or "").strip()[:120]
+            raw_sids = sh.get("slideIds")
+            sids = (
+                [str(x).strip()[:64] for x in raw_sids[:200] if str(x).strip()]
+                if isinstance(raw_sids, list)
+                else []
+            )
+            if sh_id and sh_name:
+                clean_shows.append({"id": sh_id, "name": sh_name, "slideIds": sids})
+    return {
+        "headerFooter": _normalize_slide_header_footer(src.get("headerFooter")),
+        "slideMaster": _normalize_slide_master(src.get("slideMaster")),
+        "sections": clean_sections,
+        "customShows": clean_shows,
+        "summaryZoomSlideId": str(src.get("summaryZoomSlideId") or "").strip()[:64],
+    }
 
 
 def _sanitize_css_color(raw: Any, fallback: str = "") -> str:
@@ -241,9 +418,9 @@ def _sanitize_web_embed_url(raw: str) -> str:
 
 
 def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
-    """Normalize a positioned freeform slide object (`text|image|shape|table|chart|web_embed`)."""
+    """Normalize a positioned freeform slide object (`text|image|shape|table|chart|web_embed|connector`)."""
     kind = str(raw.get("kind", "text")).strip().lower()
-    if kind not in ("text", "image", "shape", "table", "chart", "web_embed"):
+    if kind not in ("text", "image", "shape", "table", "chart", "web_embed", "connector"):
         kind = "text"
 
     el_id = str(raw.get("id") or f"el_{index + 1}_{uuid.uuid4().hex[:6]}")
@@ -298,12 +475,22 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         fit = str(raw.get("fit", "contain")).lower()
         if fit not in ("contain", "cover"):
             fit = "contain"
+        cshape = str(raw.get("crop_shape", "rect")).strip().lower()
+        if cshape not in VALID_IMAGE_CROP_SHAPES:
+            cshape = "rect"
+        cfilt = str(raw.get("color_filter", "none")).strip().lower()
+        if cfilt not in VALID_IMAGE_COLOR_FILTERS:
+            cfilt = "none"
+        alt_txt = str(raw.get("alt_text", "")).replace("\x00", "").strip()[:240]
         base.update(
             {
                 "src_kind": src_kind,
                 "filename": _sanitize_asset_filename(str(raw.get("filename", ""))),
                 "fit": fit,
                 "radius": int(_clamp(raw.get("radius"), 0, 48, 8)),
+                "crop_shape": cshape,
+                "color_filter": cfilt,
+                "alt_text": alt_txt,
             }
         )
     elif kind == "shape":
@@ -312,6 +499,20 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
             shape_kind = "rounded"
         raw_icon = str(raw.get("icon_id", "")).strip().lower()
         icon_id = raw_icon if re.match(r"^[a-z0-9-]{1,32}$", raw_icon) else ""
+        merge_op = str(raw.get("merge_op", "")).strip().lower()
+        if merge_op not in ("combine", "union", "subtract", "intersect"):
+            merge_op = ""
+        raw_paths = raw.get("svg_paths")
+        clean_paths: list[dict[str, str]] = []
+        if isinstance(raw_paths, list):
+            for pitem in raw_paths[:16]:
+                if isinstance(pitem, dict):
+                    d_str = str(pitem.get("d") or "").strip()[:1200]
+                    if d_str and _SAFE_SVG_PATH_D_RE.match(d_str):
+                        op_str = str(pitem.get("op") or "add").strip().lower()
+                        clean_paths.append(
+                            {"d": d_str, "op": op_str if op_str in ("add", "sub", "int") else "add"}
+                        )
         base.update(
             {
                 "shape_kind": shape_kind,
@@ -322,6 +523,8 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "text_color": _sanitize_css_color(raw.get("text_color", "#F8FAFC"), "#F8FAFC"),
                 "font_size": int(_clamp(raw.get("font_size"), 10, 48, 16)),
                 **({"icon_id": icon_id} if icon_id else {}),
+                **({"merge_op": merge_op} if merge_op else {}),
+                **({"svg_paths": clean_paths} if clean_paths else {}),
             }
         )
     elif kind == "table":
@@ -375,6 +578,34 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "title": str(raw.get("title", "")).strip()[:120] or (urlparse(safe_url).netloc if safe_url else "Live Web Embed"),
                 "zoom": _clamp(raw.get("zoom"), 0.5, 1.25, 1.0),
                 "interactive": bool(raw.get("interactive", False)),
+            }
+        )
+    elif kind == "connector":
+        cstyle = str(raw.get("connector_style", "straight")).strip().lower()
+        if cstyle not in ("straight", "elbow", "curved"):
+            cstyle = "straight"
+        sp = str(raw.get("start_port", "right")).strip().lower()
+        if sp not in ("top", "right", "bottom", "left"):
+            sp = "right"
+        ep = str(raw.get("end_port", "left")).strip().lower()
+        if ep not in ("top", "right", "bottom", "left"):
+            ep = "left"
+        base.update(
+            {
+                "connector_style": cstyle,
+                "start_el_id": str(raw.get("start_el_id") or "").strip()[:64],
+                "start_port": sp,
+                "end_el_id": str(raw.get("end_el_id") or "").strip()[:64],
+                "end_port": ep,
+                "x1": _clamp(raw.get("x1"), -120.0, 220.0, 20.0),
+                "y1": _clamp(raw.get("y1"), -120.0, 220.0, 50.0),
+                "x2": _clamp(raw.get("x2"), -120.0, 220.0, 60.0),
+                "y2": _clamp(raw.get("y2"), -120.0, 220.0, 50.0),
+                "stroke": _sanitize_css_color(raw.get("stroke", "#FF7A3D"), "#FF7A3D"),
+                "stroke_width": int(_clamp(raw.get("stroke_width"), 1, 10, 3)),
+                "arrow_end": bool(raw.get("arrow_end", True)),
+                "arrow_start": bool(raw.get("arrow_start", False)),
+                "dashed": bool(raw.get("dashed", False)),
             }
         )
 
@@ -827,6 +1058,13 @@ def normalize_slide(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         "hidden": bool(raw.get("hidden", False)),
         "show_slide_number": bool(raw.get("show_slide_number", False)),
         "footer_text": str(raw.get("footer_text", "")),
+        "hide_master_graphics": bool(raw.get("hide_master_graphics", False)),
+        "section_name": str(raw.get("section_name", "")).strip()[:120],
+        "header_footer_override": (
+            _normalize_slide_header_footer(raw.get("header_footer_override"), partial=True)
+            if isinstance(raw.get("header_footer_override"), dict) and len(raw.get("header_footer_override") or {}) > 0
+            else None
+        ),
     }
 
     raw_elements = raw.get("elements")
@@ -887,6 +1125,11 @@ def _row_to_deck(row: Any) -> dict[str, Any]:
     slides = [normalize_slide(s, idx) for idx, s in enumerate(raw_slides) if isinstance(s, dict)]
     d["slides"] = slides
     d["slide_count"] = len(slides)
+    try:
+        raw_meta = json.loads(d.pop("deck_meta_json", "{}"))
+    except Exception:
+        raw_meta = {}
+    d["deck_meta"] = _normalize_deck_meta(raw_meta)
     return d
 
 
@@ -909,6 +1152,9 @@ class DecksService:
     def _init_schema(self) -> None:
         with self.db.transaction() as conn:
             conn.executescript(DECKS_SCHEMA_SQL)
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(decks);").fetchall()}
+            if "deck_meta_json" not in cols:
+                conn.execute("ALTER TABLE decks ADD COLUMN deck_meta_json TEXT NOT NULL DEFAULT '{}';")
 
     def get_themes(self) -> dict[str, dict[str, str]]:
         return dict(DECK_THEMES)
@@ -932,6 +1178,7 @@ class DecksService:
         dialect: str = "en-US",
         theme_preset: str = "juno_night",
         slides: list[dict[str, Any]] | None = None,
+        deck_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         resolved_title = (title or "Untitled Deck").strip() or "Untitled Deck"
         resolved_dialect = dialect if dialect in ("en-US", "en-GB") else "en-US"
@@ -940,13 +1187,14 @@ class DecksService:
             norm_slides = default_starter_slides(resolved_title)
         else:
             norm_slides = [normalize_slide(s, idx) for idx, s in enumerate(slides)]
+        norm_meta = _normalize_deck_meta(deck_meta)
 
         now = utc_now_iso()
         with self.db.transaction() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO decks (title, dialect, theme_preset, slides_json, slide_count, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO decks (title, dialect, theme_preset, slides_json, slide_count, deck_meta_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_title,
@@ -954,6 +1202,7 @@ class DecksService:
                     resolved_theme,
                     json.dumps(norm_slides, ensure_ascii=False),
                     len(norm_slides),
+                    json.dumps(norm_meta, ensure_ascii=False),
                     now,
                     now,
                 ),
@@ -969,6 +1218,7 @@ class DecksService:
         dialect: str | None = None,
         theme_preset: str | None = None,
         slides: list[dict[str, Any]] | None = None,
+        deck_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         current = self.get_deck(deck_id)
         if current is None:
@@ -983,13 +1233,14 @@ class DecksService:
                 next_slides = default_starter_slides(next_title)[:1]
         else:
             next_slides = current["slides"]
+        next_meta = _normalize_deck_meta(deck_meta) if deck_meta is not None else current.get("deck_meta", _normalize_deck_meta({}))
 
         now = utc_now_iso()
         with self.db.transaction() as conn:
             conn.execute(
                 """
                 UPDATE decks
-                SET title = ?, dialect = ?, theme_preset = ?, slides_json = ?, slide_count = ?, updated_at = ?
+                SET title = ?, dialect = ?, theme_preset = ?, slides_json = ?, slide_count = ?, deck_meta_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -998,6 +1249,7 @@ class DecksService:
                     next_theme,
                     json.dumps(next_slides, ensure_ascii=False),
                     len(next_slides),
+                    json.dumps(next_meta, ensure_ascii=False),
                     now,
                     deck_id,
                 ),
@@ -1131,6 +1383,38 @@ class DecksService:
         raw_slides = deck.get("slides") or default_starter_slides(deck["title"])
         visible_slides = [s for s in raw_slides if not bool(s.get("hidden", False))]
         slides = visible_slides or raw_slides[:1]
+        deck_meta = _normalize_deck_meta(deck.get("deck_meta"))
+        base_hf = deck_meta["headerFooter"]
+        master_cfg = deck_meta["slideMaster"]
+        meta_sections = deck_meta.get("sections") or []
+        today_str = utc_now_iso()[:10]
+        deck_title_str = str(deck.get("title") or "Untitled Deck")
+
+        # Build slideId -> active section title lookup from deck_meta.sections
+        section_starts: dict[str, str] = {
+            str(sec["startSlideId"]): str(sec["title"])
+            for sec in meta_sections
+            if isinstance(sec, dict) and sec.get("startSlideId")
+        }
+        section_by_slide_id: dict[str, str] = {}
+        active_sec_title = ""
+        for s_item in raw_slides:
+            sid = str(s_item.get("id") or "")
+            if sid in section_starts:
+                active_sec_title = section_starts[sid]
+            explicit_sec = str(s_item.get("section_name") or "").strip()
+            section_by_slide_id[sid] = explicit_sec or active_sec_title
+
+        def _resolve_local_url_path(asset_url: str) -> Path | None:
+            clean_u = _sanitize_local_asset_url(asset_url)
+            if clean_u.startswith("/media/"):
+                return self._resolve_asset_image(clean_u[len("/media/") :], "media")
+            if clean_u.startswith("/gallery/"):
+                return self._resolve_asset_image(clean_u[len("/gallery/") :], "gallery")
+            return None
+
+        master_logo_path = _resolve_local_url_path(str(master_cfg.get("logo_url") or ""))
+
         for slide_idx, slide_data in enumerate(slides, start=1):
             slide = prs.slides.add_slide(blank_layout)
             bg_info = slide_data.get("background") or {}
@@ -1144,12 +1428,51 @@ class DecksService:
             )
             bg_img_file = str(bg_info.get("image_filename") or "").strip()
             if bg_img_file:
-                bg_img_path = self._resolve_asset_image(bg_img_file, str(bg_info.get("image_src_kind") or "gallery"))
-                if bg_img_path is not None:
+                bg_path = self._resolve_asset_image(bg_img_file, "gallery") or self._resolve_asset_image(bg_img_file, "media")
+                if bg_path is not None:
                     try:
-                        slide.shapes.add_picture(
-                            str(bg_img_path), Inches(0), Inches(0), width=Inches(SLIDE_W), height=Inches(SLIDE_H)
-                        )
+                        slide.shapes.add_picture(str(bg_path), Inches(0), Inches(0), width=Inches(SLIDE_W), height=Inches(SLIDE_H))
+                    except Exception:
+                        pass
+
+            # Render Slide Master Graphics behind slide elements (unless hidden on this slide)
+            if not bool(slide_data.get("hide_master_graphics", False)):
+                bar_pos = str(master_cfg.get("accent_bar_position") or "none")
+                bar_thick_in = max(0.03, float(master_cfg.get("accent_bar_thickness_px") or 6) / 72.0)
+                bar_rgb = (
+                    RGBColor(*_hex_to_rgb_tuple(str(master_cfg["accent_bar_color"])))
+                    if master_cfg.get("accent_bar_color")
+                    else default_accent_rgb
+                )
+                if bar_pos in ("top", "bottom", "left"):
+                    if bar_pos == "top":
+                        bx, by, bw, bh = 0.0, 0.0, SLIDE_W, bar_thick_in
+                    elif bar_pos == "bottom":
+                        bx, by, bw, bh = 0.0, SLIDE_H - bar_thick_in, SLIDE_W, bar_thick_in
+                    else:
+                        bx, by, bw, bh = 0.0, 0.0, bar_thick_in, SLIDE_H
+                    bar_shp = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(bx), Inches(by), Inches(bw), Inches(bh))
+                    bar_shp.fill.solid()
+                    bar_shp.fill.fore_color.rgb = bar_rgb
+                    bar_shp.line.fill.background()
+
+                if master_logo_path is not None:
+                    try:
+                        with Image.open(master_logo_path) as im_l:
+                            lw, lh = im_l.size
+                        if lw > 0 and lh > 0:
+                            logo_h_in = max(0.22, min(0.95, float(master_cfg.get("logo_height_px") or 30) / 72.0))
+                            logo_w_in = min(2.4, logo_h_in * (lw / lh))
+                            lpos = str(master_cfg.get("logo_position") or "top_right")
+                            lx = 0.42 if lpos in ("top_left", "bottom_left") else (SLIDE_W - logo_w_in - 0.42)
+                            ly = 0.25 if lpos in ("top_left", "top_right") else (SLIDE_H - logo_h_in - 0.25)
+                            slide.shapes.add_picture(
+                                str(master_logo_path),
+                                Inches(lx),
+                                Inches(ly),
+                                width=Inches(logo_w_in),
+                                height=Inches(logo_h_in),
+                            )
                     except Exception:
                         pass
 
@@ -1200,7 +1523,81 @@ class DecksService:
                         str(el.get("filename", "")), str(el.get("src_kind", "gallery"))
                     )
                     if img_path is not None:
-                        _add_fitted_picture(slide, img_path, left, top, width, height, rotation=rotation)
+                        cshape = str(el.get("crop_shape") or "rect").lower()
+                        cfilt = str(el.get("color_filter") or "none").lower()
+                        alt_txt = str(el.get("alt_text") or "").strip()
+                        needs_pil = (cshape != "rect") or (cfilt != "none")
+                        pic_obj = None
+                        if needs_pil:
+                            try:
+                                from PIL import ImageDraw, ImageEnhance, ImageOps
+
+                                with Image.open(img_path) as im_src:
+                                    im_rgba = im_src.convert("RGBA")
+                                    iw, ih = im_rgba.size
+                                    if cfilt == "grayscale":
+                                        g = ImageOps.grayscale(im_rgba.convert("RGB")).convert("RGBA")
+                                        g.putalpha(im_rgba.getchannel("A"))
+                                        im_rgba = g
+                                    elif cfilt == "warm":
+                                        rgb = ImageEnhance.Color(im_rgba.convert("RGB")).enhance(1.25)
+                                        r_c, g_c, b_c = rgb.split()
+                                        r_c = r_c.point(lambda p: min(255, int(p * 1.08)))
+                                        b_c = b_c.point(lambda p: int(p * 0.88))
+                                        im_rgba = Image.merge("RGBA", (r_c, g_c, b_c, im_rgba.getchannel("A")))
+                                    elif cfilt == "high_contrast":
+                                        rgb = ImageEnhance.Contrast(im_rgba.convert("RGB")).enhance(1.38)
+                                        im_rgba = rgb.convert("RGBA")
+                                        im_rgba.putalpha(im_src.convert("RGBA").getchannel("A"))
+                                    elif cfilt == "soft_fade":
+                                        rgb = ImageEnhance.Contrast(im_rgba.convert("RGB")).enhance(0.84)
+                                        rgb = ImageEnhance.Brightness(rgb).enhance(1.08)
+                                        im_rgba = rgb.convert("RGBA")
+                                        im_rgba.putalpha(im_src.convert("RGBA").getchannel("A"))
+
+                                    if cshape != "rect":
+                                        mask = Image.new("L", (iw, ih), 0)
+                                        drw = ImageDraw.Draw(mask)
+                                        if cshape == "circle":
+                                            drw.ellipse((0, 0, iw - 1, ih - 1), fill=255)
+                                        elif cshape == "diamond":
+                                            drw.polygon([(iw / 2, 0), (iw - 1, ih / 2), (iw / 2, ih - 1), (0, ih / 2)], fill=255)
+                                        elif cshape == "hexagon":
+                                            drw.polygon(
+                                                [(iw * 0.25, 0), (iw * 0.75, 0), (iw - 1, ih / 2), (iw * 0.75, ih - 1), (iw * 0.25, ih - 1), (0, ih / 2)],
+                                                fill=255,
+                                            )
+                                        elif cshape == "triangle":
+                                            drw.polygon([(iw / 2, 0), (iw - 1, ih - 1), (0, ih - 1)], fill=255)
+                                        elif cshape == "pill":
+                                            rad = max(2, min(iw, ih) // 2)
+                                            drw.rounded_rectangle((0, 0, iw - 1, ih - 1), radius=rad, fill=255)
+                                        elif cshape == "rounded":
+                                            rad = max(4, min(iw, ih) // 8)
+                                            drw.rounded_rectangle((0, 0, iw - 1, ih - 1), radius=rad, fill=255)
+                                        im_rgba.putalpha(mask)
+                                    out_buf = io.BytesIO()
+                                    im_rgba.save(out_buf, format="PNG")
+                                    out_buf.seek(0)
+                                    pic_obj = slide.shapes.add_picture(
+                                        out_buf,
+                                        Inches(left),
+                                        Inches(top),
+                                        width=Inches(width),
+                                        height=Inches(height),
+                                    )
+                                    if rotation:
+                                        pic_obj.rotation = rotation
+                            except Exception:
+                                pic_obj = None
+                        if pic_obj is None:
+                            _add_fitted_picture(slide, img_path, left, top, width, height, rotation=rotation)
+                            pic_obj = slide.shapes[-1] if len(slide.shapes) > 0 else None
+                        if pic_obj is not None and alt_txt:
+                            try:
+                                pic_obj._element.nvPicPr.cNvPr.set("descr", alt_txt)
+                            except Exception:
+                                pass
 
                 elif kind == "shape":
                     s_kind = str(el.get("shape_kind", "rounded"))
@@ -1338,21 +1735,186 @@ class DecksService:
                         except Exception:
                             pass
 
-            # Slide Footer & Slide Number (Phase D3)
-            ftr_txt = str(slide_data.get("footer_text") or "").strip()
-            if ftr_txt:
-                fbox = slide.shapes.add_textbox(Inches(0.55), Inches(7.05), Inches(8.5), Inches(0.35))
-                fp = fbox.text_frame.paragraphs[0]
-                fp.text = ftr_txt
-                fp.font.size = Pt(10)
-                fp.font.color.rgb = default_muted_rgb
-            if bool(slide_data.get("show_slide_number", False)):
-                nbox = slide.shapes.add_textbox(Inches(11.8), Inches(7.05), Inches(1.0), Inches(0.35))
-                np = nbox.text_frame.paragraphs[0]
-                np.text = f"{slide_idx} / {len(slides)}"
-                np.alignment = PP_ALIGN.RIGHT
-                np.font.size = Pt(10)
-                np.font.color.rgb = default_muted_rgb
+                elif kind == "connector":
+                    try:
+                        from pptx.enum.shapes import MSO_CONNECTOR
+                        from pptx.oxml import parse_xml
+                        from pptx.oxml.ns import nsdecls
+
+                        el_by_id = {str(item.get("id") or ""): item for item in elements}
+
+                        def _port_pt(eid: str, port: str, fx: float, fy: float) -> tuple[float, float]:
+                            target = el_by_id.get(eid)
+                            if not target:
+                                return fx, fy
+                            tx = float(target.get("x", 0.0))
+                            ty = float(target.get("y", 0.0))
+                            tw = float(target.get("w", 10.0))
+                            th = float(target.get("h", 10.0))
+                            if port == "top":
+                                return tx + tw / 2.0, ty
+                            if port == "bottom":
+                                return tx + tw / 2.0, ty + th
+                            if port == "left":
+                                return tx, ty + th / 2.0
+                            return tx + tw, ty + th / 2.0
+
+                        px1, py1 = _port_pt(
+                            str(el.get("start_el_id") or ""),
+                            str(el.get("start_port") or "right"),
+                            float(el.get("x1", 20.0)),
+                            float(el.get("y1", 50.0)),
+                        )
+                        px2, py2 = _port_pt(
+                            str(el.get("end_el_id") or ""),
+                            str(el.get("end_port") or "left"),
+                            float(el.get("x2", 60.0)),
+                            float(el.get("y2", 50.0)),
+                        )
+                        cstyle = str(el.get("connector_style") or "straight").lower()
+                        conn_enum = (
+                            MSO_CONNECTOR.ELBOW
+                            if cstyle == "elbow"
+                            else MSO_CONNECTOR.CURVE
+                            if cstyle == "curved"
+                            else MSO_CONNECTOR.STRAIGHT
+                        )
+                        conn_shp = slide.shapes.add_connector(
+                            conn_enum,
+                            Inches((px1 / 100.0) * SLIDE_W),
+                            Inches((py1 / 100.0) * SLIDE_H),
+                            Inches((px2 / 100.0) * SLIDE_W),
+                            Inches((py2 / 100.0) * SLIDE_H),
+                        )
+                        conn_shp.line.color.rgb = RGBColor(
+                            *_hex_to_rgb_tuple(str(el.get("stroke") or theme["accent"]))
+                        )
+                        conn_shp.line.width = Pt(max(1.0, float(el.get("stroke_width", 3))))
+                        ln_el = conn_shp.line._get_or_add_ln()
+                        if bool(el.get("arrow_end", True)):
+                            ln_el.append(parse_xml(f'<a:tailEnd {nsdecls("a")} type="triangle" w="med" len="med"/>'))
+                        if bool(el.get("arrow_start", False)):
+                            ln_el.append(parse_xml(f'<a:headEnd {nsdecls("a")} type="triangle" w="med" len="med"/>'))
+                    except Exception:
+                        pass
+
+            # Dynamic PowerPoint-Grade Header, Footer, Date & Slide Number
+            ov_hf = slide_data.get("header_footer_override")
+            eff_hf = dict(base_hf)
+            if isinstance(ov_hf, dict):
+                eff_hf.update(ov_hf)
+
+            # Backwards-compatibility with legacy per-slide footer_text / show_slide_number
+            legacy_ftr = str(slide_data.get("footer_text") or "").strip()
+            legacy_num = bool(slide_data.get("show_slide_number", False))
+            has_modern_hf = any(str(eff_hf.get(z) or "").strip() for z in VALID_HF_ZONES) or bool(eff_hf.get("show_date")) or bool(eff_hf.get("show_slide_number"))
+            if not has_modern_hf and (legacy_ftr or legacy_num):
+                if legacy_ftr:
+                    eff_hf["footer_left"] = legacy_ftr
+                if legacy_num:
+                    eff_hf["show_slide_number"] = True
+                eff_hf["dont_show_on_title"] = False
+
+            is_title_slide = (slide_idx == 1) or (str(slide_data.get("layout") or "") == "title")
+            suppress_hf = bool(eff_hf.get("dont_show_on_title", True)) and is_title_slide
+
+            if not suppress_hf:
+                s_num_start = int(eff_hf.get("slide_num_start") or 1)
+                disp_num = s_num_start + (slide_idx - 1)
+                disp_total = max(disp_num, s_num_start + len(slides) - 1)
+                sec_label = section_by_slide_id.get(str(slide_data.get("id") or ""), "")
+                date_val = (
+                    str(eff_hf.get("fixed_date") or "").strip() or today_str
+                    if eff_hf.get("date_mode") == "fixed"
+                    else today_str
+                )
+
+                def _expand_slide_hf(raw_txt: str) -> str:
+                    if not raw_txt:
+                        return ""
+                    return (
+                        raw_txt.replace("{title}", deck_title_str)
+                        .replace("{TITLE}", deck_title_str)
+                        .replace("{section}", sec_label)
+                        .replace("{SECTION}", sec_label)
+                        .replace("{date}", date_val)
+                        .replace("{DATE}", date_val)
+                        .replace("{slide}", str(disp_num))
+                        .replace("{SLIDE}", str(disp_num))
+                        .replace("{slides}", str(disp_total))
+                        .replace("{SLIDES}", str(disp_total))
+                        .strip()
+                    )
+
+                zones: dict[str, str] = {z: _expand_slide_hf(str(eff_hf.get(z) or "")) for z in VALID_HF_ZONES}
+                raw_all = " ".join(str(eff_hf.get(z) or "") for z in VALID_HF_ZONES).lower()
+                if bool(eff_hf.get("show_date")) and "{date}" not in raw_all:
+                    dz = str(eff_hf.get("date_zone") or "footer_left")
+                    if dz in zones:
+                        zones[dz] = f"{zones[dz]}  ·  {date_val}".strip() if zones[dz] else date_val
+                if bool(eff_hf.get("show_slide_number")) and "{slide}" not in raw_all:
+                    fmt = str(eff_hf.get("slide_num_format") or "slash")
+                    if fmt == "plain":
+                        pn_str = str(disp_num)
+                    elif fmt == "slide_x_of_y":
+                        pn_str = f"Slide {disp_num} of {disp_total}"
+                    else:
+                        pn_str = f"{disp_num} / {disp_total}"
+                    sz = str(eff_hf.get("slide_num_zone") or "footer_right")
+                    if sz in zones:
+                        zones[sz] = f"{zones[sz]}  ·  {pn_str}".strip() if zones[sz] else pn_str
+
+                hf_pt = float(eff_hf.get("font_size") or 11)
+                hf_ff = str(eff_hf.get("font_family") or "").strip()
+                hf_rgb = (
+                    RGBColor(*_hex_to_rgb_tuple(str(eff_hf["color"])))
+                    if eff_hf.get("color")
+                    else default_muted_rgb
+                )
+                hdr_y_in = (float(master_cfg.get("header_y_pct") or 2.5) / 100.0) * SLIDE_H
+                ftr_y_in = (float(master_cfg.get("footer_y_pct") or 92.5) / 100.0) * SLIDE_H
+
+                def _draw_hf_band(prefix: str, y_in: float, show_div: bool, div_below: bool) -> None:
+                    zl, zc, zr = zones[f"{prefix}_left"], zones[f"{prefix}_center"], zones[f"{prefix}_right"]
+                    if not (zl or zc or zr):
+                        return
+                    margin_x = 0.52
+                    slot_w = (SLIDE_W - margin_x * 2) / 3.0
+                    band_h = 0.34
+                    for idx_s, (txt, al) in enumerate(((zl, PP_ALIGN.LEFT), (zc, PP_ALIGN.CENTER), (zr, PP_ALIGN.RIGHT))):
+                        if not txt:
+                            continue
+                        tb = slide.shapes.add_textbox(
+                            Inches(margin_x + idx_s * slot_w),
+                            Inches(y_in),
+                            Inches(slot_w),
+                            Inches(band_h),
+                        )
+                        tf_hf = tb.text_frame
+                        tf_hf.word_wrap = False
+                        p_hf = tf_hf.paragraphs[0]
+                        p_hf.alignment = al
+                        r_hf = p_hf.add_run()
+                        r_hf.text = txt
+                        r_hf.font.size = Pt(hf_pt)
+                        r_hf.font.color.rgb = hf_rgb
+                        if hf_ff:
+                            r_hf.font.name = hf_ff
+                    if show_div:
+                        dy = (y_in + band_h + 0.02) if div_below else max(0.1, y_in - 0.05)
+                        rule_shp = slide.shapes.add_shape(
+                            MSO_SHAPE.RECTANGLE,
+                            Inches(margin_x),
+                            Inches(dy),
+                            Inches(SLIDE_W - margin_x * 2),
+                            Inches(0.015),
+                        )
+                        rule_shp.fill.solid()
+                        rule_shp.fill.fore_color.rgb = hf_rgb
+                        rule_shp.line.fill.background()
+
+                _draw_hf_band("header", hdr_y_in, bool(eff_hf.get("header_divider")), True)
+                _draw_hf_band("footer", ftr_y_in, bool(eff_hf.get("footer_divider")), False)
 
             # Speaker notes
             notes_text = (slide_data.get("notes") or "").strip()

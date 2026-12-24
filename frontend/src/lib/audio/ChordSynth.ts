@@ -168,6 +168,97 @@ export function endRhymeKey(lineText: string): string {
   return m ? m[0] : w.slice(-2);
 }
 
+export interface ProgressionPreset {
+  id: string;
+  label: string;
+  roman: string[];
+}
+
+export const KEY_PROGRESSIONS: ProgressionPreset[] = [
+  { id: 'pop', label: 'I–V–vi–IV', roman: ['I', 'V', 'vi', 'IV'] },
+  { id: 'axis', label: 'vi–IV–I–V', roman: ['vi', 'IV', 'I', 'V'] },
+  { id: 'jazz', label: 'ii–V–I', roman: ['ii', 'V', 'I'] },
+  { id: 'blues', label: 'I–IV–V', roman: ['I', 'IV', 'V'] },
+  { id: 'fifties', label: 'I–vi–IV–V', roman: ['I', 'vi', 'IV', 'V'] },
+  { id: 'minor_anthem', label: 'i–VI–III–VII', roman: ['i', 'VI', 'III', 'VII'] }
+];
+
+const ROMAN_INTERVAL: Record<string, { semi: number; minor: boolean }> = {
+  I: { semi: 0, minor: false },
+  i: { semi: 0, minor: true },
+  II: { semi: 2, minor: false },
+  ii: { semi: 2, minor: true },
+  III: { semi: 3, minor: false },
+  iii: { semi: 4, minor: true },
+  IV: { semi: 5, minor: false },
+  iv: { semi: 5, minor: true },
+  V: { semi: 7, minor: false },
+  v: { semi: 7, minor: true },
+  VI: { semi: 8, minor: false },
+  vi: { semi: 9, minor: true },
+  VII: { semi: 10, minor: false },
+  vii: { semi: 11, minor: true }
+};
+
+/** Realize a Roman-numeral progression (`['I', 'V', 'vi', 'IV']`) in any key (`C`, `G`, `Am`, `F#`, `Bb`). */
+export function buildProgressionForKey(keySig: string, roman: string[]): string[] {
+  const m = /^([A-G](?:#|b)?)(m)?/i.exec((keySig || 'C').trim());
+  const rootName = m ? m[1][0].toUpperCase() + (m[1][1] || '') : 'C';
+  const rootPc = FLAT_TO_SHARP[rootName] ?? 0;
+  return roman.map((deg) => {
+    const spec = ROMAN_INTERVAL[deg] ?? { semi: 0, minor: false };
+    const note = SHARP_NOTES[(rootPc + spec.semi) % 12];
+    return spec.minor ? `${note}m` : note;
+  });
+}
+
+/** Format a song cleanly into standard offline ChordPro (`.cho`) text. */
+export function formatChordPro(song: {
+  title: string;
+  artist: string;
+  key_sig: string;
+  bpm: number;
+  capo: number;
+  sections: Array<{
+    label: string;
+    lines: Array<{ text: string; alternates: string[]; active_alt: number }>;
+  }>;
+}): string {
+  const out: string[] = [];
+  out.push(`{title: ${(song.title || 'Untitled Song').trim()}}`);
+  if (song.artist?.trim()) out.push(`{artist: ${song.artist.trim()}}`);
+  out.push(`{key: ${(song.key_sig || 'C').trim()}}`);
+  out.push(`{tempo: ${Math.max(40, Math.min(240, Math.round(song.bpm || 92)))}}`);
+  if ((song.capo || 0) > 0) out.push(`{capo: ${Math.round(song.capo)}}`);
+  out.push('');
+
+  for (const sec of song.sections) {
+    const lbl = (sec.label || 'Section').trim();
+    const low = lbl.toLowerCase();
+    const isChorus = low.includes('chorus') && !low.includes('pre');
+    const isVerse = low.includes('verse');
+    const isBridge = low.includes('bridge');
+    if (isChorus) out.push(`{start_of_chorus: ${lbl}}`);
+    else if (isVerse) out.push(`{start_of_verse: ${lbl}}`);
+    else if (isBridge) out.push(`{start_of_bridge: ${lbl}}`);
+    else out.push(`{comment: ${lbl}}`);
+
+    for (const ln of sec.lines) {
+      const txt =
+        ln.active_alt >= 0 && ln.active_alt < ln.alternates.length
+          ? ln.alternates[ln.active_alt]
+          : ln.text;
+      out.push(txt || '');
+    }
+
+    if (isChorus) out.push('{end_of_chorus}');
+    else if (isVerse) out.push('{end_of_verse}');
+    else if (isBridge) out.push('{end_of_bridge}');
+    out.push('');
+  }
+  return out.join('\n').trimEnd() + '\n';
+}
+
 export class ChordSynth {
   private ctx: AudioContext | null = null;
   private activeOscs = new Set<OscillatorNode>();
@@ -252,6 +343,37 @@ export class ChordSynth {
       osc.stop(t0 + 1.4);
       osc2.stop(t0 + 1.4);
     });
+  }
+
+  /** Crisp Web Audio metronome woodblock click (accented downbeat on Beat 1). */
+  playMetronomeClick(accent: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime + 0.004;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = accent ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(accent ? 1240 : 820, now);
+    osc.frequency.exponentialRampToValueAtTime(accent ? 540 : 420, now + 0.032);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(accent ? 0.24 : 0.13, now + 0.003);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + 0.048);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    this.activeOscs.add(osc);
+    osc.onended = () => {
+      this.activeOscs.delete(osc);
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+    osc.start(now);
+    osc.stop(now + 0.055);
   }
 
   stop(): void {

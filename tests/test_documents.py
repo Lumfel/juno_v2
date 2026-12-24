@@ -562,3 +562,551 @@ def test_word_header_footer_full_parity_and_docx_export(tmp_path: Path):
     assert imp_hf["different_odd_even"] is True
     assert "Cover Header" in imp_hf["first_header_left"]
     assert "Even Running Head" in imp_hf["even_header_left"]
+
+
+def test_word_rich_header_footer_styleref_logo_sanitization_and_docx(tmp_path: Path):
+    """Phase 1: Rich multi-line HTML HF slots, strict XSS/CSS sanitization, logo embed + cleanup, & OOXML STYLEREF."""
+    from PIL import Image
+
+    media_dir = tmp_path / "media"
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "hf_rich.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=media_dir,
+    )
+    client = TestClient(app)
+
+    # 1. Upload a local PNG logo into media/
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 60), color=(37, 99, 235)).save(buf, format="PNG")
+    r_logo = client.post("/api/documents/media", files={"file": ("brand_logo.png", buf.getvalue(), "image/png")})
+    assert r_logo.status_code == 201
+    logo_url = r_logo.json()["media"]["url"]
+    logo_fname = r_logo.json()["media"]["filename"]
+    assert (media_dir / logo_fname).is_file()
+
+    # 2. Save rich multi-line HTML with XSS injection attempts + dynamic STYLEREF/metadata fields + logo + tint
+    r_doc = client.post(
+        "/api/documents",
+        json={
+            "title": "Thesis Monograph",
+            "content_html": "<h1>Chapter One</h1><p>Word count test sentence here.</p>",
+            "header_footer": {
+                "header_left": '<b><span style="color: #1f4e79; font-size: 13pt">{chapter}</span></b><br /><i onclick="alert(1)">{heading}</i><script>alert(1)</script>',
+                "header_right": '<span style="color: #64748b; background: url(https://evil.example/x.png)">{author} · {date}</span>',
+                "footer_left": "Words: {wordcount}",
+                "footer_right": "Page {page} of {pages}",
+                "author": "Dr. Clara Reyes",
+                "header_border": True,
+                "header_bg_tint": "#e2e8f0",
+                "header_logo_url": logo_url,
+                "header_logo_height_px": 40,
+                "header_logo_align": "left",
+                "footer_logo_url": "https://evil.example/tracker.png",  # must be rejected!
+                "font_family": "Georgia; background: url(x)",  # CSS injection stripped!
+            },
+        },
+    )
+    assert r_doc.status_code == 201
+    doc = r_doc.json()["document"]
+    hf = doc["header_footer"]
+
+    # Sanitization checks
+    assert "<script" not in hf["header_left"].lower()
+    assert "onclick" not in hf["header_left"].lower()
+    assert "<b>" in hf["header_left"]
+    assert "#1f4e79" in hf["header_left"].lower()
+    assert "url(" not in hf["header_right"].lower()
+    assert hf["header_logo_url"] == logo_url
+    assert hf["footer_logo_url"] == ""
+    assert ";" not in hf["font_family"]
+    assert "url(" not in hf["font_family"].lower()
+
+    # 3. Export .docx and verify rich runs, embedded logo drawing, shading tint, and STYLEREF / NUMWORDS fields
+    r_docx = client.get(f"/api/documents/{doc['id']}/export?format=docx")
+    assert r_docx.status_code == 200
+    parsed = DocxDocument(io.BytesIO(r_docx.content))
+    sec = parsed.sections[0]
+    hdr_xml = sec.header.paragraphs[0]._p.xml
+    ftr_xml = sec.footer.paragraphs[0]._p.xml
+
+    assert 'STYLEREF "Heading 1"' in hdr_xml
+    assert 'STYLEREF "Heading 2"' in hdr_xml
+    assert "Dr. Clara Reyes" in sec.header.paragraphs[0].text
+    assert "1F4E79" in hdr_xml.upper()  # rich run color preserved
+    assert "E2E8F0" in hdr_xml.upper()  # Executive Band tint shading preserved
+    assert "<w:drawing>" in hdr_xml or "blip" in hdr_xml  # embedded logo picture in header!
+    assert "NUMWORDS" in ftr_xml
+    assert "PAGE" in ftr_xml
+    assert "NUMPAGES" in ftr_xml
+
+    # 4. Clearing the header logo cleans up the unreferenced media file
+    r_clear = client.patch(
+        f"/api/documents/{doc['id']}",
+        json={"header_footer": {**hf, "header_logo_url": ""}},
+    )
+    assert r_clear.status_code == 200
+    assert not (media_dir / logo_fname).exists()
+
+
+def test_word_section_breaks_link_to_previous_roman_arabic_and_mixed_orientation_docx(tmp_path: Path):
+    """Phase 3: Next Page & Continuous section breaks, Link to Previous, Roman->Arabic numbering, & mixed Portrait/Landscape."""
+    from docx.enum.section import WD_SECTION
+
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "word_sections_p3.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=tmp_path / "media",
+    )
+    client = TestClient(app)
+
+    html = (
+        "<h1>Preface</h1>"
+        "<p>Front matter in Portrait with lowercase Roman numerals.</p>"
+        '<div class="doc-section-break" data-section-id="sec_2" data-break-type="next_page" contenteditable="false">'
+        "─── Section Break (Next Page) ───"
+        "</div>"
+        "<h1>Chapter Two</h1>"
+        "<p>Wide table section in Landscape, 2 columns, restarting at page 1.</p>"
+        '<div class="doc-section-break" data-section-id="sec_3" data-break-type="continuous" contenteditable="false">'
+        "─── Section Break (Continuous) ───"
+        "</div>"
+        "<p>Closing continuous section linked to previous header.</p>"
+    )
+
+    sections_payload = [
+        {
+            "id": "sec_1",
+            "break_type": "next_page",
+            "orientation": "portrait",
+            "columns": 1,
+            "page_num_format": "roman_lower",
+            "page_num_start": 1,
+            "link_header_prev": False,
+            "link_footer_prev": False,
+            "header_footer": {
+                "header_left": "Front Matter",
+                "footer_right": "{page}",
+                "show_page_numbers": True,
+                "page_num_format": "roman_lower",
+                "page_num_start": 1,
+            },
+        },
+        {
+            "id": "sec_2",
+            "break_type": "next_page",
+            "orientation": "landscape",
+            "columns": 2,
+            "page_num_format": "plain",
+            "page_num_start": 1,
+            "link_header_prev": False,
+            "link_footer_prev": True,
+            "header_footer": {
+                "header_left": "Chapter Two Landscape",
+                "footer_right": "{page}",
+                "show_page_numbers": True,
+                "page_num_format": "plain",
+                "page_num_start": 1,
+            },
+        },
+        {
+            "id": "sec_3",
+            "break_type": "continuous",
+            "orientation": "portrait",
+            "columns": 1,
+            "page_num_format": "plain",
+            "page_num_start": None,
+            "link_header_prev": True,
+            "link_footer_prev": True,
+        },
+    ]
+
+    r_create = client.post(
+        "/api/documents",
+        json={
+            "title": "Multi-Section Thesis",
+            "page_size": "letter",
+            "orientation": "portrait",
+            "content_html": html,
+            "header_footer": sections_payload[0]["header_footer"],
+            "sections": sections_payload,
+        },
+    )
+    assert r_create.status_code == 201
+    doc = r_create.json()["document"]
+    assert len(doc["sections"]) == 3
+    assert doc["sections"][0]["page_num_format"] == "roman_lower"
+    assert doc["sections"][1]["orientation"] == "landscape"
+    assert doc["sections"][1]["columns"] == 2
+    assert doc["sections"][1]["link_header_prev"] is False
+    assert doc["sections"][1]["link_footer_prev"] is True
+    assert doc["sections"][2]["break_type"] == "continuous"
+    assert doc["sections"][2]["link_header_prev"] is True
+    assert 'data-section-id="sec_2"' in doc["content_html"]
+    assert 'data-break-type="continuous"' in doc["content_html"]
+
+    # Standalone HTML export must hide/strip editor section-break markers
+    r_html = client.get(f"/api/documents/{doc['id']}/export?format=html")
+    assert r_html.status_code == 200
+    assert "Section Break (Next Page)" not in r_html.text
+    assert "doc-section-break" not in r_html.text
+
+    # Export .docx and verify real OOXML <w:sectPr> breaks, mixed orientation, columns, Roman->Arabic, & Link to Previous
+    r_docx = client.get(f"/api/documents/{doc['id']}/export?format=docx")
+    assert r_docx.status_code == 200
+    parsed = DocxDocument(io.BytesIO(r_docx.content))
+
+    all_para_text = "\n".join(p.text for p in parsed.paragraphs)
+    assert "Section Break (Next Page)" not in all_para_text
+    assert "Section Break (Continuous)" not in all_para_text
+    assert "Front matter in Portrait" in all_para_text
+    assert "Wide table section in Landscape" in all_para_text
+
+    assert len(parsed.sections) == 3
+    s0, s1, s2 = parsed.sections
+
+    # Section 1: Portrait, lowerRoman, independent header "Front Matter"
+    assert s0.page_width < s0.page_height
+    assert 'w:fmt="lowerRoman"' in s0._sectPr.xml
+    assert "Front Matter" in s0.header.paragraphs[0].text
+
+    # Section 2: Next Page, Landscape, 2 columns, restart at 1 decimal, unlinked header, linked footer
+    assert s1.start_type == WD_SECTION.NEW_PAGE
+    assert s1.page_width > s1.page_height
+    assert 'w:num="2"' in s1._sectPr.xml
+    assert 'w:start="1"' in s1._sectPr.xml
+    assert 'w:fmt="decimal"' in s1._sectPr.xml
+    assert s1.header.is_linked_to_previous is False
+    assert "Chapter Two Landscape" in s1.header.paragraphs[0].text
+    assert s1.footer.is_linked_to_previous is True
+
+    # Section 3: Continuous break, back to Portrait, linked header & footer
+    assert s2.start_type == WD_SECTION.CONTINUOUS
+    assert s2.page_width < s2.page_height
+    assert s2.header.is_linked_to_previous is True
+    assert s2.footer.is_linked_to_previous is True
+
+
+def test_word_phase4_ruler_tabs_style_sets_image_wrap_crop_and_captions_docx(tmp_path: Path):
+    """Phase 4: Interactive ruler indents + tab stops, Live Style Sets, image wrap/crop, & Figure/Table captions + LOF."""
+    from PIL import Image
+
+    media_dir = tmp_path / "media"
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "word_p4.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=media_dir,
+    )
+    client = TestClient(app)
+
+    # 1. Upload 200x100 PNG image to verify non-destructive crop in .docx
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 100), color=(16, 185, 129)).save(buf, format="PNG")
+    r_m = client.post("/api/documents/media", files={"file": ("diagram.png", buf.getvalue(), "image/png")})
+    assert r_m.status_code == 201
+    media_url = r_m.json()["media"]["url"]
+    media_fname = r_m.json()["media"]["filename"]
+
+    rich_html = (
+        '<div class="juno-toc juno-lof" data-juno-lof="true">'
+        '<div class="juno-toc-head"><strong>List of Figures &amp; Tables</strong></div>'
+        '<p class="juno-lof-item"><a class="juno-lof-link" href="#cap-cap_f_1">Figure 1: Cropped chart</a></p>'
+        "</div>"
+        "<h1>Styled Heading One</h1>"
+        "<h3>Styled Heading Three</h3>"
+        '<p data-p-left="0.25" data-p-first="0" data-p-hang="0.5" data-p-right="0.2" '
+        'data-p-tabs="1.5:left,3.25:center,5.5:right">'
+        'ColA<span class="doc-tab" data-tab-align="left" style="min-width:48px">\u2003</span>ColB</p>'
+        f'<figure data-wrap="square_right" data-align="right">'
+        f'<img src="{media_url}" alt="Chart" data-w="45" data-crop="10,20,10,20" '
+        'style="width:100%; clip-path: inset(10% 20% 10% 20%);" />'
+        '<figcaption data-caption-kind="figure" data-caption-id="cap_f_1" data-caption-num="1">'
+        "<strong>Figure 1:</strong> Cropped chart</figcaption></figure>"
+        '<p style="clip-path: url(https://evil.example/a.svg)">Evil clip-path stripped</p>'
+    )
+
+    r_create = client.post(
+        "/api/documents",
+        json={
+            "title": "Phase 4 Master Doc",
+            "content_html": rich_html,
+            "indents": {
+                "first_line_in": 0.0,
+                "hanging_in": 0.0,
+                "left_in": 0.0,
+                "right_in": 0.0,
+                "tab_stops": [
+                    {"pos_in": 1.5, "align": "left"},
+                    {"pos_in": 3.25, "align": "center"},
+                ],
+            },
+            "styles": {
+                "h1": {
+                    "font_family": "Georgia; background: url(x)",  # injection stripped
+                    "font_size_pt": 26,
+                    "color": "#1e3a8a",
+                    "bold": True,
+                },
+                "h3": {
+                    "font_family": "Calibri",
+                    "font_size_pt": 13.5,
+                    "color": "#0f766e",
+                    "italic": True,
+                },
+            },
+        },
+    )
+    assert r_create.status_code == 201
+    doc = r_create.json()["document"]
+
+    # Verify Style Set persistence & sanitization
+    assert doc["styles"]["h1"]["font_size_pt"] == 26.0
+    assert doc["styles"]["h1"]["color"] == "#1e3a8a"
+    assert ";" not in doc["styles"]["h1"]["font_family"]
+    assert "url(" not in doc["styles"]["h1"]["font_family"].lower()
+    assert doc["styles"]["h3"]["italic"] is True
+
+    # Verify tab_stops persistence
+    assert len(doc["indents"]["tab_stops"]) == 2
+    assert doc["indents"]["tab_stops"][1]["align"] == "center"
+
+    # Verify HTML sanitizer kept valid inset() crop, wrap, captions, LOF, & stripped malicious clip-path: url(...)
+    assert 'data-wrap="square_right"' in doc["content_html"]
+    assert 'data-crop="10,20,10,20"' in doc["content_html"]
+    assert "inset(10% 20% 10% 20%)" in doc["content_html"]
+    assert 'data-juno-lof="true"' in doc["content_html"]
+    assert 'data-p-tabs="1.5:left,3.25:center,5.5:right"' in doc["content_html"]
+    assert "evil.example" not in doc["content_html"]
+
+    # Export .docx and verify OOXML tabs, hanging indent, Style Sets, & non-destructive cropped image
+    r_docx = client.get(f"/api/documents/{doc['id']}/export?format=docx")
+    assert r_docx.status_code == 200
+    parsed = DocxDocument(io.BytesIO(r_docx.content))
+
+    # Original file on disk must remain 200x100 (non-destructive crop!)
+    with Image.open(media_dir / media_fname) as orig_im:
+        assert orig_im.size == (200, 100)
+
+    # Embedded cropped image in .docx should be 120x80 (cropped 20% left/right, 10% top/bottom)
+    assert len(parsed.inline_shapes) == 1
+    blip_rid = parsed.inline_shapes[0]._inline.graphic.graphicData.pic.blipFill.blip.embed
+    embedded_blob = parsed.part.related_parts[blip_rid].blob
+    with Image.open(io.BytesIO(embedded_blob)) as emb_im:
+        assert emb_im.size == (120, 80)
+
+    # Style Set propagated to H1 and H3 runs
+    h1_p = next(p for p in parsed.paragraphs if "Styled Heading One" in p.text)
+    assert h1_p.runs[0].font.size is not None and round(h1_p.runs[0].font.size.pt) == 26
+    assert str(h1_p.runs[0].font.color.rgb).upper() == "1E3A8A"
+    h3_p = next(p for p in parsed.paragraphs if "Styled Heading Three" in p.text)
+    assert h3_p.runs[0].italic is True
+    assert str(h3_p.runs[0].font.color.rgb).upper() == "0F766E"
+
+    # Per-paragraph hanging indent + OOXML <w:tabs> exported
+    tab_p = next(p for p in parsed.paragraphs if "ColA" in p.text and "ColB" in p.text)
+    assert "\t" in tab_p.text
+    assert tab_p.paragraph_format.first_line_indent is not None
+    assert abs(tab_p.paragraph_format.first_line_indent.inches - (-0.5)) < 0.05
+    assert 'w:val="center"' in tab_p._p.xml
+    assert 'w:val="right"' in tab_p._p.xml
+
+    # Caption survived into .docx
+    assert any("Figure 1:" in p.text and "Cropped chart" in p.text for p in parsed.paragraphs)
+
+
+def test_word_phase6_track_changes_sanitization_and_docx_export_modes(tmp_path: Path):
+    """Phase 6: <ins class="doc-ins"> / <del class="doc-del"> sanitization & accept/reject/markup .docx export."""
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "word_p6_tc.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=tmp_path / "media",
+    )
+    client = TestClient(app)
+
+    html_tc = (
+        '<p>We should '
+        '<del class="doc-del" data-author="Bob" data-ts="2026-12-24T10:00:00Z" onclick="alert(1)">delay</del>'
+        '<ins class="doc-ins" data-author="Alice" data-ts="2026-12-24T10:01:00Z">accelerate</ins>'
+        ' the launch.</p>'
+    )
+    r_create = client.post(
+        "/api/documents",
+        json={"title": "Redline Contract", "content_html": html_tc},
+    )
+    assert r_create.status_code == 201
+    doc = r_create.json()["document"]
+
+    # Strict sanitizer preserves <ins>/<del> + data-author/data-ts while stripping onclick
+    assert '<ins class="doc-ins"' in doc["content_html"]
+    assert '<del class="doc-del"' in doc["content_html"]
+    assert 'data-author="Alice"' in doc["content_html"]
+    assert 'data-author="Bob"' in doc["content_html"]
+    assert "onclick" not in doc["content_html"].lower()
+
+    # 1. track_mode=accept -> clean final document ("accelerate", no "delay")
+    r_acc = client.get(f"/api/documents/{doc['id']}/export?format=docx&track_mode=accept")
+    assert r_acc.status_code == 200
+    p_acc = DocxDocument(io.BytesIO(r_acc.content))
+    txt_acc = "\n".join(p.text for p in p_acc.paragraphs)
+    assert "accelerate" in txt_acc
+    assert "delay" not in txt_acc
+
+    # 2. track_mode=reject -> original document ("delay", no "accelerate")
+    r_rej = client.get(f"/api/documents/{doc['id']}/export?format=docx&track_mode=reject")
+    assert r_rej.status_code == 200
+    p_rej = DocxDocument(io.BytesIO(r_rej.content))
+    txt_rej = "\n".join(p.text for p in p_rej.paragraphs)
+    assert "delay" in txt_rej
+    assert "accelerate" not in txt_rej
+
+    # 3. track_mode=markup -> redline .docx with green underlined insertion & red strikethrough deletion
+    r_mk = client.get(f"/api/documents/{doc['id']}/export?format=docx&track_mode=markup")
+    assert r_mk.status_code == 200
+    p_mk = DocxDocument(io.BytesIO(r_mk.content))
+    all_runs = [r for p in p_mk.paragraphs for r in p.runs]
+    ins_run = next(r for r in all_runs if "accelerate" in r.text)
+    del_run = next(r for r in all_runs if "delay" in r.text)
+    assert ins_run.underline is True
+    assert str(ins_run.font.color.rgb).upper() == "059669"
+    assert del_run.font.strike is True
+    assert str(del_run.font.color.rgb).upper() == "DC2626"
+
+
+def test_word_phase7_pagination_mirror_gutter_table_repeat_and_mail_merge(tmp_path: Path):
+    """Phase 7: Keep w/ Next, Keep Lines, Widow/Orphan, Mirror+Gutter margins, Table Repeat Header+Formula, & CSV Mail Merge."""
+    import zipfile
+
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "word_p7.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=tmp_path / "media",
+    )
+    client = TestClient(app)
+
+    tpl_html = (
+        '<h1 data-keep-next="true">Invitation for {{name}}</h1>'
+        '<p data-keep-lines="true" data-widow-ctrl="true">Balance due: {{amount}}.</p>'
+        '<table data-repeat-header="true">'
+        "<thead><tr><th>Item</th><th>Qty</th></tr></thead>"
+        "<tbody>"
+        "<tr><td>Widget</td><td>10</td></tr>"
+        '<tr><td>Total</td><td data-formula="=SUM(ABOVE)">10</td></tr>'
+        '<tr><td>Bad</td><td data-formula="=EXEC(1)">0</td></tr>'
+        "</tbody></table>"
+    )
+
+    r_create = client.post(
+        "/api/documents",
+        json={
+            "title": "Bound Letter",
+            "content_html": tpl_html,
+            "margins": "custom",
+            "custom_margins": {
+                "top_in": 1.0,
+                "bottom_in": 1.0,
+                "left_in": 1.0,
+                "right_in": 0.75,
+                "mirror_margins": True,
+                "gutter_in": 0.5,
+            },
+        },
+    )
+    assert r_create.status_code == 201
+    doc = r_create.json()["document"]
+
+    # Verify custom_margins persistence + strict attribute sanitization
+    assert doc["custom_margins"]["mirror_margins"] is True
+    assert abs(doc["custom_margins"]["gutter_in"] - 0.5) < 0.01
+    assert 'data-keep-next="true"' in doc["content_html"]
+    assert 'data-keep-lines="true"' in doc["content_html"]
+    assert 'data-widow-ctrl="true"' in doc["content_html"]
+    assert 'data-repeat-header="true"' in doc["content_html"]
+    assert 'data-formula="=SUM(ABOVE)"' in doc["content_html"]
+    assert "EXEC(" not in doc["content_html"]
+
+    # Export .docx and inspect pagination controls, mirrorMargins, gutter, and tblHeader
+    r_docx = client.get(f"/api/documents/{doc['id']}/export?format=docx")
+    assert r_docx.status_code == 200
+    parsed = DocxDocument(io.BytesIO(r_docx.content))
+    assert "mirrorMargins" in parsed.settings.element.xml
+    assert parsed.sections[0].gutter is not None
+    assert abs(parsed.sections[0].gutter.inches - 0.5) < 0.05
+
+    h1_p = next(p for p in parsed.paragraphs if "Invitation for" in p.text)
+    assert h1_p.paragraph_format.keep_with_next is True
+    body_p = next(p for p in parsed.paragraphs if "Balance due" in p.text)
+    assert body_p.paragraph_format.keep_together is True
+    assert body_p.paragraph_format.widow_control is True
+    assert len(parsed.tables) == 1
+    assert "tblHeader" in parsed.tables[0].rows[0]._tr.xml
+
+    # Offline CSV Mail Merge -> individual .docx zip (with XSS payload sanitized!)
+    rows = [
+        {"name": "Alice Reyes", "amount": "$250"},
+        {"name": "<script>alert(1)</script>Bob", "amount": "$400"},
+    ]
+    r_zip = client.post(
+        f"/api/documents/{doc['id']}/mail-merge",
+        json={"rows": rows, "output_format": "docx_zip", "filename_column": "name"},
+    )
+    assert r_zip.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
+        names = zf.namelist()
+        assert len(names) == 2
+        d1 = DocxDocument(io.BytesIO(zf.read(names[0])))
+        t1 = "\n".join(p.text for p in d1.paragraphs)
+        assert "Alice Reyes" in t1 and "$250" in t1
+        d2 = DocxDocument(io.BytesIO(zf.read(names[1])))
+        t2 = "\n".join(p.text for p in d2.paragraphs)
+        assert "Bob" in t2 and "$400" in t2
+
+    # Offline CSV Mail Merge -> combined printable HTML pack (escaped XSS + page break)
+    r_pack = client.post(
+        f"/api/documents/{doc['id']}/mail-merge",
+        json={"rows": rows, "output_format": "html_pack"},
+    )
+    assert r_pack.status_code == 200
+    assert "Alice Reyes" in r_pack.text
+    assert "break-before: page" in r_pack.text
+    assert "<script>" not in r_pack.text.lower()
+
+
+def test_word_phase9_storyboard_mention_span_sanitization(tmp_path: Path):
+    """Phase 9: Safe Storyboard @mention span attributes survive sanitization while malicious payloads are stripped."""
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "word_p9.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=tmp_path / "media",
+    )
+    client = TestClient(app)
+
+    html_mentions = (
+        '<p>Earlier, '
+        '<span class="word-sb-mention" data-sb-node-id="sc_hero_1" title="Character: Aria">@Aria</span> '
+        'met '
+        '<span class="word-sb-mention" data-sb-node-id="bad&quot; onclick=alert(1)" title="Bad">@Evil</span>.'
+        '</p>'
+    )
+    r = client.post(
+        "/api/documents",
+        json={"title": "Phase 9 Cross-Ref", "content_html": html_mentions},
+    )
+    assert r.status_code == 201
+    saved_html = r.json()["document"]["content_html"]
+    assert 'data-sb-node-id="sc_hero_1"' in saved_html
+    assert 'title="Character: Aria"' in saved_html
+    assert "onclick" not in saved_html.lower()
+    assert "alert(1)" not in saved_html.lower()
+

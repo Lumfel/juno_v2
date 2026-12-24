@@ -21,37 +21,50 @@
     type SlidesRibbonTab,
     type TransitionEasing
   } from './slides/SlidesRibbon.svelte';
+  import AnimationTimelinePane from './slides/AnimationTimelinePane.svelte';
+  import AccessibilityCheckerModal, { type A11yIssue } from './slides/AccessibilityCheckerModal.svelte';
+  import CustomShowsModal from './slides/CustomShowsModal.svelte';
+  import HandoutPrintModal, { type SlidePrintLayout } from './slides/HandoutPrintModal.svelte';
   import SpeakerNotesDrawer from './slides/SpeakerNotesDrawer.svelte';
   import EquationInsertModal from './slides/EquationInsertModal.svelte';
   import ImageCropModal from './slides/ImageCropModal.svelte';
   import MediaEmbedModal from './slides/MediaEmbedModal.svelte';
   import PresenterViewOverlay from './slides/PresenterViewOverlay.svelte';
+  import SlideHeaderFooterModal from './slides/SlideHeaderFooterModal.svelte';
+  import SlideMasterBar from './slides/SlideMasterBar.svelte';
   import SlideRulers from './slides/SlideRulers.svelte';
   import SlideStageEnhancer from './slides/SlideStageEnhancer.svelte';
   import {
     ANIM_PRESETS,
     ANIM_PRESET_MAP,
+    defaultSlideHeaderFooter,
+    defaultSlideMaster,
     deleteOfflineMediaBlob,
     emptyDeckMeta,
     hasNonEmptyCrop,
     loadDeckMeta,
+    resolveEffectiveSlideHf,
     resolveElementAnim,
+    resolveSlideSectionName,
     saveDeckMeta,
     type DeckExtendedMeta,
     type ElementAnimConfig,
     type ExtendedAnimPreset,
     type ImageCropRect,
+    type MotionPathConfig,
+    type MotionPathKind,
     type SlideMediaItem,
     type SlideSectionDivider
   } from './slides/slideMeta';
   import { computeCardAnchor } from '../lib/grammarHighlight';
-  import { sanitizeCssColor } from '../lib/sanitizeHtml';
+  import { escapeHtml, isSafeLocalImgSrc, sanitizeCssColor } from '../lib/sanitizeHtml';
   import { THEMES as JUNO_THEMES, type ThemeKey } from '../lib/themes';
   import {
     addPersonalDictionaryWord,
     checkGrammar,
     convertDialect,
     createDeck,
+    createDocument,
     deleteDeck,
     getDeckExportUrl,
     getGallery,
@@ -61,18 +74,28 @@
     updateDeck,
     uploadDocumentMedia,
     type ChartKind,
+    type ConnectorPort,
+    type ConnectorStyle,
     type DeckThemePreset,
     type DeckThemeSpec,
     type DialectCode,
     type GalleryItem,
     type GrammarCheckResult,
     type GrammarFinding,
+    type ImageColorFilter,
+    type ImageCropShape,
     type LangCode,
+    type MergedSvgPath,
     type ShapeKind,
+    type ShapeMergeOp,
+    type SlideCustomShow,
     type SlideData,
     type SlideDeck,
     type SlideElement,
+    type SlideHeaderFooterConfig,
+    type SlideHfZone,
     type SlideLayout,
+    type SlideMasterConfig,
     type SlideTransition,
     type TranslationResult
   } from '../lib/bridge';
@@ -213,6 +236,9 @@
   let showEquationModal = $state(false);
   let showMediaModal = $state(false);
   let showWebEmbedModal = $state(false);
+  let showAccessibilityModal = $state(false);
+  let showHandoutPrintModal = $state(false);
+  let printLayout = $state<SlidePrintLayout>('full_slide');
   let showSlidesIconPicker = $state(false);
   let showSlidesQuickInsert = $state(false);
   let slidesQuickInsertPos = $state({ x: 360, y: 190 });
@@ -648,6 +674,15 @@
   let hlCanvasEl = $state<HTMLCanvasElement | null>(null);
   let hlDrawing = false;
   let deckMeta = $state<DeckExtendedMeta>(emptyDeckMeta());
+  let showHeaderFooterModal = $state(false);
+  let slideMasterMode = $state(false);
+  let connectorTool = $state<ConnectorStyle | null>(null);
+  let showAnimationPane = $state(false);
+  let playingAnimElId = $state<string | null>(null);
+  let showCustomShowsModal = $state(false);
+  let activeCustomShow = $state<SlideCustomShow | null>(null);
+  let galleryPickTarget = $state<'slide' | 'master_logo'>('slide');
+  let masterLogoInputEl = $state<HTMLInputElement | null>(null);
   let selectedMediaId = $state<string | null>(null);
   let elementGroups = $state<Record<string, string[]>>({});
   let formatPainterStyle = $state<Partial<SlideElement> | null>(null);
@@ -896,15 +931,19 @@
         ? { x: selectedMedia.x, y: selectedMedia.y, w: selectedMedia.w, h: selectedMedia.h }
         : null
   );
-  const maxBuildStepOnSlide = $derived.by(() =>
-    Math.max(
-      0,
-      ...(activeSlide?.elements ?? []).map((e) => {
-        const cfg = resolveElementAnim(e, deckMeta);
-        return cfg.preset !== 'none' ? cfg.order : 0;
-      })
-    )
-  );
+  const maxBuildStepOnSlide = $derived.by(() => {
+    const entries = (activeSlide?.elements ?? [])
+      .map((e) => resolveElementAnim(e, deckMeta))
+      .filter((c) => (c.preset !== 'none' || Boolean(c.motionPath && c.motionPath.kind !== 'none')) && c.order > 0)
+      .sort((a, b) => a.order - b.order);
+    let groups = 0;
+    for (let i = 0; i < entries.length; i += 1) {
+      if (i === 0 || (entries[i].trigger || 'on_click') === 'on_click') {
+        groups += 1;
+      }
+    }
+    return groups;
+  });
 
   const visibleFindings = $derived.by(() => {
     if (!grammarResult) return [];
@@ -924,6 +963,7 @@
   function clearPreviewTimers() {
     for (const t of previewTimers) clearTimeout(t);
     previewTimers = [];
+    playingAnimElId = null;
   }
 
   function updateElementAnim(elId: string, patch: Partial<ElementAnimConfig>) {
@@ -935,16 +975,26 @@
     if (nextPreset === 'none') {
       nextOrder = 0;
     } else if (prev.preset === 'none' && nextOrder <= 0) {
-      nextOrder = Math.min(20, maxBuildStepOnSlide + 1);
+      const existingMax = Math.max(
+        0,
+        ...(activeSlide?.elements ?? []).map((e) => {
+          const c = resolveElementAnim(e, deckMeta);
+          return c.preset !== 'none' ? c.order : 0;
+        })
+      );
+      nextOrder = Math.min(20, existingMax + 1);
     }
     const nextCfg: ElementAnimConfig = {
       preset: nextPreset,
       order: Math.max(0, Math.min(20, Math.round(nextOrder))),
       delayMs: Math.max(0, Math.min(5000, Math.round(patch.delayMs ?? prev.delayMs))),
-      durationMs: Math.max(150, Math.min(2500, Math.round(patch.durationMs ?? prev.durationMs)))
+      durationMs: Math.max(150, Math.min(4000, Math.round(patch.durationMs ?? prev.durationMs))),
+      trigger: patch.trigger ?? prev.trigger ?? 'on_click',
+      motionPath: patch.motionPath !== undefined ? patch.motionPath : prev.motionPath
     };
     const nextAnims = { ...deckMeta.anims };
-    if (nextCfg.preset === 'none') delete nextAnims[elId];
+    const hasPath = Boolean(nextCfg.motionPath && nextCfg.motionPath.kind !== 'none');
+    if (nextCfg.preset === 'none' && !hasPath) delete nextAnims[elId];
     else nextAnims[elId] = nextCfg;
     persistDeckMeta({ ...deckMeta, anims: nextAnims });
     handleUpdateElement(
@@ -957,44 +1007,511 @@
     );
   }
 
+  function updateElementMotionPath(elId: string, mp: MotionPathConfig) {
+    const target = activeSlide?.elements?.find((e) => e.id === elId);
+    if (!target) return;
+    const prev = resolveElementAnim(target, deckMeta);
+    const activeOrder = mp.kind === 'none'
+      ? (prev.preset === 'none' ? 0 : prev.order)
+      : Math.max(1, prev.order || 1);
+    updateElementAnim(elId, {
+      motionPath: mp.kind === 'none' ? undefined : mp,
+      order: activeOrder
+    });
+  }
+
+  function setSelectedMotionPathKind(kind: MotionPathKind) {
+    if (!selectedEl) return;
+    const prev = resolveElementAnim(selectedEl, deckMeta).motionPath;
+    if (kind === 'none') {
+      updateElementMotionPath(selectedEl.id, { kind: 'none', dxPct: 0, dyPct: 0 });
+      onNotify('Motion path removed.');
+      return;
+    }
+    const nextMp: MotionPathConfig = {
+      kind,
+      dxPct: kind === 'loop' ? (prev?.kind === 'loop' ? prev.dxPct : 18) : (prev && prev.kind !== 'none' && prev.dxPct ? prev.dxPct : 24),
+      dyPct: kind === 'arc' ? (prev?.kind === 'arc' ? prev.dyPct : -8) : (prev && prev.kind !== 'none' ? prev.dyPct : 0)
+    };
+    updateElementMotionPath(selectedEl.id, nextMp);
+    onNotify(`Motion path (${kind}) set — drag the orange dot on canvas to adjust endpoint.`);
+  }
+
+  const selectedShapeCount = $derived.by(() => {
+    if (!activeSlide) return 0;
+    const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
+    const idSet = new Set(ids);
+    return (activeSlide.elements ?? []).filter((e) => idSet.has(e.id) && e.kind === 'shape').length;
+  });
+
+  const summaryZoomReturnInfo = $derived.by(() => {
+    const zoomId = deckMeta.summaryZoomSlideId;
+    if (!zoomId || !activeSlide || activeSlide.id === zoomId) return null;
+    const zoomIdx = slides.findIndex((s) => s.id === zoomId);
+    if (zoomIdx < 0) return null;
+    const secs = deckMeta.sections ?? [];
+    const curSec = resolveSlideSectionName(slides, activeSlide.id, secs);
+    const nextSl = slides[activeSlideIdx + 1];
+    const nextSec = nextSl ? resolveSlideSectionName(slides, nextSl.id, secs) : '';
+    const isLastInSection =
+      !nextSl ||
+      (Boolean(curSec) && nextSec !== curSec) ||
+      secs.some((sec) => sec.startSlideId === nextSl.id);
+    return { zoomIdx, isLastInSection, sectionLabel: curSec || `Slide ${activeSlideIdx + 1}` };
+  });
+
+  function shapeToNormalizedPathD(
+    el: SlideElement,
+    minX: number,
+    minY: number,
+    spanW: number,
+    spanH: number
+  ): string {
+    const sx = (v: number) => Number((((v - minX) / Math.max(0.01, spanW)) * 200).toFixed(2));
+    const sy = (v: number) => Number((((v - minY) / Math.max(0.01, spanH)) * 120).toFixed(2));
+    const x0 = sx(el.x);
+    const y0 = sy(el.y);
+    const x1 = sx(el.x + el.w);
+    const y1 = sy(el.y + el.h);
+    const rw = Math.max(1, x1 - x0);
+    const rh = Math.max(1, y1 - y0);
+    const cx = Number(((x0 + x1) / 2).toFixed(2));
+    const cy = Number(((y0 + y1) / 2).toFixed(2));
+    const sk = el.shape_kind ?? 'rounded';
+
+    if (sk === 'circle') {
+      const rx = Number((rw / 2).toFixed(2));
+      const ry = Number((rh / 2).toFixed(2));
+      return `M ${x0} ${cy} A ${rx} ${ry} 0 1 0 ${x1} ${cy} A ${rx} ${ry} 0 1 0 ${x0} ${cy} Z`;
+    }
+    if (sk === 'triangle') {
+      return `M ${cx} ${y0} L ${x1} ${y1} L ${x0} ${y1} Z`;
+    }
+    if (sk === 'diamond') {
+      return `M ${cx} ${y0} L ${x1} ${cy} L ${cx} ${y1} L ${x0} ${cy} Z`;
+    }
+    if (sk === 'star') {
+      const pts: Array<[number, number]> = [
+        [0.5, 0.04], [0.62, 0.37], [0.96, 0.37], [0.69, 0.58], [0.79, 0.94],
+        [0.5, 0.72], [0.21, 0.94], [0.31, 0.58], [0.04, 0.37], [0.38, 0.37]
+      ];
+      return (
+        pts
+          .map(([px, py], i) => `${i === 0 ? 'M' : 'L'} ${Number((x0 + px * rw).toFixed(2))} ${Number((y0 + py * rh).toFixed(2))}`)
+          .join(' ') + ' Z'
+      );
+    }
+    if (sk === 'arrow') {
+      const yTop = Number((y0 + rh * 0.25).toFixed(2));
+      const yBot = Number((y0 + rh * 0.75).toFixed(2));
+      const xShaft = Number((x0 + rw * 0.64).toFixed(2));
+      return `M ${x0} ${yTop} L ${xShaft} ${yTop} L ${xShaft} ${y0} L ${x1} ${cy} L ${xShaft} ${y1} L ${xShaft} ${yBot} L ${x0} ${yBot} Z`;
+    }
+    if (sk === 'rounded' || sk === 'badge') {
+      const r = Number(Math.min(rw / 2, rh / 2, sk === 'badge' ? Math.min(rw, rh) / 2 : Math.min(rw, rh) * 0.18).toFixed(2));
+      return `M ${Number((x0 + r).toFixed(2))} ${y0} L ${Number((x1 - r).toFixed(2))} ${y0} Q ${x1} ${y0} ${x1} ${Number((y0 + r).toFixed(2))} L ${x1} ${Number((y1 - r).toFixed(2))} Q ${x1} ${y1} ${Number((x1 - r).toFixed(2))} ${y1} L ${Number((x0 + r).toFixed(2))} ${y1} Q ${x0} ${y1} ${x0} ${Number((y1 - r).toFixed(2))} L ${x0} ${Number((y0 + r).toFixed(2))} Q ${x0} ${y0} ${Number((x0 + r).toFixed(2))} ${y0} Z`;
+    }
+    return `M ${x0} ${y0} L ${x1} ${y0} L ${x1} ${y1} L ${x0} ${y1} Z`;
+  }
+
+  function mergeSelectedShapes(op: ShapeMergeOp) {
+    if (!activeSlide) return;
+    const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
+    const idSet = new Set(ids);
+    const targets = (activeSlide.elements ?? []).filter((e) => idSet.has(e.id) && e.kind === 'shape');
+    if (targets.length < 2) {
+      onNotify('Select 2 or more shapes (Shift+Click) to merge.');
+      return;
+    }
+    const minX = Math.min(...targets.map((e) => e.x));
+    const minY = Math.min(...targets.map((e) => e.y));
+    const maxX = Math.max(...targets.map((e) => e.x + e.w));
+    const maxY = Math.max(...targets.map((e) => e.y + e.h));
+    const spanW = Math.max(4, maxX - minX);
+    const spanH = Math.max(4, maxY - minY);
+
+    const svgPaths: MergedSvgPath[] = [];
+    for (let idx = 0; idx < targets.length; idx += 1) {
+      const t = targets[idx];
+      const pathOp: MergedSvgPath['op'] =
+        op === 'subtract' && idx > 0 ? 'sub' : op === 'intersect' && idx > 0 ? 'int' : 'add';
+      if (t.shape_kind === 'custom_svg' && Array.isArray(t.svg_paths) && t.svg_paths.length > 0) {
+        svgPaths.push({
+          d: shapeToNormalizedPathD({ ...t, shape_kind: 'rect' }, minX, minY, spanW, spanH),
+          op: pathOp
+        });
+      } else {
+        svgPaths.push({
+          d: shapeToNormalizedPathD(t, minX, minY, spanW, spanH),
+          op: pathOp
+        });
+      }
+    }
+
+    const base = targets[0];
+    const maxZ = Math.max(1, ...(activeSlide.elements ?? []).map((e) => e.z ?? 1));
+    const mergedId = `el_${Math.random().toString(36).slice(2, 10)}`;
+    const mergedEl: SlideElement = {
+      id: mergedId,
+      kind: 'shape',
+      shape_kind: 'custom_svg',
+      merge_op: op,
+      svg_paths: svgPaths,
+      x: Number(minX.toFixed(2)),
+      y: Number(minY.toFixed(2)),
+      w: Number(spanW.toFixed(2)),
+      h: Number(spanH.toFixed(2)),
+      z: maxZ + 1,
+      rotation: 0,
+      locked: false,
+      fill: sanitizeCssColor(base.fill, activeTheme.surface),
+      stroke: sanitizeCssColor(base.stroke, activeTheme.accent),
+      stroke_width: base.stroke_width ?? 2,
+      text: '',
+      color: sanitizeCssColor(base.color, activeTheme.ink),
+      font_size: base.font_size ?? 15,
+      opacity: base.opacity ?? 1
+    };
+
+    pushUndoSnapshot();
+    const targetIds = new Set(targets.map((t) => t.id));
+    const nextEls = (activeSlide.elements ?? []).filter((e) => !targetIds.has(e.id));
+    nextEls.push(mergedEl);
+    slides = slides.map((s, idx) => (idx === activeSlideIdx ? { ...s, elements: nextEls } : s));
+    selectedElId = mergedId;
+    selectedElIds = [mergedId];
+    scheduleSave();
+    onNotify(`Merged ${targets.length} shapes (${op}). Undo anytime with Ctrl+Z.`);
+  }
+
+  function insertSummaryZoomSlide() {
+    if (slides.length === 0) return;
+    pushUndoSnapshot();
+
+    const existingZoomId = deckMeta.summaryZoomSlideId;
+    const contentSlides = slides.filter((s) => s.id !== existingZoomId && !s.hidden);
+    if (contentSlides.length === 0) {
+      onNotify('Add at least one content slide before generating a Summary Zoom.');
+      return;
+    }
+
+    // Build section cards from explicit section dividers, or auto-group slides when none exist
+    const dividers = deckMeta.sections ?? [];
+    const cards: Array<{ title: string; subtitle: string; targetSlideId: string; slideRange: string }> = [];
+
+    if (dividers.length > 0) {
+      // Check if slides exist before the first divider
+      const firstDivIdx = Math.min(
+        ...dividers
+          .map((d) => contentSlides.findIndex((s) => s.id === d.startSlideId))
+          .filter((idx) => idx >= 0)
+      );
+      if (Number.isFinite(firstDivIdx) && firstDivIdx > 0) {
+        const s0 = contentSlides[0];
+        cards.push({
+          title: 'Introduction',
+          subtitle: s0.heading || 'Opening',
+          targetSlideId: s0.id,
+          slideRange: firstDivIdx === 1 ? 'Slide 1' : `Slides 1–${firstDivIdx}`
+        });
+      }
+      const orderedDivs = dividers
+        .map((d) => ({ div: d, idx: contentSlides.findIndex((s) => s.id === d.startSlideId) }))
+        .filter((x) => x.idx >= 0)
+        .sort((a, b) => a.idx - b.idx);
+      for (let i = 0; i < orderedDivs.length; i += 1) {
+        const cur = orderedDivs[i];
+        const nextIdx = orderedDivs[i + 1]?.idx ?? contentSlides.length;
+        const target = contentSlides[cur.idx];
+        const count = Math.max(1, nextIdx - cur.idx);
+        cards.push({
+          title: cur.div.title,
+          subtitle: target.heading || `Section ${i + 1}`,
+          targetSlideId: target.id,
+          slideRange: count === 1 ? `1 slide` : `${count} slides`
+        });
+      }
+    }
+
+    if (cards.length === 0) {
+      // Fallback: pick up to 6 slides (skipping title slide if multiple slides exist)
+      const pool = contentSlides.length > 1 ? contentSlides.slice(1, 7) : contentSlides.slice(0, 6);
+      pool.forEach((s, i) => {
+        cards.push({
+          title: s.heading?.trim() || `Section ${i + 1}`,
+          subtitle: s.notes?.trim().slice(0, 44) || `Jump to Slide ${slides.indexOf(s) + 1}`,
+          targetSlideId: s.id,
+          slideRange: `Slide ${slides.indexOf(s) + 1}`
+        });
+      });
+    }
+
+    const cappedCards = cards.slice(0, 6);
+    const cols = cappedCards.length <= 2 ? 2 : 3;
+    const rows = Math.ceil(cappedCards.length / cols);
+    const gapX = 3.5;
+    const gapY = 4.5;
+    const marginX = 6;
+    const topY = 24;
+    const availW = 100 - marginX * 2;
+    const availH = 66;
+    const cardW = (availW - gapX * (cols - 1)) / cols;
+    const cardH = Math.min(30, (availH - gapY * (rows - 1)) / Math.max(1, rows));
+
+    const zoomSlideId = existingZoomId && slides.some((s) => s.id === existingZoomId)
+      ? existingZoomId
+      : `sl_zoom_${Math.random().toString(36).slice(2, 8)}`;
+
+    const nextLinks: Record<string, string> = { ...(deckMeta.actionLinks ?? {}) };
+    const els: SlideElement[] = [
+      {
+        id: `el_zoom_title_${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'text',
+        x: 6,
+        y: 6,
+        w: 88,
+        h: 12,
+        z: 1,
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        text: 'Summary Zoom',
+        font_size: 30,
+        bold: true,
+        color: activeTheme.ink,
+        align: 'left'
+      }
+    ];
+
+    cappedCards.forEach((card, i) => {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      const x = Number((marginX + c * (cardW + gapX)).toFixed(2));
+      const y = Number((topY + r * (cardH + gapY)).toFixed(2));
+      const cardId = `el_zoom_card_${i}_${Math.random().toString(36).slice(2, 7)}`;
+      els.push({
+        id: cardId,
+        kind: 'shape',
+        shape_kind: 'rounded',
+        x,
+        y,
+        w: Number(cardW.toFixed(2)),
+        h: Number(cardH.toFixed(2)),
+        z: i + 2,
+        rotation: 0,
+        opacity: 1,
+        locked: false,
+        fill: activeTheme.surface,
+        stroke: activeTheme.accent,
+        stroke_width: 2,
+        color: activeTheme.ink,
+        font_size: 14,
+        bold: true,
+        text: `${i + 1}. ${card.title}\n${card.slideRange}`
+      });
+      nextLinks[cardId] = card.targetSlideId;
+    });
+
+    const zoomSlide: SlideData = {
+      id: zoomSlideId,
+      layout: 'blank',
+      heading: 'Summary Zoom',
+      subheading: '',
+      body: '',
+      body_right: '',
+      image_filename: '',
+      notes: 'Click any section card in Present Mode to jump directly into that section.',
+      transition: 'zoom',
+      transition_ms: 520,
+      background: { color: '', gradient: '', image_filename: '' },
+      elements: els
+    };
+
+    const existingIdx = slides.findIndex((s) => s.id === zoomSlideId);
+    if (existingIdx >= 0) {
+      slides = slides.map((s, idx) => (idx === existingIdx ? zoomSlide : s));
+      activeSlideIdx = existingIdx;
+    } else {
+      const insertAt = slides.length > 1 ? 1 : 0;
+      const nextSlides = [...slides];
+      nextSlides.splice(insertAt, 0, zoomSlide);
+      slides = nextSlides;
+      activeSlideIdx = insertAt;
+    }
+
+    selectedSlideIds = [zoomSlideId];
+    selectedElId = null;
+    selectedElIds = [];
+    persistDeckMeta({
+      ...deckMeta,
+      summaryZoomSlideId: zoomSlideId,
+      actionLinks: nextLinks
+    });
+    scheduleSave();
+    onNotify(`Summary Zoom slide ready with ${cappedCards.length} clickable section card${cappedCards.length === 1 ? '' : 's'}.`);
+  }
+
+  function handleA11yAutoFix(issue: A11yIssue) {
+    const sIdx = slides.findIndex((s) => s.id === issue.slideId);
+    if (sIdx < 0) return;
+    activeSlideIdx = sIdx;
+    const targetSlide = slides[sIdx];
+    const el = (targetSlide.elements ?? []).find((e) => e.id === issue.elementId);
+    if (!el) return;
+
+    pushUndoSnapshot();
+    if (issue.kind === 'contrast') {
+      // Pick crisp high-contrast ink against slide background
+      const bg = (targetSlide.background?.color || activeTheme.bg || '#0a1329').replace('#', '');
+      let r = 10;
+      let g = 19;
+      let b = 41;
+      if (bg.length === 6) {
+        r = parseInt(bg.slice(0, 2), 16) || 10;
+        g = parseInt(bg.slice(2, 4), 16) || 19;
+        b = parseInt(bg.slice(4, 6), 16) || 41;
+      }
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const highContrast = luma > 135 ? '#0f172a' : '#f8fafc';
+      handleUpdateElement(el.id, { color: highContrast }, true);
+      onNotify(`Updated text color to ${highContrast} for WCAG AA contrast.`);
+    } else if (issue.kind === 'font_size') {
+      handleUpdateElement(el.id, { font_size: 14 }, true);
+      onNotify('Increased font size to 14pt for readability.');
+    } else if (issue.kind === 'alt_text') {
+      const cleanName = (el.filename || 'Presentation visual').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+      handleUpdateElement(el.id, { alt_text: cleanName }, true);
+      selectedElId = el.id;
+      selectedElIds = [el.id];
+      openInspectorTab('format');
+      onNotify(`Added default alt-text "${cleanName}". You can refine it in the Format inspector.`);
+    } else if (issue.kind === 'overlap') {
+      const nextY = Math.min(82, Number((el.y + 8).toFixed(1)));
+      handleUpdateElement(el.id, { y: nextY }, true);
+      onNotify('Nudged overlapping text box downward.');
+    }
+  }
+
+  function resetSelectedImage() {
+    if (!selectedEl || selectedEl.kind !== 'image') return;
+    handleUpdateElement(
+      selectedEl.id,
+      {
+        fit: 'contain',
+        radius: 8,
+        crop_shape: 'rect',
+        color_filter: 'none',
+        flip_h: false,
+        flip_v: false,
+        rotation: 0
+      },
+      true
+    );
+    applyImageCrop({ top: 0, right: 0, bottom: 0, left: 0 });
+    onNotify('Image shape, filter, crop, and rotation reset.');
+  }
+
+  function chunkVisibleSlides(perPage: number): Array<Array<{ slide: SlideData; num: number }>> {
+    const visible = slides.filter((s) => !s.hidden).map((slide, idx) => ({ slide, num: idx + 1 }));
+    const chunks: Array<Array<{ slide: SlideData; num: number }>> = [];
+    for (let i = 0; i < visible.length; i += perPage) {
+      chunks.push(visible.slice(i, i + perPage));
+    }
+    return chunks;
+  }
+
+  async function triggerHandoutPrint(layout: SlidePrintLayout) {
+    printLayout = layout;
+    showHandoutPrintModal = false;
+    await tick();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    window.print();
+  }
+
+  function reorderSlideAnimations(orderedIds: string[]) {
+    if (!activeSlide) return;
+    const nextAnims = { ...deckMeta.anims };
+    const orderById = new Map<string, number>();
+    orderedIds.forEach((id, idx) => {
+      const el = activeSlide.elements?.find((e) => e.id === id);
+      if (!el) return;
+      const cur = resolveElementAnim(el, deckMeta);
+      const nextOrd = idx + 1;
+      orderById.set(id, nextOrd);
+      nextAnims[id] = { ...cur, order: nextOrd };
+    });
+    persistDeckMeta({ ...deckMeta, anims: nextAnims });
+    pushUndoSnapshot();
+    slides = slides.map((s, i) =>
+      i === activeSlideIdx
+        ? {
+            ...s,
+            elements: (s.elements ?? []).map((el) =>
+              orderById.has(el.id) ? { ...el, anim_order: orderById.get(el.id)! } : el
+            )
+          }
+        : s
+    );
+    scheduleSave();
+  }
+
   function previewSlideAnimations() {
     if (!activeSlide) return;
     clearPreviewTimers();
-    const orders = Array.from(
-      new Set(
-        (activeSlide.elements ?? [])
-          .map((e) => resolveElementAnim(e, deckMeta))
-          .filter((c) => c.preset !== 'none' && c.order > 0)
-          .map((c) => c.order)
-      )
-    ).sort((a, b) => a - b);
+    const entries = (activeSlide.elements ?? [])
+      .map((el) => ({ el, cfg: resolveElementAnim(el, deckMeta) }))
+      .filter((x) => (x.cfg.preset !== 'none' || Boolean(x.cfg.motionPath && x.cfg.motionPath.kind !== 'none')) && x.cfg.order > 0)
+      .sort((a, b) => a.cfg.order - b.cfg.order);
 
-    if (orders.length === 0) {
+    if (entries.length === 0) {
       onNotify('Assign an animation preset to at least one element on this slide first.');
       return;
     }
 
+    // Group items by click trigger so On Click, With Previous, and After Previous play accurately
+    const groups: Array<{ groupNum: number; items: Array<{ elId: string; effDelayMs: number; durMs: number }>; spanMs: number }> = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const { el, cfg } = entries[i];
+      const trig = i === 0 ? 'on_click' : (cfg.trigger || 'on_click');
+      const d = Math.max(0, cfg.delayMs || 0);
+      const dur = Math.max(150, cfg.durationMs || 520);
+      if (i === 0 || trig === 'on_click') {
+        groups.push({
+          groupNum: groups.length + 1,
+          items: [{ elId: el.id, effDelayMs: d, durMs: dur }],
+          spanMs: d + dur
+        });
+      } else {
+        const curGrp = groups[groups.length - 1];
+        const prevItem = curGrp.items[curGrp.items.length - 1];
+        const startOff = trig === 'with_previous' ? prevItem.effDelayMs + d : curGrp.spanMs + d;
+        curGrp.items.push({ elId: el.id, effDelayMs: startOff, durMs: dur });
+        curGrp.spanMs = Math.max(curGrp.spanMs, startOff + dur);
+      }
+    }
+
     previewRevealStep = 0;
     animReplayNonce += 1;
-    let cursorMs = 160;
-    for (const step of orders) {
-      const maxDelay = Math.max(
-        0,
-        ...(activeSlide.elements ?? [])
-          .map((e) => resolveElementAnim(e, deckMeta))
-          .filter((c) => c.preset !== 'none' && c.order === step)
-          .map((c) => c.delayMs + c.durationMs)
-      );
+    let cursorMs = 150;
+    for (const g of groups) {
+      const grpStart = cursorMs;
       const t = setTimeout(() => {
-        previewRevealStep = step;
+        previewRevealStep = g.groupNum;
         animReplayNonce += 1;
-      }, cursorMs);
+      }, grpStart);
       previewTimers.push(t);
-      cursorMs += Math.max(700, maxDelay + 280);
+      for (const item of g.items) {
+        const hl = setTimeout(() => {
+          playingAnimElId = item.elId;
+        }, grpStart + item.effDelayMs);
+        previewTimers.push(hl);
+      }
+      cursorMs += Math.max(680, g.spanMs + 260);
     }
     const endTimer = setTimeout(() => {
       previewRevealStep = null;
-    }, cursorMs + 400);
+      playingAnimElId = null;
+    }, cursorMs + 360);
     previewTimers.push(endTimer);
   }
 
@@ -1757,11 +2274,22 @@
     if (activeDeckId === null) return;
     saveState = 'saving';
     try {
+      const syncedSlides = slides.map((s) => ({
+        ...s,
+        section_name: resolveSlideSectionName(slides, s.id, deckMeta.sections)
+      }));
       const res = await updateDeck(activeDeckId, {
         title: deckTitle.trim() || 'Untitled Deck',
         dialect,
         theme_preset: themePreset,
-        slides
+        slides: syncedSlides,
+        deck_meta: {
+          headerFooter: deckMeta.headerFooter ?? defaultSlideHeaderFooter(),
+          slideMaster: deckMeta.slideMaster ?? defaultSlideMaster(),
+          sections: deckMeta.sections ?? [],
+          customShows: deckMeta.customShows ?? [],
+          summaryZoomSlideId: deckMeta.summaryZoomSlideId ?? ''
+        }
       });
       decks = decks.map((d) => (d.id === res.deck.id ? res.deck : d));
       saveState = 'saved';
@@ -1788,6 +2316,7 @@
     selectedElId = null;
     selectedElIds = [];
     selectedMediaId = null;
+    slideMasterMode = false;
     elementGroups = {};
     previewRevealStep = null;
     clearPreviewTimers();
@@ -1796,7 +2325,27 @@
     grammarResult = null;
     findingsByElement = {};
     findingTargetMap = {};
-    deckMeta = loadDeckMeta(deck.id);
+    const localMeta = loadDeckMeta(deck.id);
+    const serverMeta = deck.deck_meta;
+    deckMeta = {
+      ...localMeta,
+      headerFooter: serverMeta?.headerFooter
+        ? { ...defaultSlideHeaderFooter(), ...serverMeta.headerFooter }
+        : (localMeta.headerFooter ?? defaultSlideHeaderFooter()),
+      slideMaster: serverMeta?.slideMaster
+        ? { ...defaultSlideMaster(), ...serverMeta.slideMaster }
+        : (localMeta.slideMaster ?? defaultSlideMaster()),
+      sections:
+        Array.isArray(serverMeta?.sections) && serverMeta.sections.length > 0
+          ? serverMeta.sections
+          : (localMeta.sections ?? []),
+      customShows:
+        Array.isArray(serverMeta?.customShows) && serverMeta.customShows.length > 0
+          ? serverMeta.customShows
+          : (localMeta.customShows ?? []),
+      summaryZoomSlideId: serverMeta?.summaryZoomSlideId || localMeta.summaryZoomSlideId || ''
+    };
+    saveDeckMeta(deck.id, deckMeta);
     try {
       const savedAr = localStorage.getItem(`juno_slides_aspect_v1_${deck.id}`);
       aspectRatio = savedAr === '4:3' ? '4:3' : '16:9';
@@ -1884,8 +2433,88 @@
   }
 
   function handleExportPdf() {
+    printLayout = 'full_slide';
     onNotify('Opening landscape 1-slide-per-page PDF export…');
-    window.print();
+    void tick().then(() => window.print());
+  }
+
+  async function exportHandoutToWord() {
+    await persistActiveDeck();
+    const title = `${deckTitle.trim() || 'Presentation'} — Handout`;
+    const parts: string[] = [
+      `<h1>${escapeHtml(deckTitle.trim() || 'Presentation')}</h1>`,
+      `<p><em>Presentation Handout · ${slides.length} Slide${slides.length === 1 ? '' : 's'}</em></p>`,
+      '<hr />'
+    ];
+
+    slides.forEach((sl, idx) => {
+      const heading = (sl.heading || `Slide ${idx + 1}`).trim();
+      parts.push(`<h2>Slide ${idx + 1}: ${escapeHtml(heading)}</h2>`);
+      const els = [...(sl.elements ?? [])].sort((a, b) => (a.y - b.y) || (a.x - b.x));
+      let skippedFirstHeading = false;
+      for (const el of els) {
+        if (el.kind === 'text' && el.text?.trim()) {
+          const txt = el.text.trim();
+          if (!skippedFirstHeading && txt.split('\n')[0].trim() === heading && (el.role === 'heading' || (el.font_size ?? 20) >= 26)) {
+            skippedFirstHeading = true;
+            continue;
+          }
+          const lines = txt.split('\n').map((l) => l.trim()).filter(Boolean);
+          if (el.bullets && lines.length > 0) {
+            parts.push(
+              `<ul>${lines.map((l) => `<li>${escapeHtml(l.replace(/^[•\-*]\s*/, ''))}</li>`).join('')}</ul>`
+            );
+          } else {
+            for (const ln of lines) {
+              parts.push(`<p>${escapeHtml(ln)}</p>`);
+            }
+          }
+        } else if (el.kind === 'table' && el.rows && el.rows.length > 0) {
+          const rowsHtml = el.rows
+            .map((row, ri) => {
+              const cellTag = ri === 0 && el.header_row !== false ? 'th' : 'td';
+              return `<tr>${row.map((c) => `<${cellTag}>${escapeHtml(c)}</${cellTag}>`).join('')}</tr>`;
+            })
+            .join('');
+          parts.push(`<table>${rowsHtml}</table>`);
+        } else if (el.kind === 'chart' && el.labels && el.values) {
+          const rowsHtml = el.labels
+            .map((lbl, ci) => `<tr><td>${escapeHtml(lbl)}</td><td>${escapeHtml(String(el.values?.[ci] ?? 0))}</td></tr>`)
+            .join('');
+          parts.push(
+            `<p><strong>Chart: ${escapeHtml(el.title || 'Data Summary')}</strong></p>` +
+              `<table><tr><th>Category</th><th>Value</th></tr>${rowsHtml}</table>`
+          );
+        }
+      }
+      if (sl.notes && sl.notes.trim()) {
+        parts.push(
+          `<div class="doc-callout"><strong>Speaker Notes</strong><p>${escapeHtml(sl.notes.trim())}</p></div>`
+        );
+      }
+    });
+
+    try {
+      const res = await createDocument({
+        title,
+        content_html: parts.join('\n'),
+        dialect,
+        page_size: 'letter',
+        margins: 'normal',
+        orientation: 'portrait',
+        paper_style: 'print_white',
+        line_spacing: '1.5'
+      });
+      try {
+        sessionStorage.setItem('juno_open_doc_id', String(res.document.id));
+      } catch {
+        // ignore
+      }
+      onNotify(`Exported handout "${res.document.title}" to Juno Word.`);
+      window.dispatchEvent(new CustomEvent('juno:navigate-studio', { detail: { page: 'word' } }));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not export handout to Word.');
+    }
   }
 
   async function sampleEyedropper(target: 'text' | 'fill' | 'accent' | 'slide_bg') {
@@ -2780,12 +3409,76 @@
     onNotify(`Applied ${preset.replace('_', ' ')} layout.`);
   }
 
+  function syncAttachedConnectorCoords(els: SlideElement[]): SlideElement[] {
+    const byId = new Map<string, SlideElement>();
+    for (const e of els) byId.set(e.id, e);
+    const portCoord = (el: SlideElement, port: ConnectorPort) => {
+      if (port === 'top') return { x: Number((el.x + el.w / 2).toFixed(2)), y: Number(el.y.toFixed(2)) };
+      if (port === 'bottom') return { x: Number((el.x + el.w / 2).toFixed(2)), y: Number((el.y + el.h).toFixed(2)) };
+      if (port === 'left') return { x: Number(el.x.toFixed(2)), y: Number((el.y + el.h / 2).toFixed(2)) };
+      return { x: Number((el.x + el.w).toFixed(2)), y: Number((el.y + el.h / 2).toFixed(2)) };
+    };
+    return els.map((e) => {
+      if (e.kind !== 'connector') return e;
+      let next = e;
+      if (e.start_el_id && byId.has(e.start_el_id)) {
+        const pt = portCoord(byId.get(e.start_el_id)!, (e.start_port as ConnectorPort) || 'right');
+        next = { ...next, x1: pt.x, y1: pt.y };
+      }
+      if (e.end_el_id && byId.has(e.end_el_id)) {
+        const pt = portCoord(byId.get(e.end_el_id)!, (e.end_port as ConnectorPort) || 'left');
+        next = { ...next, x2: pt.x, y2: pt.y };
+      }
+      return next;
+    });
+  }
+
+  function handleCreateConnector(conn: {
+    style: ConnectorStyle;
+    start_el_id: string;
+    start_port: ConnectorPort;
+    end_el_id: string;
+    end_port: ConnectorPort;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  }) {
+    if (!activeSlide) return;
+    addElementToSlide({
+      kind: 'connector',
+      x: Math.min(conn.x1, conn.x2),
+      y: Math.min(conn.y1, conn.y2),
+      w: Math.max(4, Math.abs(conn.x2 - conn.x1)),
+      h: Math.max(4, Math.abs(conn.y2 - conn.y1)),
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      connector_style: conn.style,
+      start_el_id: conn.start_el_id,
+      start_port: conn.start_port,
+      end_el_id: conn.end_el_id,
+      end_port: conn.end_port,
+      x1: conn.x1,
+      y1: conn.y1,
+      x2: conn.x2,
+      y2: conn.y2,
+      stroke: activeTheme.accent || '#FF7A3D',
+      stroke_width: 3,
+      arrow_end: true,
+      arrow_start: false,
+      dashed: false
+    });
+    connectorTool = null;
+    onNotify(`Added ${conn.style} connector${conn.start_el_id || conn.end_el_id ? ' (snapped to shape)' : ''}.`);
+  }
+
   function handleUpdateElement(elId: string, patch: Partial<ExtSlideElement>, commit = false) {
     if (!activeSlide) return;
     if (commit) pushUndoSnapshot();
     slides = slides.map((s, i) => {
       if (i !== activeSlideIdx) return s;
-      const nextEls = (s.elements ?? []).map((el) => {
+      const mapped = (s.elements ?? []).map((el) => {
         if (el.id !== elId) return el;
         const resolved: Partial<ExtSlideElement> = { ...patch };
         if (snapToGrid && resolved.x !== undefined) {
@@ -2796,6 +3489,7 @@
         }
         return { ...el, ...resolved } as SlideElement;
       });
+      const nextEls = commit ? syncAttachedConnectorCoords(mapped) : mapped;
       const firstTxt = nextEls.find((e) => e.kind === 'text' && e.text?.trim())?.text?.split('\n')[0];
       return { ...s, heading: firstTxt || s.heading, elements: nextEls };
     });
@@ -2946,6 +3640,14 @@
 
   function insertGalleryImage(item: GalleryItem) {
     showGalleryModal = false;
+    if (galleryPickTarget === 'master_logo') {
+      galleryPickTarget = 'slide';
+      if (isSafeLocalImgSrc(item.url)) {
+        updateSlideMaster({ logo_url: item.url });
+        onNotify(`Slide Master logo set to "${item.title || item.filename}".`);
+      }
+      return;
+    }
     if (selectedEl && selectedEl.kind === 'image') {
       handleUpdateElement(selectedEl.id, { src_kind: 'gallery', filename: item.filename }, true);
     } else {
@@ -2965,6 +3667,147 @@
       });
     }
     onNotify(`Inserted "${item.title || item.filename}" from Juno Gallery.`);
+  }
+
+  // ------------------------------------------------------------------
+  // PowerPoint-Grade Dynamic Header & Footer + Live Slide Master
+  // ------------------------------------------------------------------
+  function applyHeaderFooterToSlide(cfg: SlideHeaderFooterConfig) {
+    if (!activeSlide) return;
+    pushUndoSnapshot();
+    slides = slides.map((s, i) =>
+      i === activeSlideIdx
+        ? { ...s, header_footer_override: { ...cfg }, footer_text: '', show_slide_number: false }
+        : s
+    );
+    showHeaderFooterModal = false;
+    scheduleSave();
+    onNotify(`Applied Header & Footer to Slide ${activeSlideIdx + 1}.`);
+  }
+
+  function applyHeaderFooterToAll(cfg: SlideHeaderFooterConfig) {
+    pushUndoSnapshot();
+    persistDeckMeta({ ...deckMeta, headerFooter: { ...cfg } });
+    slides = slides.map((s) => ({
+      ...s,
+      header_footer_override: null,
+      footer_text: '',
+      show_slide_number: false
+    }));
+    showHeaderFooterModal = false;
+    scheduleSave();
+    onNotify('Applied Header & Footer to all slides.');
+  }
+
+  function clearSlideHfOverride() {
+    if (!activeSlide) return;
+    pushUndoSnapshot();
+    slides = slides.map((s, i) => (i === activeSlideIdx ? { ...s, header_footer_override: null } : s));
+    showHeaderFooterModal = false;
+    scheduleSave();
+    onNotify(`Restored deck Header & Footer on Slide ${activeSlideIdx + 1}.`);
+  }
+
+  function handleInlineSlideHfZoneChange(zone: SlideHfZone, value: string) {
+    if (!activeSlide) return;
+    if (activeSlide.header_footer_override) {
+      slides = slides.map((s, i) =>
+        i === activeSlideIdx
+          ? { ...s, header_footer_override: { ...s.header_footer_override, [zone]: value } }
+          : s
+      );
+      scheduleSave();
+    } else {
+      const nextHf: SlideHeaderFooterConfig = {
+        ...(deckMeta.headerFooter ?? defaultSlideHeaderFooter()),
+        [zone]: value
+      };
+      persistDeckMeta({ ...deckMeta, headerFooter: nextHf });
+      scheduleSave();
+    }
+  }
+
+  function updateSlideMaster(patch: Partial<SlideMasterConfig>) {
+    const nextMaster: SlideMasterConfig = {
+      ...(deckMeta.slideMaster ?? defaultSlideMaster()),
+      ...patch
+    };
+    persistDeckMeta({ ...deckMeta, slideMaster: nextMaster });
+    scheduleSave();
+  }
+
+  async function handleUploadMasterLogo(e: Event) {
+    const inp = e.currentTarget as HTMLInputElement;
+    const file = inp.files?.[0];
+    inp.value = '';
+    if (!file) return;
+    try {
+      const res = await uploadDocumentMedia(file);
+      if (isSafeLocalImgSrc(res.media.url)) {
+        updateSlideMaster({ logo_url: res.media.url });
+        onNotify('Updated Slide Master corner logo.');
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Master logo upload failed.');
+    }
+  }
+
+  function applyMasterFontsToSlideElements(els: SlideElement[], master: SlideMasterConfig): SlideElement[] {
+    return els.map((el) => {
+      if (el.kind !== 'text') return el;
+      const isHeading = el.role === 'heading' || (el.font_size ?? 20) >= 26;
+      const next: SlideElement = { ...el };
+      if (isHeading) {
+        if (master.title_font_family) next.font_family = master.title_font_family;
+        if (master.title_color) next.color = master.title_color;
+      } else {
+        if (master.body_font_family) next.font_family = master.body_font_family;
+        if (master.body_color) next.color = master.body_color;
+      }
+      return next;
+    });
+  }
+
+  function applyMasterFontsToAllSlides() {
+    const master = deckMeta.slideMaster ?? defaultSlideMaster();
+    pushUndoSnapshot();
+    slides = slides.map((s) => ({
+      ...s,
+      elements: applyMasterFontsToSlideElements(s.elements ?? [], master)
+    }));
+    scheduleSave();
+    onNotify('Applied Slide Master fonts & colors to all slides.');
+  }
+
+  function resetActiveSlideToMaster() {
+    if (!activeSlide) return;
+    const master = deckMeta.slideMaster ?? defaultSlideMaster();
+    pushUndoSnapshot();
+    slides = slides.map((s, i) => {
+      if (i !== activeSlideIdx) return s;
+      const resetEls = (s.elements ?? []).map((el) => {
+        if (el.kind !== 'text') return el;
+        const isHeading = el.role === 'heading' || (el.font_size ?? 20) >= 26;
+        return {
+          ...el,
+          font_family: isHeading
+            ? (master.title_font_family || 'Georgia')
+            : (master.body_font_family || 'Segoe UI'),
+          color: isHeading
+            ? (master.title_color || '')
+            : (master.body_color || '')
+        };
+      });
+      return {
+        ...s,
+        background: { color: '', gradient: '', image_filename: '' },
+        hide_master_graphics: false,
+        header_footer_override: null,
+        elements: resetEls
+      };
+    });
+    scheduleSave();
+    onNotify(`Reset Slide ${activeSlideIdx + 1} to Slide Master defaults.`);
   }
 
   function deleteSelectedElement() {
@@ -4215,6 +5058,18 @@
   // Pro Presenter Mode (Timer, Transitions, Laser Pointer, Ink Pen)
   // ------------------------------------------------------------------
   function findNextVisibleSlideIdx(fromIdx: number, dir: 1 | -1): number | null {
+    if (activeCustomShow && activeCustomShow.slideIds.length > 0) {
+      const orderedIndices = activeCustomShow.slideIds
+        .map((id) => slides.findIndex((s) => s.id === id))
+        .filter((idx) => idx >= 0);
+      if (orderedIndices.length === 0) return null;
+      const curPos = orderedIndices.indexOf(fromIdx);
+      const nextPos = curPos >= 0 ? curPos + dir : 0;
+      if (nextPos >= 0 && nextPos < orderedIndices.length) {
+        return orderedIndices[nextPos];
+      }
+      return null;
+    }
     let i = fromIdx + dir;
     while (i >= 0 && i < slides.length) {
       if (!slides[i].hidden) return i;
@@ -4257,11 +5112,15 @@
     }
   }
 
-  function startPresenter(fromStart: boolean, cockpit = false, rehearse = false) {
+  function startPresenter(fromStart: boolean, cockpit = false, rehearse = false, customShow: SlideCustomShow | null = null) {
     clearPreviewTimers();
     clearJumpBuffer();
     previewRevealStep = null;
-    if (fromStart) {
+    activeCustomShow = customShow;
+    if (customShow && customShow.slideIds.length > 0) {
+      const firstIdx = slides.findIndex((s) => s.id === customShow.slideIds[0]);
+      activeSlideIdx = firstIdx >= 0 ? firstIdx : 0;
+    } else if (fromStart) {
       const firstVis = slides.findIndex((s) => !s.hidden);
       activeSlideIdx = firstVis >= 0 ? firstVis : 0;
     }
@@ -4375,6 +5234,7 @@
     presenting = false;
     presenterCockpit = false;
     rehearsing = false;
+    activeCustomShow = null;
     showPresenterGrid = false;
     screenBlank = 'none';
     laserMode = false;
@@ -4502,6 +5362,12 @@
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(targetEl?.isContentEditable);
     if (typing) return;
 
+    if (e.key === 'Escape' && connectorTool) {
+      e.preventDefault();
+      connectorTool = null;
+      return;
+    }
+
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       if (e.shiftKey) handleRedo();
@@ -4558,7 +5424,21 @@
         const [dRes, gRes] = await Promise.all([listDecks(), getGallery()]);
         galleryItems = gRes.items;
         decks = dRes.decks;
-        if (decks.length > 0) {
+        let pendingDeckId: number | null = null;
+        try {
+          const raw = sessionStorage.getItem('juno_open_deck_id');
+          if (raw) {
+            sessionStorage.removeItem('juno_open_deck_id');
+            const parsed = Number(raw);
+            if (Number.isFinite(parsed)) pendingDeckId = parsed;
+          }
+        } catch {
+          // ignore
+        }
+        const targetDeck = pendingDeckId !== null ? decks.find((d) => d.id === pendingDeckId) : null;
+        if (targetDeck) {
+          selectDeck(targetDeck);
+        } else if (decks.length > 0) {
           selectDeck(decks[0]);
         } else {
           await handleNewDeck();
@@ -4694,6 +5574,7 @@
   class:aspect-4-3={aspectRatio === '4:3'}
   class:has-left={!focusMode && showLeftSidebar}
   class:has-right={!focusMode && showRightSidebar}
+  class:has-anim={!focusMode && showAnimationPane}
   class:is-focus={focusMode}
 >
   <input
@@ -4709,6 +5590,13 @@
     accept="image/png,image/jpeg,image/webp,image/gif"
     class="hidden-file"
     onchange={handleUploadImage}
+  />
+  <input
+    bind:this={masterLogoInputEl}
+    type="file"
+    accept="image/png,image/jpeg,image/webp,image/gif"
+    class="hidden-file"
+    onchange={handleUploadMasterLogo}
   />
 
   <!-- 1. Left Rail: Deck Selector + Visual 16:9 Slide Thumbnails (default hidden, lazy-mounted) -->
@@ -4829,7 +5717,19 @@
             class="thumb-preview-btn"
             onclick={(e) => handleSlideThumbClick(idx, e)}
           >
-            <SlideCanvas slide={s} theme={activeTheme} slideNumber={idx + 1} totalSlides={slides.length} mini={true} readonly={true} />
+            <SlideCanvas
+              slide={s}
+              theme={activeTheme}
+              slideNumber={idx + 1}
+              totalSlides={slides.length}
+              {deckTitle}
+              sectionName={resolveSlideSectionName(slides, s.id, deckMeta.sections)}
+              {dialect}
+              headerFooter={deckMeta.headerFooter}
+              slideMaster={deckMeta.slideMaster}
+              mini={true}
+              readonly={true}
+            />
           </button>
           <div class="thumb-cap">{s.heading || `Slide ${idx + 1}`}</div>
         </div>
@@ -4939,6 +5839,7 @@
       {selectedEl}
       {selectedAnim}
       selectedCount={selectedElIds.length > 0 ? selectedElIds.length : selectedElId ? 1 : 0}
+      {selectedShapeCount}
       hasClipboard={clipboardEls.length > 0}
       {formatPainterActive}
       canUndo={undoStack.length > 0}
@@ -4963,6 +5864,8 @@
       onImportPptx={() => pptxInputEl?.click()}
       onExportPptx={handleExportPptx}
       onPrintPdf={handleExportPdf}
+      onOpenHandoutPrint={() => (showHandoutPrintModal = true)}
+      onExportHandoutToWord={exportHandoutToWord}
       onToggleAddSlideMenu={toggleAddSlideMenu}
       onDuplicateSlide={duplicateActiveSlide}
       onApplyLayout={applyLayoutToActiveSlide}
@@ -4983,7 +5886,9 @@
       onUpdateAnim={(patch) => {
         if (selectedEl) updateElementAnim(selectedEl.id, patch);
       }}
+      onUpdateMotionPath={setSelectedMotionPathKind}
       onPreviewAnims={previewSlideAnimations}
+      onMergeShapes={mergeSelectedShapes}
       onArrange={arrangeSelected}
       onToggleSnap={() => {
         snapToGrid = !snapToGrid;
@@ -4998,6 +5903,17 @@
       onDeleteEl={deleteSelectedElement}
       onInsertTextBox={() => insertTextBox()}
       onInsertShape={insertShape}
+      {connectorTool}
+      onSelectConnectorTool={(style) => {
+        connectorTool = style;
+        if (style) onNotify(`Connector mode (${style}): drag between any shape's blue ports — Esc to cancel.`);
+      }}
+      animationPaneOpen={showAnimationPane}
+      onToggleAnimationPane={() => (showAnimationPane = !showAnimationPane)}
+      customShowCount={(deckMeta.customShows ?? []).length}
+      onOpenCustomShows={() => (showCustomShowsModal = true)}
+      onInsertSummaryZoom={insertSummaryZoomSlide}
+      onOpenAccessibility={() => (showAccessibilityModal = true)}
       onInsertSmartArt={insertSmartArt}
       onUploadImage={() => imgInputEl?.click()}
       onOpenGallery={openGalleryModal}
@@ -5032,12 +5948,14 @@
         if (!activeSlide) return;
         pushUndoSnapshot();
         const bg = { ...(activeSlide.background ?? { color: '', gradient: '', image_filename: '' }) };
-        const ftr = activeSlide.footer_text ?? '';
-        const showNum = Boolean(activeSlide.show_slide_number);
-        slides = slides.map((s) => ({ ...s, background: { ...bg }, footer_text: ftr, show_slide_number: showNum }));
+        slides = slides.map((s) => ({ ...s, background: { ...bg } }));
         scheduleSave();
-        onNotify('Applied background, footer & slide numbers to all slides.');
+        onNotify('Applied slide background to all slides.');
       }}
+      {slideMasterMode}
+      onOpenHeaderFooter={() => (showHeaderFooterModal = true)}
+      onToggleSlideMaster={() => (slideMasterMode = !slideMasterMode)}
+      onResetSlide={resetActiveSlideToMaster}
       onApplyTransitionToAll={() => {
         if (!activeSlide) return;
         pushUndoSnapshot();
@@ -5102,6 +6020,28 @@
         );
       }}
     />
+    {#if slideMasterMode && activeSlide}
+      <SlideMasterBar
+        master={deckMeta.slideMaster ?? defaultSlideMaster()}
+        hideMasterOnActiveSlide={Boolean(activeSlide.hide_master_graphics)}
+        onChangeMaster={updateSlideMaster}
+        onToggleHideOnSlide={(hide) => {
+          pushUndoSnapshot();
+          slides = slides.map((s, i) => (i === activeSlideIdx ? { ...s, hide_master_graphics: hide } : s));
+          scheduleSave();
+        }}
+        onUploadLogo={() => masterLogoInputEl?.click()}
+        onPickGalleryLogo={() => {
+          galleryPickTarget = 'master_logo';
+          void openGalleryModal();
+        }}
+        onClearLogo={() => updateSlideMaster({ logo_url: '' })}
+        onApplyFontsToAll={applyMasterFontsToAllSlides}
+        onOpenHeaderFooter={() => (showHeaderFooterModal = true)}
+        onResetSlide={resetActiveSlideToMaster}
+        onClose={() => (slideMasterMode = false)}
+      />
+    {/if}
     {/if}
 
     <!-- Deck-Wide Find & Replace Bar (`Ctrl+H` / `Ctrl+F`) -->
@@ -5166,7 +6106,19 @@
                 class="thumb-preview-btn"
                 onclick={() => { activeSlideIdx = idx; sorterMode = false; }}
               >
-                <SlideCanvas slide={s} theme={activeTheme} slideNumber={idx + 1} totalSlides={slides.length} mini={true} readonly={true} />
+                <SlideCanvas
+              slide={s}
+              theme={activeTheme}
+              slideNumber={idx + 1}
+              totalSlides={slides.length}
+              {deckTitle}
+              sectionName={resolveSlideSectionName(slides, s.id, deckMeta.sections)}
+              {dialect}
+              headerFooter={deckMeta.headerFooter}
+              slideMaster={deckMeta.slideMaster}
+              mini={true}
+              readonly={true}
+            />
               </button>
             </div>
           {/each}
@@ -5184,6 +6136,11 @@
               theme={activeTheme}
               slideNumber={activeSlideIdx + 1}
               totalSlides={slides.length}
+              {deckTitle}
+              sectionName={resolveSlideSectionName(slides, activeSlide.id, deckMeta.sections)}
+              {dialect}
+              masterMode={slideMasterMode}
+              {connectorTool}
               selectedId={selectedElId}
               selectedIds={selectedElIds}
               {selectedMediaId}
@@ -5194,6 +6151,8 @@
               onSelect={handleSelectElement}
               onMarqueeSelect={handleMarqueeSelect}
               onAltCloneDrag={handleAltCloneDrag}
+              onUpdateHeaderFooterZone={handleInlineSlideHfZoneChange}
+              onOpenHeaderFooterModal={() => (showHeaderFooterModal = true)}
               onSelectMedia={(mid) => {
                 selectedMediaId = mid;
                 if (mid) {
@@ -5206,6 +6165,8 @@
               onUpdateMedia={updateMediaItem}
               onDeleteMedia={deleteMediaItem}
               onMoveGroup={handleMoveGroup}
+              onCreateConnector={handleCreateConnector}
+              onUpdateMotionPath={updateElementMotionPath}
               onQuickAction={(action, id) => {
                 if (action === 'duplicate') duplicateElementIds([id]);
                 else if (action === 'front') {
@@ -5850,8 +6811,8 @@
             <div class="prop-card inner-fill">
               <strong>Image Options</strong>
               <div class="prop-row">
-                <button type="button" class="fmt-btn inner-fill" onclick={() => handleUpdateElement(selectedEl.id, { fit: 'contain' }, true)}>Fit Contain</button>
-                <button type="button" class="fmt-btn inner-fill" onclick={() => handleUpdateElement(selectedEl.id, { fit: 'cover' }, true)}>Fill Cover</button>
+                <button type="button" class="fmt-btn inner-fill" class:active-fmt={(selectedEl.fit ?? 'contain') === 'contain'} onclick={() => handleUpdateElement(selectedEl.id, { fit: 'contain' }, true)}>Fit Contain</button>
+                <button type="button" class="fmt-btn inner-fill" class:active-fmt={selectedEl.fit === 'cover'} onclick={() => handleUpdateElement(selectedEl.id, { fit: 'cover' }, true)}>Fill Cover</button>
               </div>
               <div class="prop-row">
                 <button
@@ -5860,18 +6821,72 @@
                   disabled={!selectedEl.filename}
                   onclick={() => (showCropModal = true)}
                 >
-                  ✂ Crop Image
+                  ✂ Crop Box
                 </button>
-                {#if hasNonEmptyCrop(deckMeta.crops[selectedEl.id])}
+                <button
+                  type="button"
+                  class="fmt-btn inner-fill"
+                  onclick={resetSelectedImage}
+                  title="Reset shape mask, color filter, crop, flip, and rotation"
+                >
+                  ↺ Reset Image
+                </button>
+              </div>
+
+              <div class="img-sub-head">Crop to Shape</div>
+              <div class="img-chip-grid">
+                {#each ([
+                  { id: 'rect', label: '▭ Rect' },
+                  { id: 'rounded', label: '▢ Round' },
+                  { id: 'circle', label: '◯ Circle' },
+                  { id: 'diamond', label: '◇ Diamond' },
+                  { id: 'hexagon', label: '⬡ Hex' },
+                  { id: 'pill', label: '⬭ Pill' },
+                  { id: 'triangle', label: '△ Tri' }
+                ] as const) as sh (sh.id)}
                   <button
                     type="button"
-                    class="mini-act"
-                    onclick={() => applyImageCrop({ top: 0, right: 0, bottom: 0, left: 0 })}
+                    class="fmt-btn inner-fill"
+                    class:active-fmt={(selectedEl.crop_shape ?? 'rect') === sh.id}
+                    onclick={() => handleUpdateElement(selectedEl.id, { crop_shape: sh.id as ImageCropShape }, true)}
                   >
-                    Reset Crop
+                    {sh.label}
                   </button>
-                {/if}
+                {/each}
               </div>
+
+              <div class="img-sub-head">Color Filter</div>
+              <div class="img-chip-grid">
+                {#each ([
+                  { id: 'none', label: 'None' },
+                  { id: 'grayscale', label: 'Grayscale' },
+                  { id: 'warm', label: 'Warm' },
+                  { id: 'high_contrast', label: 'Hi-Contrast' },
+                  { id: 'soft_fade', label: 'Soft Fade' }
+                ] as const) as flt (flt.id)}
+                  <button
+                    type="button"
+                    class="fmt-btn inner-fill"
+                    class:active-fmt={(selectedEl.color_filter ?? 'none') === flt.id}
+                    onclick={() => handleUpdateElement(selectedEl.id, { color_filter: flt.id as ImageColorFilter }, true)}
+                  >
+                    {flt.label}
+                  </button>
+                {/each}
+              </div>
+
+              <label class="range-lbl">
+                Alt-Text (Accessibility)
+                <input
+                  type="text"
+                  class="prop-input inner-fill"
+                  placeholder="Describe image for screen readers..."
+                  value={selectedEl.alt_text ?? ''}
+                  oninput={(e) => handleUpdateElement(selectedEl.id, { alt_text: (e.currentTarget as HTMLInputElement).value }, false)}
+                  onblur={() => scheduleSave()}
+                />
+              </label>
+
               <label class="range-lbl">
                 Corner Radius ({selectedEl.radius ?? 8}px)
                 <input type="range" min="0" max="40" value={selectedEl.radius ?? 8} oninput={(e) => handleUpdateElement(selectedEl.id, { radius: Number((e.currentTarget as HTMLInputElement).value) }, false)} />
@@ -5936,6 +6951,65 @@
                 {/each}
               </div>
               <button type="button" class="fmt-btn inner-fill" onclick={chartAddPoint}>+ Add Data Point</button>
+            </div>
+          {:else if selectedEl.kind === 'connector'}
+            <div class="prop-card inner-fill">
+              <strong>Smart Connector</strong>
+              <select
+                class="rib-sel inner-fill"
+                aria-label="Connector routing style"
+                value={selectedEl.connector_style || 'straight'}
+                onchange={(e) =>
+                  handleUpdateElement(selectedEl.id, { connector_style: (e.currentTarget as HTMLSelectElement).value as ConnectorStyle }, true)}
+              >
+                <option value="straight">Straight Arrow</option>
+                <option value="elbow">Elbow (Orthogonal)</option>
+                <option value="curved">Curved Bezier</option>
+              </select>
+              <ColorPalettePicker
+                value={selectedEl.stroke || activeTheme.accent}
+                variant="swatch"
+                label="Line Color"
+                title="Connector stroke color"
+                onChange={(hex) => handleUpdateElement(selectedEl.id, { stroke: hex }, true)}
+              />
+              <label class="range-lbl">
+                Stroke Width ({selectedEl.stroke_width ?? 3}px)
+                <input
+                  type="range"
+                  min="1"
+                  max="10"
+                  step="1"
+                  value={selectedEl.stroke_width ?? 3}
+                  oninput={(e) => handleUpdateElement(selectedEl.id, { stroke_width: Number((e.currentTarget as HTMLInputElement).value) }, false)}
+                  onchange={() => handleUpdateElement(selectedEl.id, {}, true)}
+                />
+              </label>
+              <div class="prop-row">
+                <button
+                  type="button"
+                  class="fmt-btn inner-fill"
+                  class:active-pill={selectedEl.arrow_end !== false}
+                  onclick={() => handleUpdateElement(selectedEl.id, { arrow_end: selectedEl.arrow_end === false }, true)}
+                >End Arrow</button>
+                <button
+                  type="button"
+                  class="fmt-btn inner-fill"
+                  class:active-pill={Boolean(selectedEl.arrow_start)}
+                  onclick={() => handleUpdateElement(selectedEl.id, { arrow_start: !selectedEl.arrow_start }, true)}
+                >Start Arrow</button>
+                <button
+                  type="button"
+                  class="fmt-btn inner-fill"
+                  class:active-pill={Boolean(selectedEl.dashed)}
+                  onclick={() => handleUpdateElement(selectedEl.id, { dashed: !selectedEl.dashed }, true)}
+                >Dashed</button>
+              </div>
+              <p class="fmt-empty">
+                {selectedEl.start_el_id || selectedEl.end_el_id
+                  ? 'Snapped to shape ports — moving or resizing connected shapes updates this connector automatically.'
+                  : 'Drag either orange endpoint handle onto a shape port to snap.'}
+              </p>
             </div>
           {:else if selectedExtEl && selectedExtEl.kind === 'web_embed'}
             <div class="prop-card inner-fill">
@@ -6076,7 +7150,41 @@
     {/if}
   </aside>
   {/if}
+
+  <!-- Docked Visual Animation Timeline Pane -->
+  {#if !focusMode && showAnimationPane && activeSlide}
+    <AnimationTimelinePane
+      open={showAnimationPane}
+      elements={activeSlide.elements ?? []}
+      anims={deckMeta.anims}
+      selectedId={selectedElId}
+      playingElId={playingAnimElId}
+      onSelect={(id) => handleSelectElement(id, false)}
+      onUpdateAnim={updateElementAnim}
+      onReorder={reorderSlideAnimations}
+      onRemove={(id) => updateElementAnim(id, { preset: 'none', order: 0 })}
+      onPlayAll={previewSlideAnimations}
+      onClose={() => (showAnimationPane = false)}
+    />
+  {/if}
 </section>
+
+<!-- Custom Slide Shows Modal -->
+<CustomShowsModal
+  open={showCustomShowsModal}
+  {slides}
+  customShows={deckMeta.customShows ?? []}
+  onSaveShows={(nextShows) => {
+    persistDeckMeta({ ...deckMeta, customShows: nextShows });
+    scheduleSave();
+    onNotify('Saved Custom Shows.');
+  }}
+  onPresentShow={(sh, cockpit) => {
+    showCustomShowsModal = false;
+    startPresenter(true, cockpit, false, sh);
+  }}
+  onClose={() => (showCustomShowsModal = false)}
+/>
 
 <!-- Unclipped Fixed-Position New Slide Layout Picker -->
 {#if showAddSlideMenu}
@@ -6093,21 +7201,142 @@
   </div>
 {/if}
 
-<!-- Printable Slide Handout Sheet (1-slide-per-page landscape under @media print) -->
-<div class="slides-print-sheet" class:aspect-4-3={aspectRatio === '4:3'}>
-  {#each slides.filter((s) => !s.hidden) as s, idx (s.id)}
-    <div class="print-slide-page">
-      <SlideStageEnhancer
-        slide={s}
-        theme={activeTheme}
-        slideNumber={idx + 1}
-        totalSlides={slides.length}
-        meta={deckMeta}
-        readonly={true}
-      />
-    </div>
-  {/each}
+<!-- Printable Slide Handout & Notes Pages (@media print) -->
+<div class="slides-print-sheet layout-{printLayout}" class:aspect-4-3={aspectRatio === '4:3'}>
+  {#if printLayout === 'full_slide'}
+    {#each slides.filter((s) => !s.hidden) as s, idx (s.id)}
+      <div class="print-slide-page">
+        <SlideStageEnhancer
+          slide={s}
+          theme={activeTheme}
+          slideNumber={idx + 1}
+          totalSlides={slides.length}
+          {deckTitle}
+          sectionName={resolveSlideSectionName(slides, s.id, deckMeta.sections)}
+          {dialect}
+          meta={deckMeta}
+          readonly={true}
+        />
+      </div>
+    {/each}
+  {:else if printLayout === 'notes_page'}
+    {#each slides.filter((s) => !s.hidden) as s, idx (s.id)}
+      <div class="print-handout-page is-portrait">
+        <div class="print-notes-top">
+          <div class="print-slide-frame">
+            <SlideStageEnhancer
+              slide={s}
+              theme={activeTheme}
+              slideNumber={idx + 1}
+              totalSlides={slides.length}
+              {deckTitle}
+              sectionName={resolveSlideSectionName(slides, s.id, deckMeta.sections)}
+              {dialect}
+              meta={deckMeta}
+              readonly={true}
+            />
+          </div>
+        </div>
+        <div class="print-notes-box">
+          <div class="print-notes-label">Slide {idx + 1}: {s.heading || 'Untitled'} — Speaker Notes</div>
+          <div class="print-notes-body">{s.notes?.trim() || 'No speaker notes.'}</div>
+        </div>
+      </div>
+    {/each}
+  {:else if printLayout === 'handout_3_notes'}
+    {#each chunkVisibleSlides(3) as pageChunk, pIdx (pIdx)}
+      <div class="print-handout-page is-portrait">
+        <div class="print-handout-head">{deckTitle} · Handout Page {pIdx + 1}</div>
+        <div class="print-3-rows">
+          {#each pageChunk as item (item.slide.id)}
+            <div class="print-3-row">
+              <div class="print-3-slide">
+                <SlideStageEnhancer
+                  slide={item.slide}
+                  theme={activeTheme}
+                  slideNumber={item.num}
+                  totalSlides={slides.length}
+                  {deckTitle}
+                  sectionName={resolveSlideSectionName(slides, item.slide.id, deckMeta.sections)}
+                  {dialect}
+                  meta={deckMeta}
+                  mini={true}
+                  readonly={true}
+                />
+              </div>
+              <div class="print-3-lines">
+                <div class="print-3-caption">Slide {item.num}: {item.slide.heading || ''}</div>
+                <div class="ruled-line"></div>
+                <div class="ruled-line"></div>
+                <div class="ruled-line"></div>
+                <div class="ruled-line"></div>
+                <div class="ruled-line"></div>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/each}
+  {:else}
+    {@const perPage = printLayout === 'handout_2' ? 2 : printLayout === 'handout_4' ? 4 : 6}
+    {#each chunkVisibleSlides(perPage) as pageChunk, pIdx (pIdx)}
+      <div
+        class="print-handout-page"
+        class:is-portrait={printLayout === 'handout_2'}
+        class:is-landscape={printLayout !== 'handout_2'}
+      >
+        <div class="print-handout-head">{deckTitle} · Page {pIdx + 1}</div>
+        <div class="print-grid grid-{perPage}">
+          {#each pageChunk as item (item.slide.id)}
+            <div class="print-grid-cell">
+              <div class="print-slide-frame">
+                <SlideStageEnhancer
+                  slide={item.slide}
+                  theme={activeTheme}
+                  slideNumber={item.num}
+                  totalSlides={slides.length}
+                  {deckTitle}
+                  sectionName={resolveSlideSectionName(slides, item.slide.id, deckMeta.sections)}
+                  {dialect}
+                  meta={deckMeta}
+                  mini={true}
+                  readonly={true}
+                />
+              </div>
+              <div class="print-cell-num">Slide {item.num}</div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/each}
+  {/if}
 </div>
+
+<!-- Phase 8: Accessibility Checker Modal -->
+<AccessibilityCheckerModal
+  open={showAccessibilityModal}
+  {slides}
+  theme={activeTheme}
+  onJumpToIssue={(slideIdx, elId) => {
+    if (slideIdx >= 0 && slideIdx < slides.length) activeSlideIdx = slideIdx;
+    selectedElId = elId;
+    selectedElIds = [elId];
+    showAccessibilityModal = false;
+    openInspectorTab('format');
+  }}
+  onAutoFix={handleA11yAutoFix}
+  onClose={() => (showAccessibilityModal = false)}
+/>
+
+<!-- Phase 8: Handout & Notes Page Print Layout Modal -->
+<HandoutPrintModal
+  open={showHandoutPrintModal}
+  layout={printLayout}
+  slideCount={slides.filter((s) => !s.hidden).length}
+  onSelectLayout={(l) => (printLayout = l)}
+  onPrint={() => void triggerHandoutPrint(printLayout)}
+  onClose={() => (showHandoutPrintModal = false)}
+/>
 
 <!-- Local Juno Gallery Image Picker Modal (shared component) -->
 <QuickInsertPalette
@@ -6130,10 +7359,27 @@
 <GalleryImagePickerModal
   open={showGalleryModal}
   items={galleryItems}
-  subtitle="Select any local artwork from Juno Gallery"
+  subtitle={galleryPickTarget === 'master_logo' ? 'Choose a local image from Juno Gallery for your Slide Master corner logo' : 'Select any local artwork from Juno Gallery'}
   onSelect={insertGalleryImage}
-  onClose={() => (showGalleryModal = false)}
+  onClose={() => {
+    showGalleryModal = false;
+    galleryPickTarget = 'slide';
+  }}
 />
+
+<!-- PowerPoint-Grade Dynamic Slide Header & Footer Modal -->
+{#if activeSlide}
+  <SlideHeaderFooterModal
+    open={showHeaderFooterModal}
+    config={resolveEffectiveSlideHf(deckMeta.headerFooter, activeSlide)}
+    hasSlideOverride={Boolean(activeSlide.header_footer_override)}
+    activeSlideNumber={activeSlideIdx + 1}
+    onApplyToSlide={applyHeaderFooterToSlide}
+    onApplyToAll={applyHeaderFooterToAll}
+    onClearSlideOverride={clearSlideHfOverride}
+    onClose={() => (showHeaderFooterModal = false)}
+  />
+{/if}
 
 <!-- Non-Destructive Image Crop Modal -->
 <ImageCropModal
@@ -6252,6 +7498,8 @@
   {activeSlideIdx}
   {activeSlide}
   {nextSlide}
+  {deckTitle}
+  {dialect}
   theme={activeTheme}
   meta={deckMeta}
   {revealStep}
@@ -6449,6 +7697,17 @@
       {/each}
       <button type="button" class="pw-btn" onclick={clearHighlighterCanvas}>Clear</button>
     {/if}
+    {#if summaryZoomReturnInfo}
+      <button
+        type="button"
+        class="pw-btn"
+        class:accent={summaryZoomReturnInfo.isLastInSection}
+        title="Return to Summary Zoom overview slide"
+        onclick={() => jumpToPresenterSlide(summaryZoomReturnInfo.zoomIdx)}
+      >
+        ↩ {summaryZoomReturnInfo.isLastInSection ? 'End of Section · Summary Zoom' : 'Summary Zoom'}
+      </button>
+    {/if}
   </div>
 {/if}
 
@@ -6576,6 +7835,18 @@
   }
   .slides-studio.has-left.has-right {
     grid-template-columns: 256px minmax(0, 1fr) 304px;
+  }
+  .slides-studio.has-anim {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+  .slides-studio.has-left.has-anim {
+    grid-template-columns: 256px minmax(0, 1fr) 300px;
+  }
+  .slides-studio.has-right.has-anim {
+    grid-template-columns: minmax(0, 1fr) 304px 300px;
+  }
+  .slides-studio.has-left.has-right.has-anim {
+    grid-template-columns: 256px minmax(0, 1fr) 304px 300px;
   }
   .slides-studio.is-focus {
     grid-template-columns: minmax(0, 1fr);
@@ -6709,12 +7980,44 @@
     size: landscape;
     margin: 0;
   }
+  @page juno-handout-portrait {
+    size: portrait;
+    margin: 10mm;
+  }
+  @page juno-handout-landscape {
+    size: landscape;
+    margin: 10mm;
+  }
+  .img-sub-head {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-top: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .img-chip-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .fmt-btn.active-fmt {
+    background: var(--brand) !important;
+    color: var(--brand-ink) !important;
+    font-weight: 600;
+  }
   @media print {
     .slides-studio {
       display: none !important;
     }
     .slides-print-sheet {
       display: block !important;
+      background: #ffffff;
+      color: #0f172a;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .slides-print-sheet.layout-full_slide {
       background: #000000;
     }
     .print-slide-page {
@@ -6730,9 +8033,123 @@
       margin: 0;
       box-sizing: border-box;
     }
-    .print-slide-page:last-child {
+    .print-handout-page {
+      page: juno-handout-portrait;
+      width: 100%;
+      min-height: 94vh;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 6px;
+      box-sizing: border-box;
+      page-break-after: always;
+      break-after: page;
+      background: #ffffff;
+      color: #0f172a;
+    }
+    .print-handout-page.is-landscape {
+      page: juno-handout-landscape;
+    }
+    .print-slide-page:last-child,
+    .print-handout-page:last-child {
       page-break-after: auto;
       break-after: auto;
+    }
+    .print-handout-head {
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+      border-bottom: 1px solid #cbd5e1;
+      padding-bottom: 4px;
+    }
+    .print-slide-frame {
+      width: 100%;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .print-notes-top {
+      width: 88%;
+      margin: 0 auto;
+    }
+    .print-notes-box {
+      flex: 1;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 14px;
+      background: #f8fafc;
+    }
+    .print-notes-label {
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      color: #1e293b;
+    }
+    .print-notes-body {
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      color: #334155;
+    }
+    .print-3-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      flex: 1;
+    }
+    .print-3-row {
+      display: grid;
+      grid-template-columns: 46% 1fr;
+      gap: 16px;
+      align-items: center;
+    }
+    .print-3-slide {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .print-3-lines {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .print-3-caption {
+      font-size: 11px;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: -6px;
+    }
+    .ruled-line {
+      border-bottom: 1px solid #94a3b8;
+      height: 1px;
+      width: 100%;
+    }
+    .print-grid {
+      display: grid;
+      gap: 14px;
+      flex: 1;
+      align-content: start;
+    }
+    .print-grid.grid-2 {
+      grid-template-columns: 1fr;
+      width: 78%;
+      margin: 0 auto;
+    }
+    .print-grid.grid-4 {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .print-grid.grid-6 {
+      grid-template-columns: repeat(3, 1fr);
+    }
+    .print-grid-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .print-cell-num {
+      font-size: 10px;
+      color: #64748b;
+      text-align: center;
     }
   }
   .deck-rail,

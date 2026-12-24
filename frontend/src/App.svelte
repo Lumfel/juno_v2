@@ -706,6 +706,10 @@
       }>).detail;
       openVoiceOrb(detail);
     };
+    const onNavigateStudio = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ page?: PageId }>).detail;
+      if (detail?.page) navigate(detail.page);
+    };
     const onFocusIn = (ev: FocusEvent) => {
       const el = ev.target as HTMLElement | null;
       if (!el || el.closest('.orb-modal')) return;
@@ -736,6 +740,7 @@
     window.addEventListener('keydown', handleKeydown);
     window.addEventListener('juno:request-exit', onNativeExitReq);
     window.addEventListener('juno:open-voice-orb', onOpenVoiceOrbEvt);
+    window.addEventListener('juno:navigate-studio', onNavigateStudio);
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('selectionchange', onSelectionChange);
 
@@ -805,6 +810,7 @@
       window.removeEventListener('pywebviewready', onPyWebViewReady);
       window.removeEventListener('juno:request-exit', onNativeExitReq);
       window.removeEventListener('juno:open-voice-orb', onOpenVoiceOrbEvt);
+      window.removeEventListener('juno:navigate-studio', onNavigateStudio);
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('selectionchange', onSelectionChange);
     };

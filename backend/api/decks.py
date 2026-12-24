@@ -62,6 +62,7 @@ class DeckCreateRequest(BaseModel):
     dialect: Literal["en-US", "en-GB"] = "en-US"
     theme_preset: DeckThemeSchema = "juno_night"
     slides: list[SlidePayload] | None = None
+    deck_meta: dict[str, Any] | None = None
 
 
 class DeckUpdateRequest(BaseModel):
@@ -69,6 +70,7 @@ class DeckUpdateRequest(BaseModel):
     dialect: Literal["en-US", "en-GB"] | None = None
     theme_preset: DeckThemeSchema | None = None
     slides: list[SlidePayload] | None = None
+    deck_meta: dict[str, Any] | None = None
 
 
 def build_decks_router(decks: DecksService) -> APIRouter:
@@ -89,6 +91,7 @@ def build_decks_router(decks: DecksService) -> APIRouter:
             dialect=req.dialect,
             theme_preset=req.theme_preset,
             slides=[s.model_dump(exclude_none=True) for s in req.slides] if req.slides is not None else None,
+            deck_meta=req.deck_meta,
         )
         return {"deck": deck}
 
@@ -123,6 +126,7 @@ def build_decks_router(decks: DecksService) -> APIRouter:
             dialect=req.dialect,
             theme_preset=req.theme_preset,
             slides=[s.model_dump(exclude_none=True) for s in req.slides] if req.slides is not None else None,
+            deck_meta=req.deck_meta,
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Deck #{id} not found.")

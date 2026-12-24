@@ -56,6 +56,8 @@ class DocumentCreateRequest(BaseModel):
     indents: dict[str, Any] | None = None
     storyboard: dict[str, Any] | None = None
     header_footer: dict[str, Any] | None = None
+    sections: list[dict[str, Any]] | None = None
+    styles: dict[str, Any] | None = None
 
 
 class DocumentUpdateRequest(BaseModel):
@@ -77,6 +79,8 @@ class DocumentUpdateRequest(BaseModel):
     indents: dict[str, Any] | None = None
     storyboard: dict[str, Any] | None = None
     header_footer: dict[str, Any] | None = None
+    sections: list[dict[str, Any]] | None = None
+    styles: dict[str, Any] | None = None
 
 
 class QuickFlashcardRequest(BaseModel):
@@ -88,6 +92,13 @@ class QuickFlashcardRequest(BaseModel):
 
 class VersionCreateRequest(BaseModel):
     label: str = Field(default="Checkpoint", max_length=120)
+
+
+class MailMergeRequest(BaseModel):
+    rows: list[dict[str, Any]] = Field(..., min_length=1, max_length=200)
+    output_format: Literal["docx_zip", "html_pack"] = "docx_zip"
+    filename_column: str = Field(default="", max_length=80)
+    track_mode: Literal["accept", "reject", "markup"] = "accept"
 
 
 class StoryboardUpdateRequest(BaseModel):
@@ -213,19 +224,40 @@ def build_documents_router(docs: DocumentsService) -> APIRouter:
     def export_document(
         id: int,
         format: Literal["docx", "md", "html"] = Query(default="docx"),
+        track_mode: Literal["accept", "reject", "markup"] = Query(default="accept"),
     ) -> Response:
         try:
             if format == "md":
-                data, filename = docs.export_markdown_bytes(id)
+                data, filename = docs.export_markdown_bytes(id, track_mode=track_mode)
                 mime = "text/markdown; charset=utf-8"
             elif format == "html":
-                data, filename = docs.export_html_bytes(id)
+                data, filename = docs.export_html_bytes(id, track_mode=track_mode)
                 mime = "text/html; charset=utf-8"
             else:
-                data, filename = docs.export_docx_bytes(id)
+                data, filename = docs.export_docx_bytes(id, track_mode=track_mode)
                 mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @router.post("/{id}/mail-merge")
+    def mail_merge_document(id: int, req: MailMergeRequest) -> Response:
+        try:
+            data, filename, mime = docs.export_mail_merge_bytes(
+                id,
+                req.rows,
+                output_format=req.output_format,
+                filename_column=req.filename_column,
+                track_mode=req.track_mode,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return Response(
             content=data,
             media_type=mime,

@@ -206,12 +206,25 @@
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
   import ContextMenu, { type ContextMenuItem } from './shared/ContextMenu.svelte';
   import GalleryImagePickerModal from './shared/GalleryImagePickerModal.svelte';
+  import { portal } from '../lib/portal';
   import { getGallery, uploadDocumentMedia, type GalleryItem } from '../lib/bridge';
+
+  interface BacklinkRef {
+    id: string;
+    kind: 'incoming' | 'outgoing' | 'mention' | 'word_heading' | 'word_mention';
+    badge: string;
+    label: string;
+    nodeId?: string;
+    anchorId?: string;
+    wordQuery?: string;
+  }
 
   interface Props {
     graph: StoryboardGraph;
     headingOptions: StoryboardHeadingOption[];
     documentPlainText?: string;
+    focusNodeId?: string | null;
+    onClearFocusNode?: () => void;
     onChange: (next: StoryboardGraph) => void;
     onJumpAnchor: (anchorText: string) => void;
     onSendToComment: (node: StoryboardNode) => void;
@@ -224,6 +237,8 @@
     graph,
     headingOptions,
     documentPlainText = '',
+    focusNodeId = null,
+    onClearFocusNode,
     onChange,
     onJumpAnchor,
     onSendToComment,
@@ -346,6 +361,350 @@
   let showGalleryModal = $state(false);
   let galleryTargetNodeId = $state<string | null>(null);
   let galleryItems = $state<GalleryItem[]>([]);
+
+  // Phase 9: Bidirectional Cross-Referencing, @Mentions & Isolate Connected
+  let expandedRefsNodeIds = $state<Record<string, boolean>>({});
+  let isolatedNodeId = $state<string | null>(null);
+  let pulsedNodeId = $state<string | null>(null);
+  let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  interface MentionAutocompleteState {
+    nodeId: string;
+    blockIdx: number | null;
+    query: string;
+    startPos: number;
+    endPos: number;
+    x: number;
+    y: number;
+    activeIdx: number;
+    targetEl: HTMLTextAreaElement;
+  }
+  let mentionMenu = $state<MentionAutocompleteState | null>(null);
+
+  const MENTION_TYPE_ORDER: Record<StoryboardNodeType, number> = {
+    character: 0,
+    scene: 1,
+    image: 2,
+    note: 3
+  };
+
+  const mentionCandidates = $derived.by(() => {
+    if (!mentionMenu) return [];
+    const q = mentionMenu.query.trim().toLowerCase();
+    return graph.scenes
+      .filter((n) => n.id !== mentionMenu?.nodeId && n.title.trim().length > 0)
+      .filter((n) => !q || n.title.toLowerCase().includes(q) || n.node_type.includes(q))
+      .sort((a, b) => {
+        const ta = MENTION_TYPE_ORDER[a.node_type] ?? 9;
+        const tb = MENTION_TYPE_ORDER[b.node_type] ?? 9;
+        if (ta !== tb) return ta - tb;
+        return a.title.localeCompare(b.title);
+      })
+      .slice(0, 8);
+  });
+
+  function nodeFullSearchText(n: StoryboardNode): string {
+    return [n.summary, ...(n.text_blocks ?? [])].filter(Boolean).join('\n');
+  }
+
+  function extractMentionedNodes(sourceNode: StoryboardNode): StoryboardNode[] {
+    const txt = nodeFullSearchText(sourceNode);
+    if (!txt.includes('@')) return [];
+    const lower = txt.toLowerCase();
+    const hits: StoryboardNode[] = [];
+    for (const cand of graph.scenes) {
+      if (cand.id === sourceNode.id) continue;
+      const t = cand.title.trim();
+      if (t.length < 2) continue;
+      const needle = `@${t.toLowerCase()}`;
+      if (lower.includes(needle)) {
+        hits.push(cand);
+      }
+    }
+    return hits;
+  }
+
+  const backlinksByNode = $derived.by(() => {
+    const map = new Map<string, BacklinkRef[]>();
+    const byId = new Map(graph.scenes.map((n) => [n.id, n]));
+    const plain = documentPlainText || '';
+
+    for (const n of graph.scenes) {
+      const refs: BacklinkRef[] = [];
+
+      // 1. Incoming strings
+      for (const e of graph.edges) {
+        if (e.target_id === n.id) {
+          const src = byId.get(e.source_id);
+          if (src) {
+            refs.push({
+              id: `in_${e.id}`,
+              kind: 'incoming',
+              badge: '← String',
+              label: e.label.trim() ? `${src.title} (${e.label.trim()})` : src.title,
+              nodeId: src.id
+            });
+          }
+        }
+      }
+
+      // 2. Outgoing strings
+      for (const e of graph.edges) {
+        if (e.source_id === n.id) {
+          const dst = byId.get(e.target_id);
+          if (dst) {
+            refs.push({
+              id: `out_${e.id}`,
+              kind: 'outgoing',
+              badge: '→ String',
+              label: e.label.trim() ? `${dst.title} (${e.label.trim()})` : dst.title,
+              nodeId: dst.id
+            });
+          }
+        }
+      }
+
+      // 3. @Title mentions inside other Storyboard cards
+      const tClean = n.title.trim();
+      if (tClean.length >= 2) {
+        const needle = `@${tClean.toLowerCase()}`;
+        for (const other of graph.scenes) {
+          if (other.id === n.id) continue;
+          if (nodeFullSearchText(other).toLowerCase().includes(needle)) {
+            refs.push({
+              id: `at_${other.id}`,
+              kind: 'mention',
+              badge: '@ Card',
+              label: other.title,
+              nodeId: other.id
+            });
+          }
+        }
+      }
+
+      // 4. Linked Word heading
+      if (n.section_anchor.trim()) {
+        const matchedH =
+          headingOptions.find((h) => h.id === n.section_anchor) ||
+          headingOptions.find((h) => h.text.trim().toLowerCase() === n.section_anchor.trim().toLowerCase());
+        if (matchedH) {
+          refs.push({
+            id: `wh_${matchedH.id}`,
+            kind: 'word_heading',
+            badge: `§ H${matchedH.level}`,
+            label: matchedH.text,
+            anchorId: matchedH.id
+          });
+        }
+      }
+
+      // 5. Mentions in Word document body text
+      if (tClean.length >= 2 && plain.trim()) {
+        const esc = tClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`(?:@|\\b)${esc}\\b`, 'gi');
+        let c = 0;
+        while (re.exec(plain) !== null) {
+          c += 1;
+          if (c > 999) break;
+        }
+        if (c > 0) {
+          refs.push({
+            id: `wm_${n.id}`,
+            kind: 'word_mention',
+            badge: '📄 Word',
+            label: `${c} mention${c === 1 ? '' : 's'} in document`,
+            wordQuery: tClean
+          });
+        }
+      }
+
+      map.set(n.id, refs);
+    }
+    return map;
+  });
+
+  const isolatedNeighborSet = $derived.by(() => {
+    if (!isolatedNodeId) return null;
+    const set = new Set<string>([isolatedNodeId]);
+    for (const e of graph.edges) {
+      if (e.source_id === isolatedNodeId) set.add(e.target_id);
+      if (e.target_id === isolatedNodeId) set.add(e.source_id);
+    }
+    const focus = graph.scenes.find((n) => n.id === isolatedNodeId);
+    if (focus) {
+      for (const m of extractMentionedNodes(focus)) set.add(m.id);
+      const tLow = focus.title.trim().toLowerCase();
+      if (tLow.length >= 2) {
+        const needle = `@${tLow}`;
+        for (const other of graph.scenes) {
+          if (nodeFullSearchText(other).toLowerCase().includes(needle)) {
+            set.add(other.id);
+          }
+        }
+      }
+    }
+    return set;
+  });
+
+  function centerOnNode(nodeId: string) {
+    const target = graph.scenes.find((n) => n.id === nodeId);
+    if (!target) return;
+    viewMode = 'canvas';
+    selectedNodeIds = [nodeId];
+    const z = Math.max(0.75, Math.min(1.25, vp.zoom || 1));
+    const nextX = Math.round(canvasSize.w / 2 - (target.x + NODE_W / 2) * z);
+    const nextY = Math.round(canvasSize.h / 2 - (target.y + EST_NODE_H / 2) * z);
+    vp = { x: nextX, y: nextY, zoom: z };
+    commitGraph({ viewport: vp });
+    pulsedNodeId = nodeId;
+    if (pulseTimer) clearTimeout(pulseTimer);
+    pulseTimer = setTimeout(() => {
+      pulsedNodeId = null;
+      pulseTimer = null;
+    }, 1800);
+  }
+
+  $effect(() => {
+    if (!focusNodeId) return;
+    const id = focusNodeId;
+    queueMicrotask(() => {
+      centerOnNode(id);
+      onClearFocusNode?.();
+    });
+  });
+
+  function toggleRefsDrawer(nodeId: string) {
+    expandedRefsNodeIds = {
+      ...expandedRefsNodeIds,
+      [nodeId]: !expandedRefsNodeIds[nodeId]
+    };
+  }
+
+  function jumpToBacklink(ref: BacklinkRef) {
+    if (ref.nodeId) {
+      centerOnNode(ref.nodeId);
+    } else if (ref.anchorId) {
+      onJumpAnchor(ref.anchorId);
+    } else if (ref.wordQuery && onCycleMention) {
+      onCycleMention(ref.wordQuery);
+    }
+  }
+
+  function relinkMissingHeading(node: StoryboardNode) {
+    if (headingOptions.length === 0) {
+      onNotify('Add H1/H2/H3 headings in your Word document first, then re-link.');
+      return;
+    }
+    // Try best fuzzy title match first, otherwise focus the card's anchor dropdown
+    const q = node.title.trim().toLowerCase();
+    const best =
+      headingOptions.find((h) => h.text.trim().toLowerCase() === q) ||
+      headingOptions.find((h) => q.length >= 3 && h.text.toLowerCase().includes(q));
+    if (best) {
+      updateNode(node.id, { section_anchor: best.id });
+      onNotify(`Re-linked "${node.title}" → "${best.text}".`);
+      return;
+    }
+    const sel = canvasEl?.querySelector(`[data-sb-node-id="${node.id}"] .node-anchor-sel`) as HTMLSelectElement | null;
+    if (sel) {
+      sel.focus();
+      onNotify('Choose the new heading from the dropdown below.');
+    } else {
+      updateNode(node.id, { section_anchor: headingOptions[0].id });
+      onNotify(`Re-linked "${node.title}" → "${headingOptions[0].text}".`);
+    }
+  }
+
+  function handleMentionTextareaInput(
+    e: Event,
+    node: StoryboardNode,
+    blockIdx: number | null
+  ) {
+    const ta = e.currentTarget as HTMLTextAreaElement;
+    const val = ta.value;
+    if (blockIdx === null) {
+      updateNode(node.id, { summary: val });
+    } else {
+      updateTextBoxInNode(node, blockIdx, val);
+    }
+    const pos = ta.selectionStart ?? val.length;
+    const before = val.slice(0, pos);
+    const m = /(?:^|[\s([{"'])@([A-Za-z0-9 _'-]{0,28})$/.exec(before);
+    if (!m) {
+      if (mentionMenu?.nodeId === node.id) mentionMenu = null;
+      return;
+    }
+    const query = m[1];
+    const startPos = pos - query.length - 1; // points to '@'
+    const rect = ta.getBoundingClientRect();
+    mentionMenu = {
+      nodeId: node.id,
+      blockIdx,
+      query,
+      startPos,
+      endPos: pos,
+      x: Math.max(12, Math.min(window.innerWidth - 260, rect.left + 10)),
+      y: Math.min(window.innerHeight - 250, rect.bottom + 4),
+      activeIdx: 0,
+      targetEl: ta
+    };
+  }
+
+  function applyMentionSelection(targetNode: StoryboardNode) {
+    if (!mentionMenu) return;
+    const { nodeId, blockIdx, startPos, endPos, targetEl } = mentionMenu;
+    const srcNode = graph.scenes.find((n) => n.id === nodeId);
+    if (!srcNode) {
+      mentionMenu = null;
+      return;
+    }
+    const curVal = blockIdx === null ? srcNode.summary : (srcNode.text_blocks?.[blockIdx] ?? '');
+    const insertStr = `@${targetNode.title.trim()} `;
+    const nextVal = curVal.slice(0, startPos) + insertStr + curVal.slice(endPos);
+    if (blockIdx === null) {
+      updateNode(nodeId, { summary: nextVal });
+    } else {
+      updateTextBoxInNode(srcNode, blockIdx, nextVal);
+    }
+    const nextCursor = startPos + insertStr.length;
+    mentionMenu = null;
+    queueMicrotask(() => {
+      try {
+        targetEl.focus();
+        targetEl.setSelectionRange(nextCursor, nextCursor);
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  function handleMentionTextareaKeydown(e: KeyboardEvent) {
+    if (!mentionMenu || mentionCandidates.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      mentionMenu = {
+        ...mentionMenu,
+        activeIdx: (mentionMenu.activeIdx + 1) % mentionCandidates.length
+      };
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      mentionMenu = {
+        ...mentionMenu,
+        activeIdx: (mentionMenu.activeIdx - 1 + mentionCandidates.length) % mentionCandidates.length
+      };
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      const chosen = mentionCandidates[mentionMenu.activeIdx] || mentionCandidates[0];
+      if (chosen) applyMentionSelection(chosen);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      mentionMenu = null;
+    }
+  }
 
   const groupsList = $derived.by(() => graph.groups || []);
   const selectedEdge = $derived.by(() => graph.edges.find((e) => e.id === selectedEdgeId) || null);
@@ -1179,6 +1538,13 @@
           action: () => startStringLinkFrom(activeIds, cx, cy)
         },
         {
+          icon: '🎯',
+          label: isolatedNodeId === node.id ? 'Clear Isolate' : 'Isolate Connected',
+          action: () => {
+            isolatedNodeId = isolatedNodeId === node.id ? null : node.id;
+          }
+        },
+        {
           icon: '⇄',
           label: 'Change Type',
           children: (['scene', 'character', 'image', 'note'] as StoryboardNodeType[]).map((t) => ({
@@ -1473,6 +1839,8 @@
     if (e.button === 1) e.preventDefault();
     if (!clickedOnInteractive && e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       selectedNodeIds = [];
+      if (isolatedNodeId) isolatedNodeId = null;
+      if (mentionMenu) mentionMenu = null;
     }
     if (!target?.closest('.edge-popover')) {
       selectedEdgeId = null;
@@ -1783,6 +2151,8 @@
       connecting = null;
       stringLink = null;
       marquee = null;
+      isolatedNodeId = null;
+      mentionMenu = null;
       ctxMenu = { ...ctxMenu, open: false };
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && !isEditing) {
       if (selectedEdgeId) {
@@ -1897,6 +2267,7 @@
 
   onDestroy(() => {
     if (wheelSaveTimer) clearTimeout(wheelSaveTimer);
+    if (pulseTimer) clearTimeout(pulseTimer);
     if (dragRafId !== null) cancelAnimationFrame(dragRafId);
     window.removeEventListener('pointermove', handleWindowPointerMove);
     window.removeEventListener('pointerup', handleWindowPointerUp);
@@ -2151,10 +2522,19 @@
               <textarea
                 class="node-desc sb-tl-desc"
                 rows="3"
-                placeholder="Plot beat summary…"
+                placeholder="Plot beat summary… (type @ to mention a node)"
                 value={node.summary}
-                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+                oninput={(e) => handleMentionTextareaInput(e, node, null)}
+                onkeydown={handleMentionTextareaKeydown}
               ></textarea>
+
+              {#if isLinked && !matchedHeading}
+                <div class="broken-link-bar">
+                  <span class="broken-chip">⚠ Missing heading</span>
+                  <button type="button" class="broken-act" onclick={() => relinkMissingHeading(node)}>Re-link</button>
+                  <button type="button" class="broken-act" onclick={() => updateNode(node.id, { section_anchor: '' })}>Unlink</button>
+                </div>
+              {/if}
 
               <div class="sb-tl-tension">
                 <span class="sb-tl-t-lbl">Tension {node.anticipation}/10</span>
@@ -2308,8 +2688,9 @@
           {@const geom = edgeGeometry(edge)}
           {#if geom}
             {@const isSel = selectedEdgeId === edge.id}
+            {@const isEdgeDimmed = Boolean(isolatedNeighborSet && (!isolatedNeighborSet.has(edge.source_id) || !isolatedNeighborSet.has(edge.target_id)))}
             {@const strokeCol = edge.color || (isSel ? 'var(--brand)' : '#ef4444')}
-            <g class="sb-edge-group" style="color: {strokeCol};">
+            <g class="sb-edge-group" class:is-dimmed-edge={isEdgeDimmed} style="color: {strokeCol};">
               <!-- Wide transparent click/right-click target -->
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2411,7 +2792,13 @@
         {@const resolvedSelectVal = matchedHeading ? matchedHeading.id : node.section_anchor}
         {@const isDropTarget = connecting?.hoverTargetId === node.id || stringLink?.hoverTargetId === node.id}
         {@const isSelected = selectedNodeSet.has(node.id)}
+        {@const isDimmed = Boolean(isolatedNeighborSet && !isolatedNeighborSet.has(node.id))}
+        {@const isPulsed = pulsedNodeId === node.id}
         {@const charMentions = node.node_type === 'character' ? (characterMentionMap.get(node.id) ?? 0) : 0}
+        {@const nodeRefs = backlinksByNode.get(node.id) ?? []}
+        {@const refsOpen = Boolean(expandedRefsNodeIds[node.id])}
+        {@const outgoingMentions = extractMentionedNodes(node)}
+        {@const isBrokenLink = isLinked && !matchedHeading}
 
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -2420,6 +2807,8 @@
           class:is-selected={isSelected}
           class:is-dragging={isNodeDragging}
           class:is-connect-target={isDropTarget}
+          class:is-dimmed={isDimmed}
+          class:is-pulsed={isPulsed}
           data-sb-node-id={node.id}
           style="left: {node.x}px; top: {node.y}px; width: {NODE_W}px; --node-accent: {accent};{dragTx !== 0 || dragTy !== 0 ? ` transform: translate3d(${dragTx}px, ${dragTy}px, 0);` : ''}"
           onpointerdown={(e) => startNodeDrag(e, node)}
@@ -2458,6 +2847,21 @@
               <option value="note">Note</option>
             </select>
             <div class="node-strip-right">
+              {#if nodeRefs.length > 0}
+                <button
+                  type="button"
+                  class="node-refs-pill"
+                  class:active={refsOpen}
+                  title="Show {nodeRefs.length} live backlink{nodeRefs.length === 1 ? '' : 's'} &amp; cross-references"
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    toggleRefsDrawer(node.id);
+                  }}
+                >
+                  🔗 {nodeRefs.length} {nodeRefs.length === 1 ? 'ref' : 'refs'}
+                </button>
+              {/if}
               {#if node.node_type === 'character'}
                 <button
                   type="button"
@@ -2611,20 +3015,22 @@
               <textarea
                 class="node-desc char-multi-ta"
                 rows="2"
-                placeholder="Backstory, motivation, voice…"
+                placeholder="Backstory, motivation, voice… (type @ to cross-link)"
                 aria-label="Character notes"
                 value={node.summary}
-                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+                oninput={(e) => handleMentionTextareaInput(e, node, null)}
+                onkeydown={handleMentionTextareaKeydown}
               ></textarea>
               {#each node.text_blocks ?? [] as blk, bIdx (bIdx)}
                 <div class="char-extra-box">
                   <textarea
                     class="node-desc char-multi-ta"
                     rows="2"
-                    placeholder="Additional notes…"
+                    placeholder="Additional notes… (type @ to cross-link)"
                     aria-label="Additional character textbox {bIdx + 1}"
                     value={blk}
-                    oninput={(e) => updateTextBoxInNode(node, bIdx, (e.currentTarget as HTMLTextAreaElement).value)}
+                    oninput={(e) => handleMentionTextareaInput(e, node, bIdx)}
+                    onkeydown={handleMentionTextareaKeydown}
                   ></textarea>
                   <button
                     type="button"
@@ -2715,10 +3121,11 @@
               <textarea
                 class="node-desc note-ta"
                 rows="4"
-                placeholder="Jot down a quick idea, reminder, or clue…"
+                placeholder="Jot down a quick idea, reminder, or clue… (type @ to mention)"
                 aria-label="Sticky note text"
                 value={node.summary}
-                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+                oninput={(e) => handleMentionTextareaInput(e, node, null)}
+                onkeydown={handleMentionTextareaKeydown}
               ></textarea>
             </div>
 
@@ -2792,12 +3199,22 @@
               <textarea
                 class="node-desc"
                 rows="3"
-                placeholder="Write scene notes, beats, or cause & effect…"
+                placeholder="Write scene notes, beats, or cause & effect… (type @ to mention)"
                 aria-label="Scene notes"
                 value={node.summary}
-                oninput={(e) => updateNode(node.id, { summary: (e.currentTarget as HTMLTextAreaElement).value })}
+                oninput={(e) => handleMentionTextareaInput(e, node, null)}
+                onkeydown={handleMentionTextareaKeydown}
               ></textarea>
             </div>
+
+            {#if isBrokenLink}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div class="broken-link-bar" onpointerdown={(e) => e.stopPropagation()}>
+                <span class="broken-chip" title="Saved heading '{node.section_anchor}' no longer exists in the Word document">⚠ Missing heading</span>
+                <button type="button" class="broken-act" onclick={() => relinkMissingHeading(node)}>Re-link</button>
+                <button type="button" class="broken-act" onclick={() => updateNode(node.id, { section_anchor: '' })}>Unlink</button>
+              </div>
+            {/if}
 
             <div class="node-footer hairline-t">
               <select
@@ -2809,7 +3226,7 @@
               >
                 <option value="">— Link Word section —</option>
                 {#if !matchedHeading && isLinked}
-                  <option value={node.section_anchor}>Saved · {node.section_anchor}</option>
+                  <option value={node.section_anchor}>⚠ Missing · {node.section_anchor}</option>
                 {/if}
                 {#each headingOptions as h, hIdx (h.id)}
                   <option value={h.id}>{'  '.repeat(Math.max(0, h.level - 1))}H{h.level} #{hIdx + 1} · {h.text}</option>
@@ -2819,14 +3236,56 @@
               <button
                 type="button"
                 class="node-goto-btn"
-                disabled={!isLinked}
-                title={isLinked ? `Jump to "${matchedHeading?.text || node.section_anchor}" in Word` : 'Select a Word heading first'}
+                disabled={!isLinked || isBrokenLink}
+                title={isBrokenLink ? 'Heading missing — re-link first' : isLinked ? `Jump to "${matchedHeading?.text || node.section_anchor}" in Word` : 'Select a Word heading first'}
                 onclick={() => {
-                  if (isLinked) onJumpAnchor(matchedHeading?.id || node.section_anchor);
+                  if (isLinked && !isBrokenLink) onJumpAnchor(matchedHeading?.id || node.section_anchor);
                 }}
               >
                 Go →
               </button>
+            </div>
+          {/if}
+
+          <!-- Inline @Mention Cross-Ref Chips -->
+          {#if outgoingMentions.length > 0}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="node-mention-chips hairline-t" onpointerdown={(e) => e.stopPropagation()}>
+              {#each outgoingMentions as mNode (mNode.id)}
+                <button
+                  type="button"
+                  class="mention-chip"
+                  style="--mc-col: {mNode.color || (NODE_TYPE_META[mNode.node_type]?.color ?? '#2E75B6')};"
+                  title="Jump to {NODE_TYPE_META[mNode.node_type]?.label}: {mNode.title}"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    centerOnNode(mNode.id);
+                  }}
+                >
+                  @{mNode.title}
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          <!-- Collapsible Live Backlinks Drawer -->
+          {#if refsOpen && nodeRefs.length > 0}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="node-refs-drawer hairline-t" onpointerdown={(e) => e.stopPropagation()}>
+              {#each nodeRefs as r (r.id)}
+                <button
+                  type="button"
+                  class="ref-row"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    jumpToBacklink(r);
+                  }}
+                >
+                  <span class="ref-badge">{r.badge}</span>
+                  <span class="ref-lbl">{r.label}</span>
+                  <span class="ref-go">↗</span>
+                </button>
+              {/each}
             </div>
           {/if}
         </article>
@@ -2956,7 +3415,42 @@
     </div>
   </div>
   {/if}
+
+  {#if isolatedNodeId}
+    {@const isoNode = graph.scenes.find((n) => n.id === isolatedNodeId)}
+    <div class="sb-isolate-banner aerogel-rain">
+      <span>🎯 Isolated: <strong>{isoNode?.title || 'Node'}</strong> ({(isolatedNeighborSet?.size ?? 1) - 1} connected)</span>
+      <button type="button" class="sb-iso-clear" onclick={() => (isolatedNodeId = null)}>Show All (Esc)</button>
+    </div>
+  {/if}
 </section>
+
+<!-- Portaled @Mention Autocomplete Picker -->
+{#if mentionMenu && mentionCandidates.length > 0}
+  <div use:portal class="sb-mention-portal">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="sb-mention-menu aerogel-rain"
+      style="left: {mentionMenu.x}px; top: {mentionMenu.y}px;"
+      onmousedown={(e) => e.preventDefault()}
+    >
+      <div class="sb-mm-head">Mention node (↑↓ Enter)</div>
+      {#each mentionCandidates as cand, idx (cand.id)}
+        {@const tm = NODE_TYPE_META[cand.node_type] ?? NODE_TYPE_META.scene}
+        <button
+          type="button"
+          class="sb-mm-item"
+          class:active={idx === mentionMenu.activeIdx}
+          onclick={() => applyMentionSelection(cand)}
+        >
+          <span class="sb-mm-dot" style="background: {cand.color || tm.color};"></span>
+          <span class="sb-mm-title">{cand.title}</span>
+          <span class="sb-mm-type">{tm.label}</span>
+        </button>
+      {/each}
+    </div>
+  </div>
+{/if}
 
 <ContextMenu
   open={ctxMenu.open}
@@ -4237,6 +4731,207 @@
   }
   .note-ta {
     min-height: 82px;
+  }
+
+  /* Phase 9: Cross-Referencing, Backlinks, Broken Links, @Mentions & Isolate Connected */
+  .sb-node-card.is-dimmed {
+    opacity: 0.16;
+    filter: grayscale(0.45);
+    transition: opacity 0.16s ease, filter 0.16s ease;
+  }
+  .sb-node-card.is-pulsed {
+    box-shadow: 0 0 0 3px var(--brand), 0 0 26px rgba(var(--brand-rgb), 0.55);
+  }
+  .sb-edge-group.is-dimmed-edge {
+    opacity: 0.12;
+  }
+  .node-refs-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--ink);
+    background: rgba(var(--accent-rgb), 0.16);
+    border: 1px solid rgba(var(--accent-rgb), 0.3);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .node-refs-pill.active,
+  .node-refs-pill:hover {
+    background: var(--brand);
+    color: var(--brand-ink);
+    border-color: var(--brand);
+  }
+  .node-mention-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 5px 10px;
+    background: rgba(var(--bg-rgb), 0.14);
+  }
+  .mention-chip {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ink);
+    background: color-mix(in srgb, var(--mc-col, #2e75b6) 22%, transparent);
+    border: 1px solid color-mix(in srgb, var(--mc-col, #2e75b6) 55%, transparent);
+    cursor: pointer;
+  }
+  .mention-chip:hover {
+    filter: brightness(1.12);
+  }
+  .node-refs-drawer {
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    background: rgba(var(--bg-rgb), 0.24);
+    max-height: 152px;
+    overflow-y: auto;
+  }
+  .ref-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    color: var(--ink);
+    text-align: left;
+    background: rgba(var(--panel-rgb), 0.45);
+    cursor: pointer;
+  }
+  .ref-row:hover {
+    background: rgba(var(--accent-rgb), 0.22);
+  }
+  .ref-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .ref-lbl {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ref-go {
+    color: var(--muted);
+    font-size: 10px;
+  }
+  .broken-link-bar {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    background: rgba(245, 158, 11, 0.16);
+    border-top: 1px solid rgba(245, 158, 11, 0.35);
+    font-size: 10.5px;
+  }
+  .broken-chip {
+    color: #f59e0b;
+    font-weight: 700;
+    margin-right: auto;
+  }
+  .broken-act {
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--ink);
+    background: rgba(var(--bg-rgb), 0.38);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    cursor: pointer;
+  }
+  .broken-act:hover {
+    background: rgba(245, 158, 11, 0.28);
+  }
+  .sb-isolate-banner {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    color: var(--ink);
+    border: 1px solid rgba(var(--brand-rgb), 0.45);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+  }
+  .sb-iso-clear {
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--brand);
+    color: var(--brand-ink);
+    cursor: pointer;
+  }
+  .sb-mention-portal {
+    position: fixed;
+    inset: 0;
+    z-index: 9700;
+    pointer-events: none;
+  }
+  .sb-mention-menu {
+    position: fixed;
+    pointer-events: auto;
+    width: 244px;
+    padding: 6px;
+    border-radius: 11px;
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    border: 1px solid rgba(var(--accent-rgb), 0.36);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sb-mm-head {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding: 2px 6px 4px;
+  }
+  .sb-mm-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+  }
+  .sb-mm-item:hover,
+  .sb-mm-item.active {
+    background: rgba(var(--brand-rgb), 0.24);
+  }
+  .sb-mm-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .sb-mm-title {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .sb-mm-type {
+    font-size: 10px;
+    color: var(--muted);
   }
 
   @media (max-width: 1120px) {

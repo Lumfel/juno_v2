@@ -43,6 +43,7 @@ const ALLOWED_TAGS = new Set([
   'I',
   'U',
   'S',
+  'INS',
   'DEL',
   'STRIKE',
   'SUB',
@@ -79,10 +80,24 @@ const SAFE_CSS_PROPS = new Set([
   'text-decoration',
   'text-align',
   'margin-left',
+  'margin-top',
+  'margin-bottom',
   'padding-left',
+  'padding-right',
+  'text-indent',
   'width',
-  'line-height'
+  'min-width',
+  'line-height',
+  'clip-path'
 ]);
+
+const CLIP_PATH_INSET_RE =
+  /^inset\(\s*\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s*\)$/i;
+const CROP_ATTR_RE = /^\d{1,2},\d{1,2},\d{1,2},\d{1,2}$/;
+const PTABS_ATTR_RE =
+  /^(?:\d{1,2}(?:\.\d{1,2})?:(?:left|center|right))(?:,\d{1,2}(?:\.\d{1,2})?:(?:left|center|right)){0,15}$/;
+const SAFE_ID_ATTR_RE = /^[A-Za-z0-9_-]{2,48}$/;
+const TABLE_FORMULA_RE = /^=(?:SUM|AVG|COUNT)\((?:ABOVE|LEFT)\)$/i;
 
 export function escapeHtml(raw: string): string {
   return String(raw ?? '')
@@ -140,6 +155,9 @@ function sanitizeInlineStyle(styleText: string): string {
       lowVal.includes('vbscript:') ||
       lowVal.includes('@import')
     ) {
+      continue;
+    }
+    if (prop === 'clip-path' && !CLIP_PATH_INSET_RE.test(val)) {
       continue;
     }
     safeDecls.push(`${prop}: ${val}`);
@@ -214,10 +232,79 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
       const n = Math.max(10, Math.min(100, Number(dw)));
       outEl.setAttribute('data-w', String(n));
     }
+    const dcrop = (el.getAttribute('data-crop') || '').trim();
+    if (CROP_ATTR_RE.test(dcrop)) {
+      const vals = dcrop.split(',').map((x) => Math.max(0, Math.min(45, Number(x))));
+      if (vals[0] + vals[2] <= 80 && vals[1] + vals[3] <= 80) {
+        outEl.setAttribute('data-crop', vals.join(','));
+      }
+    }
   } else if (tag === 'FIGURE') {
     const align = (el.getAttribute('data-align') || '').toLowerCase();
     if (align === 'left' || align === 'center' || align === 'right') {
       outEl.setAttribute('data-align', align);
+    }
+    const wr = (el.getAttribute('data-wrap') || '').toLowerCase();
+    if (wr === 'inline' || wr === 'square_left' || wr === 'square_right' || wr === 'top_bottom') {
+      outEl.setAttribute('data-wrap', wr);
+    }
+    const fid = (el.getAttribute('data-juno-fid') || '').trim();
+    if (fid && SAFE_ID_ATTR_RE.test(fid)) {
+      outEl.setAttribute('data-juno-fid', fid);
+    }
+  } else if (tag === 'FIGCAPTION') {
+    const ck = (el.getAttribute('data-caption-kind') || '').toLowerCase();
+    if (ck === 'figure' || ck === 'table') outEl.setAttribute('data-caption-kind', ck);
+    const cid = (el.getAttribute('data-caption-id') || '').trim();
+    if (cid && SAFE_ID_ATTR_RE.test(cid)) outEl.setAttribute('data-caption-id', cid);
+    const cnum = (el.getAttribute('data-caption-num') || '').trim();
+    if (/^\d{1,3}$/.test(cnum)) outEl.setAttribute('data-caption-num', String(Math.max(1, Math.min(999, Number(cnum)))));
+  } else if (tag === 'P' || tag === 'LI' || tag === 'BLOCKQUOTE') {
+    const ck = (el.getAttribute('data-caption-kind') || '').toLowerCase();
+    if (ck === 'figure' || ck === 'table') outEl.setAttribute('data-caption-kind', ck);
+    const cid = (el.getAttribute('data-caption-id') || '').trim();
+    if (cid && SAFE_ID_ATTR_RE.test(cid)) outEl.setAttribute('data-caption-id', cid);
+    const cnum = (el.getAttribute('data-caption-num') || '').trim();
+    if (/^\d{1,3}$/.test(cnum)) outEl.setAttribute('data-caption-num', String(Math.max(1, Math.min(999, Number(cnum)))));
+    for (const pAttr of ['data-p-left', 'data-p-first', 'data-p-hang', 'data-p-right'] as const) {
+      const pv = (el.getAttribute(pAttr) || '').trim();
+      if (pv) {
+        const fval = Number(pv);
+        if (Number.isFinite(fval)) {
+          outEl.setAttribute(pAttr, String(Math.round(Math.max(0, Math.min(3.5, fval)) * 100) / 100));
+        }
+      }
+    }
+    const ptabs = (el.getAttribute('data-p-tabs') || '').trim().toLowerCase();
+    if (ptabs && PTABS_ATTR_RE.test(ptabs)) {
+      outEl.setAttribute('data-p-tabs', ptabs);
+    }
+    for (const pgAttr of ['data-keep-next', 'data-keep-lines', 'data-widow-ctrl'] as const) {
+      if ((el.getAttribute(pgAttr) || '').trim().toLowerCase() === 'true') {
+        outEl.setAttribute(pgAttr, 'true');
+      }
+    }
+  } else if (tag === 'TABLE') {
+    if ((el.getAttribute('data-repeat-header') || '').trim().toLowerCase() === 'true') {
+      outEl.setAttribute('data-repeat-header', 'true');
+    }
+  } else if (tag === 'INS' || tag === 'DEL') {
+    const auth = (el.getAttribute('data-author') || '').replace(/\u0000/g, '').trim().slice(0, 80);
+    if (auth) outEl.setAttribute('data-author', auth);
+    const ts = (el.getAttribute('data-ts') || '').replace(/\u0000/g, '').trim().slice(0, 40);
+    if (ts) outEl.setAttribute('data-ts', ts);
+    const ttl = (el.getAttribute('title') || '').replace(/\u0000/g, '').trim().slice(0, 140);
+    if (ttl) outEl.setAttribute('title', ttl);
+  } else if (tag === 'SPAN') {
+    const ta = (el.getAttribute('data-tab-align') || '').toLowerCase();
+    if (ta === 'left' || ta === 'center' || ta === 'right') {
+      outEl.setAttribute('data-tab-align', ta);
+    }
+    const sbn = (el.getAttribute('data-sb-node-id') || '').trim();
+    if (sbn && SAFE_ID_ATTR_RE.test(sbn)) {
+      outEl.setAttribute('data-sb-node-id', sbn);
+      const ttl = (el.getAttribute('title') || '').replace(/\u0000/g, '').trim().slice(0, 140);
+      if (ttl) outEl.setAttribute('title', ttl);
     }
   } else if (tag === 'SUP') {
     const fn = el.getAttribute('data-fn');
@@ -242,18 +329,41 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
       const n = Math.max(1, Math.min(12, Number(rs)));
       if (n > 1) outEl.setAttribute('rowspan', String(n));
     }
+    const df = (el.getAttribute('data-formula') || '').trim().toUpperCase();
+    if (df && TABLE_FORMULA_RE.test(df)) {
+      outEl.setAttribute('data-formula', df);
+    }
   } else if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
     const anc = (el.getAttribute('data-juno-anchor') || '').trim();
     if (anc && /^[A-Za-z0-9_-]{2,48}$/.test(anc)) {
       outEl.setAttribute('data-juno-anchor', anc);
     }
+    for (const pgAttr of ['data-keep-next', 'data-keep-lines', 'data-widow-ctrl'] as const) {
+      if ((el.getAttribute(pgAttr) || '').trim().toLowerCase() === 'true') {
+        outEl.setAttribute(pgAttr, 'true');
+      }
+    }
   } else if (tag === 'DIV') {
     if ((el.getAttribute('data-juno-toc') || '').toLowerCase() === 'true') {
       outEl.setAttribute('data-juno-toc', 'true');
     }
+    if ((el.getAttribute('data-juno-lof') || '').toLowerCase() === 'true') {
+      outEl.setAttribute('data-juno-lof', 'true');
+    }
     const lang = (el.getAttribute('data-lang') || '').trim();
     if (lang && /^[A-Za-z0-9_+.# -]{1,24}$/.test(lang)) {
       outEl.setAttribute('data-lang', lang);
+    }
+    const secId = (el.getAttribute('data-section-id') || '').trim();
+    if (secId && /^[A-Za-z0-9_-]{2,48}$/.test(secId)) {
+      outEl.setAttribute('data-section-id', secId);
+    }
+    const bt = (el.getAttribute('data-break-type') || '').trim().toLowerCase();
+    if (bt === 'next_page' || bt === 'continuous') {
+      outEl.setAttribute('data-break-type', bt);
+    }
+    if ((el.getAttribute('class') || '').split(/\s+/).includes('doc-section-break')) {
+      outEl.setAttribute('contenteditable', 'false');
     }
   } else if (tag === 'FONT') {
     const col = (el.getAttribute('color') || '').trim();
@@ -277,6 +387,118 @@ export function sanitizeDocumentHtml(rawHtml: string): string {
   const container = outDoc.createElement('div');
   for (const child of Array.from(parsed.body.childNodes)) {
     const cleaned = cleanNode(child, outDoc);
+    if (cleaned) container.appendChild(cleaned);
+  }
+  return container.innerHTML;
+}
+
+const HF_ALLOWED_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'BR', 'SPAN', 'FONT', 'DIV', 'P']);
+const HF_FONT_FAMILY_RE = /^[A-Za-z0-9 ,_-]{1,80}$/;
+const HF_FONT_SIZE_RE = /^(\d{1,2}(?:\.\d)?)(pt|px)$/i;
+
+export function sanitizeHfFontFamily(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/['"]/g, '')
+    .replace(/[^A-Za-z0-9 ,_-]/g, '')
+    .trim();
+  return HF_FONT_FAMILY_RE.test(cleaned) ? cleaned : '';
+}
+
+function sanitizeHfInlineStyle(styleText: string): string {
+  const safeDecls: string[] = [];
+  for (const part of styleText.split(';')) {
+    const idx = part.indexOf(':');
+    if (idx === -1) continue;
+    const prop = part.slice(0, idx).trim().toLowerCase();
+    const val = part.slice(idx + 1).trim();
+    if (!val) continue;
+    const low = val.toLowerCase();
+    if (
+      low.includes('url(') ||
+      low.includes('expression(') ||
+      low.includes('javascript:') ||
+      low.includes('vbscript:') ||
+      low.includes('@import')
+    ) {
+      continue;
+    }
+    if (prop === 'color') {
+      const c = sanitizeCssColor(val, '');
+      if (c && c !== 'transparent') safeDecls.push(`color: ${c}`);
+    } else if (prop === 'font-family') {
+      const ff = sanitizeHfFontFamily(val);
+      if (ff) safeDecls.push(`font-family: ${ff}`);
+    } else if (prop === 'font-size') {
+      const m = HF_FONT_SIZE_RE.exec(val);
+      if (m) {
+        const num = Number(m[1]);
+        const unit = m[2].toLowerCase();
+        if ((unit === 'pt' && num >= 7 && num <= 28) || (unit === 'px' && num >= 9 && num <= 38)) {
+          safeDecls.push(`font-size: ${m[1]}${unit}`);
+        }
+      }
+    } else if (prop === 'font-weight' && (low === 'normal' || low === 'bold' || low === '600' || low === '700')) {
+      safeDecls.push(`font-weight: ${low}`);
+    } else if (prop === 'font-style' && (low === 'normal' || low === 'italic')) {
+      safeDecls.push(`font-style: ${low}`);
+    } else if (prop === 'text-decoration' && (low === 'none' || low === 'underline')) {
+      safeDecls.push(`text-decoration: ${low}`);
+    }
+  }
+  return safeDecls.join('; ');
+}
+
+function cleanHfNode(node: Node, outDoc: Document): Node | null {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return outDoc.createTextNode(node.textContent || '');
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return null;
+  const el = node as HTMLElement;
+  const tag = el.tagName.toUpperCase();
+  if (BLOCKED_TAGS.has(tag)) return null;
+  if (!HF_ALLOWED_TAGS.has(tag)) {
+    const frag = outDoc.createDocumentFragment();
+    for (const child of Array.from(el.childNodes)) {
+      const c = cleanHfNode(child, outDoc);
+      if (c) frag.appendChild(c);
+    }
+    return frag;
+  }
+  const outEl = outDoc.createElement(tag.toLowerCase());
+  const styleRaw = el.getAttribute('style');
+  if (styleRaw) {
+    const safeCss = sanitizeHfInlineStyle(styleRaw);
+    if (safeCss) outEl.setAttribute('style', safeCss);
+  }
+  if (tag === 'FONT') {
+    const c = sanitizeCssColor(el.getAttribute('color') || '', '');
+    if (c && c !== 'transparent') outEl.setAttribute('color', c);
+    const ff = sanitizeHfFontFamily(el.getAttribute('face') || '');
+    if (ff) outEl.setAttribute('face', ff);
+  }
+  for (const child of Array.from(el.childNodes)) {
+    const c = cleanHfNode(child, outDoc);
+    if (c) outEl.appendChild(c);
+  }
+  return outEl;
+}
+
+/**
+ * Strict allowlist sanitizer for rich Header/Footer contenteditable HTML.
+ * Preserves plain text without wrapping tags and strips any XSS/unsafe CSS.
+ */
+export function sanitizeHfSlotHtml(rawHtml: string): string {
+  const txt = String(rawHtml ?? '').replace(/\u0000/g, '').slice(0, 2000);
+  if (!txt) return '';
+  if (!txt.includes('<') && !txt.includes('>')) return txt;
+  if (typeof DOMParser === 'undefined') return escapeHtml(txt);
+  const parser = new DOMParser();
+  const parsed = parser.parseFromString(txt, 'text/html');
+  const outDoc = document.implementation.createHTMLDocument('');
+  const container = outDoc.createElement('div');
+  for (const child of Array.from(parsed.body.childNodes)) {
+    const cleaned = cleanHfNode(child, outDoc);
     if (cleaned) container.appendChild(cleaned);
   }
   return container.innerHTML;

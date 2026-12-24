@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import SlideStageEnhancer from './SlideStageEnhancer.svelte';
-  import type { DeckExtendedMeta } from './slideMeta';
+  import { resolveSlideSectionName, type DeckExtendedMeta } from './slideMeta';
   import type { DeckThemeSpec, SlideData } from '../../lib/bridge';
 
   interface Props {
@@ -11,6 +11,8 @@
     activeSlideIdx: number;
     activeSlide: SlideData | null;
     nextSlide: SlideData | null;
+    deckTitle?: string;
+    dialect?: string;
     theme: DeckThemeSpec;
     meta: DeckExtendedMeta;
     revealStep: number;
@@ -50,6 +52,8 @@
     activeSlideIdx,
     activeSlide,
     nextSlide,
+    deckTitle = '',
+    dialect = 'en-US',
     theme,
     meta,
     revealStep,
@@ -265,6 +269,9 @@
                 {theme}
                 slideNumber={idx + 1}
                 totalSlides={slides.length}
+                {deckTitle}
+                sectionName={resolveSlideSectionName(slides, s.id, meta.sections)}
+                {dialect}
                 {meta}
                 mini={true}
                 readonly={true}
@@ -318,6 +325,9 @@
                   {theme}
                   slideNumber={activeSlideIdx + 1}
                   totalSlides={slides.length}
+                  {deckTitle}
+                  sectionName={resolveSlideSectionName(slides, activeSlide.id, meta.sections)}
+                  {dialect}
                   {meta}
                   {revealStep}
                   readonly={true}
@@ -388,6 +398,9 @@
                     {theme}
                     slideNumber={idx + 1}
                     totalSlides={slides.length}
+                    {deckTitle}
+                    sectionName={resolveSlideSectionName(slides, s.id, meta.sections)}
+                    {dialect}
                     {meta}
                     mini={true}
                     readonly={true}
@@ -414,6 +427,9 @@
                   {theme}
                   slideNumber={activeSlideIdx + 2}
                   totalSlides={slides.length}
+                  {deckTitle}
+                  sectionName={resolveSlideSectionName(slides, nextSlide.id, meta.sections)}
+                  {dialect}
                   {meta}
                   mini={true}
                   readonly={true}

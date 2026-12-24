@@ -2,9 +2,12 @@
   import { onDestroy, onMount } from 'svelte';
   import { LocalAudioRecorder } from '../lib/audioRecorder';
   import {
+    buildProgressionForKey,
     ChordSynth,
     countSyllablesInLine,
     endRhymeKey,
+    formatChordPro,
+    KEY_PROGRESSIONS,
     parseChordsOverLyrics,
     transposeChordSymbol,
     transposeLineChords
@@ -50,6 +53,8 @@
   let unregScheduler: (() => void) | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let autoScrollTimer: ReturnType<typeof setInterval> | null = null;
+  let metroTimer: ReturnType<typeof setInterval> | null = null;
+  let chordLoopTimer: ReturnType<typeof setInterval> | null = null;
   let rehearsalScrollEl = $state<HTMLDivElement | null>(null);
 
   // Songs state
@@ -64,11 +69,30 @@
   let memos = $state<SongMemo[]>([]);
   let saveState = $state<'saved' | 'saving' | 'dirty'>('saved');
 
+  // Calm collapsible layout drawers (collapsed by default so lyrics own the viewport)
+  let showSongsDrawer = $state(false);
+  let showHelpDrawer = $state(false);
+  let showExportMenu = $state(false);
+  let showProgressionMenu = $state(false);
+  let activeSecIdxForInsert = $state(0);
+
   // Songwriting UX toggles
   let showRhymesHighlight = $state(true);
   let rehearsalMode = $state(false);
   let rehearsalScrolling = $state(false);
   let rehearsalSpeed = $state<'slow' | 'med' | 'fast'>('med');
+
+  // Metronome, Tap Tempo & Section Chord Loop
+  let metroOn = $state(false);
+  let metroBeat = $state(0); // 1..4 when running, 0 when stopped
+  let tapTimes: number[] = [];
+  let loopingSectionId = $state<string | null>(null);
+  let loopingChordSym = $state('');
+  let loopingChordStep = 0;
+
+  // Section Drag-and-Drop Reorder
+  let dragSecIdx = $state<number | null>(null);
+  let dropSecIdx = $state<number | null>(null);
 
   // Voice memo recording state (per section)
   let recordingSectionId = $state<string | null>(null);
@@ -84,11 +108,32 @@
 
   let unmounted = false;
 
+  const keyProgressionItems = $derived.by(() =>
+    KEY_PROGRESSIONS.map((p) => ({
+      ...p,
+      chords: buildProgressionForKey(keySig, p.roman)
+    }))
+  );
+
   function activeLineText(ln: SongLineItem): string {
     if (ln.active_alt >= 0 && ln.active_alt < ln.alternates.length) {
       return ln.alternates[ln.active_alt];
     }
     return ln.text;
+  }
+
+  function extractChordsFromSection(sec: SongSection): string[] {
+    const out: string[] = [];
+    for (const ln of sec.lines) {
+      const txt = activeLineText(ln);
+      const re = /\[([^\]]+)\]/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(txt)) !== null) {
+        const sym = m[1].trim();
+        if (sym) out.push(sym);
+      }
+    }
+    return out;
   }
 
   function rhymeMapForSection(sec: SongSection): Map<string, { letter: string; color: string }> {
@@ -114,6 +159,8 @@
       clearTimeout(saveTimer);
       saveTimer = null;
     }
+    stopMetronome();
+    stopChordLoop();
     activeSongId = song.id;
     title = song.title;
     artist = song.artist;
@@ -208,7 +255,147 @@
       }))
     }));
     scheduleSave();
-    onNotify(`Transposed song ${delta > 0 ? '+1' : '-1'} semitone (Key: ${keySig}).`);
+    onNotify(`Transposed ${delta > 0 ? '+1' : '-1'} semitone (Key: ${keySig}).`);
+  }
+
+  // Web Audio Metronome synced to `bpm` (downbeat accent on Beat 1)
+  function stopMetronome() {
+    metroOn = false;
+    metroBeat = 0;
+    if (metroTimer) {
+      clearInterval(metroTimer);
+      metroTimer = null;
+    }
+  }
+
+  function startMetronomeTimer() {
+    if (metroTimer) {
+      clearInterval(metroTimer);
+      metroTimer = null;
+    }
+    const safeBpm = Math.max(40, Math.min(240, Math.round(bpm || 92)));
+    const intervalMs = Math.round(60000 / safeBpm);
+    metroBeat = 1;
+    chordSynth.playMetronomeClick(true);
+    metroTimer = setInterval(() => {
+      if (unmounted || !metroOn) {
+        stopMetronome();
+        return;
+      }
+      metroBeat = (metroBeat % 4) + 1;
+      chordSynth.playMetronomeClick(metroBeat === 1);
+    }, intervalMs);
+  }
+
+  function toggleMetronome() {
+    if (metroOn) {
+      stopMetronome();
+      return;
+    }
+    metroOn = true;
+    startMetronomeTimer();
+  }
+
+  function handleBpmChange() {
+    bpm = Math.max(40, Math.min(240, Math.round(Number(bpm) || 92)));
+    scheduleSave();
+    if (metroOn) startMetronomeTimer();
+    if (loopingSectionId) {
+      const sec = sections.find((s) => s.id === loopingSectionId);
+      if (sec) startChordLoopForSection(sec);
+    }
+  }
+
+  function handleTapTempo() {
+    const now = performance.now();
+    if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1] > 2200) {
+      tapTimes = [];
+    }
+    tapTimes.push(now);
+    if (tapTimes.length > 6) tapTimes.shift();
+    if (tapTimes.length >= 2) {
+      let total = 0;
+      for (let i = 1; i < tapTimes.length; i += 1) {
+        total += tapTimes[i] - tapTimes[i - 1];
+      }
+      const avgMs = total / (tapTimes.length - 1);
+      const nextBpm = Math.max(40, Math.min(240, Math.round(60000 / avgMs)));
+      bpm = nextBpm;
+      handleBpmChange();
+    }
+  }
+
+  // Per-Section Chord Loop using ChordSynth
+  function stopChordLoop() {
+    loopingSectionId = null;
+    loopingChordSym = '';
+    loopingChordStep = 0;
+    if (chordLoopTimer) {
+      clearInterval(chordLoopTimer);
+      chordLoopTimer = null;
+    }
+  }
+
+  function startChordLoopForSection(sec: SongSection) {
+    if (chordLoopTimer) {
+      clearInterval(chordLoopTimer);
+      chordLoopTimer = null;
+    }
+    const chords = extractChordsFromSection(sec);
+    const seq = chords.length > 0 ? chords : buildProgressionForKey(keySig, ['I', 'V', 'vi', 'IV']);
+    loopingSectionId = sec.id;
+    loopingChordStep = 0;
+    const safeBpm = Math.max(40, Math.min(240, Math.round(bpm || 92)));
+    const beatPairMs = Math.round((60000 / safeBpm) * 2); // 2 beats per chord
+
+    const playStep = () => {
+      if (unmounted || loopingSectionId !== sec.id) {
+        stopChordLoop();
+        return;
+      }
+      const latestSec = sections.find((s) => s.id === sec.id);
+      const liveChords = latestSec ? extractChordsFromSection(latestSec) : seq;
+      const activeSeq = liveChords.length > 0 ? liveChords : seq;
+      const sym = activeSeq[loopingChordStep % activeSeq.length];
+      loopingChordSym = sym;
+      lastPlayedChord = sym;
+      chordSynth.playChord(sym);
+      loopingChordStep += 1;
+    };
+
+    playStep();
+    chordLoopTimer = setInterval(playStep, beatPairMs);
+  }
+
+  function toggleSectionChordLoop(sec: SongSection) {
+    if (loopingSectionId === sec.id) {
+      stopChordLoop();
+      return;
+    }
+    startChordLoopForSection(sec);
+  }
+
+  // Key-Aware Progression quick-insert
+  function insertProgressionLine(chords: string[], label: string) {
+    showProgressionMenu = false;
+    if (sections.length === 0) {
+      addSection('Verse', SECTION_PRESETS[0].color);
+    }
+    const targetIdx = Math.max(0, Math.min(sections.length - 1, activeSecIdxForInsert));
+    const lineStr = chords.map((c) => `[${c}]   `).join('').trim();
+    sections = sections.map((s, i) => {
+      if (i !== targetIdx) return s;
+      return {
+        ...s,
+        collapsed: false,
+        lines: [
+          ...s.lines,
+          { id: `${s.id}_ln_${Date.now()}`, text: lineStr, alternates: [], active_alt: -1 }
+        ]
+      };
+    });
+    scheduleSave();
+    onNotify(`Inserted ${label} (${chords.join(' – ')}) into ${sections[targetIdx]?.label || 'section'}.`);
   }
 
   // Section card operations
@@ -226,6 +413,7 @@
         lines: [{ id: `${secId}_ln_1`, text: `[${keySig}]`, alternates: [], active_alt: -1 }]
       }
     ];
+    activeSecIdxForInsert = sections.length - 1;
     scheduleSave();
   }
 
@@ -237,6 +425,18 @@
     copy[idx] = copy[nextIdx];
     copy[nextIdx] = tmp;
     sections = copy;
+    scheduleSave();
+  }
+
+  function reorderSectionDrop(fromIdx: number, toIdx: number) {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= sections.length || toIdx >= sections.length) {
+      return;
+    }
+    const copy = [...sections];
+    const [moved] = copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moved);
+    sections = copy;
+    activeSecIdxForInsert = toIdx;
     scheduleSave();
   }
 
@@ -261,6 +461,7 @@
       onNotify('Keep at least one section in your song.');
       return;
     }
+    if (loopingSectionId === sections[idx]?.id) stopChordLoop();
     sections = sections.filter((_, i) => i !== idx);
     scheduleSave();
   }
@@ -287,6 +488,7 @@
         ]
       };
     });
+    activeSecIdxForInsert = secIdx;
     scheduleSave();
   }
 
@@ -300,6 +502,7 @@
   }
 
   function updateActiveLineText(secIdx: number, lineIdx: number, val: string) {
+    activeSecIdxForInsert = secIdx;
     sections = sections.map((s, i) => {
       if (i !== secIdx) return s;
       return {
@@ -355,10 +558,11 @@
     chordSynth.playChord(sym);
   }
 
-  // Click-any-word offline Dictionary + Rhyme lookup
+  // Click-any-word offline Dictionary + Rhyme lookup (opens right drawer cleanly)
   async function lookupWordHelp(rawWord: string) {
     const clean = rawWord.replace(/[^A-Za-z'-]/g, '').trim();
     if (!clean) return;
+    showHelpDrawer = true;
     helpQuery = clean;
     helpLoading = true;
     try {
@@ -459,6 +663,7 @@
   }
 
   function exportSongFile(fmt: 'md' | 'json') {
+    showExportMenu = false;
     if (activeSongId === null) return;
     const a = document.createElement('a');
     a.href = getSongExportUrl(activeSongId, fmt);
@@ -468,11 +673,41 @@
     a.remove();
   }
 
+  function exportChordProFile() {
+    showExportMenu = false;
+    const cho = formatChordPro({
+      title,
+      artist,
+      key_sig: keySig,
+      bpm,
+      capo,
+      sections
+    });
+    const blob = new Blob([cho], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = (title || 'song').replace(/[^A-Za-z0-9 _-]+/g, '').trim() || 'song';
+    a.download = `${safeName}.cho`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify(`Exported "${safeName}.cho" (ChordPro).`);
+  }
+
+  function printLyricSheet() {
+    showExportMenu = false;
+    window.print();
+  }
+
   onMount(() => {
     unregScheduler = engineScheduler.registerEngine({
       id: 'word-songwriting',
       activePages: ['word'],
       pause: () => {
+        stopMetronome();
+        stopChordLoop();
         chordSynth.stop();
         micRecorder.cancel();
         recordingSectionId = null;
@@ -480,6 +715,8 @@
       },
       resume: () => {},
       dispose: () => {
+        stopMetronome();
+        stopChordLoop();
         chordSynth.destroy();
         micRecorder.dispose();
         stopAutoScroll();
@@ -517,6 +754,8 @@
     if (flushId !== null && flushPayload) {
       void updateSong(flushId, flushPayload).catch(() => {});
     }
+    stopMetronome();
+    stopChordLoop();
     stopAutoScroll();
     unregScheduler?.();
     chordSynth.destroy();
@@ -525,29 +764,18 @@
 </script>
 
 <div class="versh-shell">
-  <!-- Top Song Bar -->
+  <!-- Slim Unified Studio Transport Bar -->
   <header class="versh-bar aerogel-rain no-print">
     <div class="vb-left">
-      <select
-        class="song-sel inner-fill"
-        value={activeSongId ?? ''}
-        onchange={(e) => {
-          const id = Number((e.currentTarget as HTMLSelectElement).value);
-          const found = songs.find((s) => s.id === id);
-          if (found) void selectSongFromList(found);
-        }}
-        aria-label="Select song"
+      <button
+        type="button"
+        class="edge-pill hairline-all"
+        class:active={showSongsDrawer}
+        onclick={() => (showSongsDrawer = !showSongsDrawer)}
+        title="Toggle Songs library drawer"
       >
-        {#each songs as s}
-          <option value={s.id}>{s.title}</option>
-        {/each}
-      </select>
-      <button type="button" class="v-btn hairline-all" onclick={handleNewSong}>+ Song</button>
-      {#if activeSongId !== null && songs.length > 1}
-        <button type="button" class="v-btn hairline-all del" onclick={() => activeSongId && handleDeleteSong(activeSongId)}>
-          Delete
-        </button>
-      {/if}
+        ♫ Songs ({songs.length})
+      </button>
 
       <input
         type="text"
@@ -555,38 +783,67 @@
         bind:value={title}
         oninput={scheduleSave}
         placeholder="Song title"
+        aria-label="Song title"
       />
       <input
         type="text"
         class="v-artist inner-fill"
         bind:value={artist}
         oninput={scheduleSave}
-        placeholder="Artist / Writer"
+        placeholder="Artist"
+        aria-label="Artist"
       />
     </div>
 
-    <div class="vb-right">
-      <div class="transpose-pill hairline-all">
-        <span>Key <strong>{keySig}</strong></span>
-        <button type="button" class="tr-btn" onclick={() => transposeSong(-1)} title="Transpose down 1 semitone">−1</button>
-        <button type="button" class="tr-btn" onclick={() => transposeSong(1)} title="Transpose up 1 semitone">+1</button>
+    <!-- Combined Slim Transport: Key | Transpose | BPM | Tap | Metronome | Capo -->
+    <div class="transport-cluster hairline-all">
+      <div class="tc-seg" title="Song Key & Semitone Transpose">
+        <span class="tc-lbl">Key</span>
+        <strong class="tc-key">{keySig}</strong>
+        <button type="button" class="tr-btn" onclick={() => transposeSong(-1)} title="Transpose down 1 semitone">−</button>
+        <button type="button" class="tr-btn" onclick={() => transposeSong(1)} title="Transpose up 1 semitone">+</button>
       </div>
-
-      <label class="mini-meta hairline-all">
-        <span>BPM</span>
-        <input type="number" min="40" max="240" bind:value={bpm} oninput={scheduleSave} class="num-inp" />
+      <span class="tc-div"></span>
+      <div class="tc-seg" title="Tempo (BPM) & Tap Tempo">
+        <span class="tc-lbl">BPM</span>
+        <input
+          type="number"
+          min="40"
+          max="240"
+          bind:value={bpm}
+          onchange={handleBpmChange}
+          class="num-inp"
+          aria-label="Tempo BPM"
+        />
+        <button type="button" class="tr-btn" onclick={handleTapTempo} title="Tap repeatedly to set tempo">Tap</button>
+      </div>
+      <span class="tc-div"></span>
+      <div class="tc-seg">
+        <button
+          type="button"
+          class="metro-btn"
+          class:active={metroOn}
+          onclick={toggleMetronome}
+          title={metroOn ? 'Stop Web Audio metronome' : 'Start Web Audio metronome synced to BPM'}
+        >
+          <span class="metro-dot" class:downbeat={metroBeat === 1} class:tick={metroBeat > 1}></span>
+          <span>{metroOn ? `${metroBeat}/4` : 'Click'}</span>
+        </button>
+      </div>
+      <span class="tc-div"></span>
+      <label class="tc-seg" title="Capo fret (0–12)">
+        <span class="tc-lbl">Capo</span>
+        <input type="number" min="0" max="12" bind:value={capo} oninput={scheduleSave} class="num-inp capo-inp" />
       </label>
+    </div>
 
-      <label class="mini-meta hairline-all">
-        <span>Capo</span>
-        <input type="number" min="0" max="12" bind:value={capo} oninput={scheduleSave} class="num-inp" />
-      </label>
-
+    <div class="vb-right">
       <button
         type="button"
         class="v-btn hairline-all"
         class:active={showRhymesHighlight}
         onclick={() => (showRhymesHighlight = !showRhymesHighlight)}
+        title="Highlight end-rhyme groups"
       >
         Rhymes
       </button>
@@ -599,22 +856,52 @@
           rehearsalMode = !rehearsalMode;
           if (!rehearsalMode) stopAutoScroll();
         }}
+        title="Toggle distraction-free Rehearsal auto-scroll view"
       >
-        {rehearsalMode ? '✎ Edit View' : '▶ Rehearsal View'}
+        {rehearsalMode ? '✎ Edit' : '▶ Rehearse'}
       </button>
 
-      <button type="button" class="v-btn hairline-all" onclick={() => window.print()}>PDF</button>
-      <button type="button" class="v-btn hairline-all" onclick={() => exportSongFile('md')}>.md</button>
-      <button type="button" class="v-btn hairline-all" onclick={() => exportSongFile('json')}>.json</button>
+      <div class="drop-anchor">
+        <button
+          type="button"
+          class="v-btn hairline-all"
+          class:active={showExportMenu}
+          onclick={() => {
+            showExportMenu = !showExportMenu;
+            showProgressionMenu = false;
+          }}
+          title="Export ChordPro, Markdown, JSON, or Print Lyric Sheet"
+        >
+          Export ▾
+        </button>
+        {#if showExportMenu}
+          <div class="slim-pop aerogel-rain">
+            <button type="button" class="sp-item" onclick={printLyricSheet}>🖨 Print Lyric/Chord Sheet</button>
+            <button type="button" class="sp-item" onclick={exportChordProFile}>🎸 ChordPro (.cho)</button>
+            <button type="button" class="sp-item" onclick={() => exportSongFile('md')}>📄 Markdown (.md)</button>
+            <button type="button" class="sp-item" onclick={() => exportSongFile('json')}>{'{}'} JSON (.json)</button>
+          </div>
+        {/if}
+      </div>
 
-      <span class="save-badge">{saveState === 'saving' ? 'Saving…' : saveState === 'dirty' ? 'Unsaved' : 'Saved'}</span>
+      <button
+        type="button"
+        class="edge-pill hairline-all"
+        class:active={showHelpDrawer}
+        onclick={() => (showHelpDrawer = !showHelpDrawer)}
+        title="Toggle Rhymes, Chords & Memos inspector drawer"
+      >
+        ♪ Studio
+      </button>
+
+      <span class="save-badge" title="Auto-saved offline to SQLite">{saveState === 'saving' ? '…' : saveState === 'dirty' ? '●' : '✓'}</span>
     </div>
   </header>
 
   {#if rehearsalMode}
     <!-- Distraction-Free Rehearsal Auto-Scroll View -->
-    <section class="rehearsal-wrap aerogel-rain">
-      <div class="reh-controls hairline-b no-print">
+    <section class="rehearsal-wrap aerogel-rain no-print">
+      <div class="reh-controls hairline-b">
         <div class="reh-title">
           <strong class="font-juno-serif">{title}</strong>
           <span>Key {keySig} · {bpm} BPM {capo > 0 ? `· Capo ${capo}` : ''}</span>
@@ -664,12 +951,45 @@
       </div>
     </section>
   {:else}
-    <!-- Main Songwriting Notebook + Offline Word Help Sidebar -->
-    <div class="versh-grid">
+    <!-- Calm Center-First Workspace with Collapsible Left Songs & Right Studio Drawers -->
+    <div
+      class="versh-workspace no-print"
+      class:has-left={showSongsDrawer}
+      class:has-right={showHelpDrawer}
+    >
+      {#if showSongsDrawer}
+        <aside class="songs-drawer aerogel-rain">
+          <div class="wh-head hairline-b">
+            <div class="dr-head-row">
+              <strong class="font-juno-serif">Songs</strong>
+              <button type="button" class="mini-btn hairline-all" onclick={handleNewSong}>+ New</button>
+            </div>
+          </div>
+          <div class="songs-list">
+            {#each songs as s (s.id)}
+              <div class="song-row" class:active={s.id === activeSongId}>
+                <button type="button" class="song-pick" onclick={() => void selectSongFromList(s)}>
+                  <span class="song-name">{s.title || 'Untitled Song'}</span>
+                  <small class="song-meta">{s.key_sig} · {s.bpm} BPM</small>
+                </button>
+                {#if songs.length > 1}
+                  <button
+                    type="button"
+                    class="song-del"
+                    title="Delete song"
+                    aria-label="Delete song"
+                    onclick={() => handleDeleteSong(s.id)}
+                  >×</button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </aside>
+      {/if}
+
       <div class="sections-col">
-        <!-- Quick Add Section Pills -->
-        <div class="add-sec-bar no-print">
-          <span class="add-sec-lbl">Add Section:</span>
+        <!-- Compact Section & Progression Bar -->
+        <div class="add-sec-bar">
           {#each SECTION_PRESETS as sp}
             <button
               type="button"
@@ -681,18 +1001,82 @@
               + {sp.label}
             </button>
           {/each}
+
+          <div class="drop-anchor">
+            <button
+              type="button"
+              class="add-sec-pill hairline-all prog-trigger"
+              class:active={showProgressionMenu}
+              onclick={() => {
+                showProgressionMenu = !showProgressionMenu;
+                showExportMenu = false;
+              }}
+              title="Quick-insert a key-aware chord progression into the active section"
+            >
+              🎹 Progressions ({keySig}) ▾
+            </button>
+            {#if showProgressionMenu}
+              <div class="slim-pop prog-pop aerogel-rain">
+                <div class="sp-head">Insert in Key of {keySig}</div>
+                {#each keyProgressionItems as pr (pr.id)}
+                  <button
+                    type="button"
+                    class="sp-item prog-item"
+                    onclick={() => insertProgressionLine(pr.chords, pr.label)}
+                  >
+                    <strong>{pr.label}</strong>
+                    <span class="prog-chords">{pr.chords.join(' · ')}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+
           {#if lastPlayedChord}
-            <span class="chord-heard">♪ Played {lastPlayedChord}</span>
+            <span class="chord-heard">♪ {lastPlayedChord}</span>
           {/if}
         </div>
 
-        <!-- Collapsible Color-Coded Section Cards -->
+        <!-- Collapsible Color-Coded Section Cards (Drag-and-Drop Reorderable) -->
         {#each sections as sec, secIdx (sec.id)}
           {@const rhymeMap = showRhymesHighlight ? rhymeMapForSection(sec) : new Map()}
           {@const secMemos = memos.filter((m) => m.section_id === sec.id)}
-          <article class="sec-card aerogel-rain" style="--sec-c: {sec.color};">
-            <header class="sec-card-head hairline-b">
+          {@const isLooping = loopingSectionId === sec.id}
+          <article
+            class="sec-card aerogel-rain"
+            class:is-drop-over={dropSecIdx === secIdx && dragSecIdx !== null && dragSecIdx !== secIdx}
+            style="--sec-c: {sec.color};"
+            ondragover={(e) => {
+              if (dragSecIdx === null) return;
+              e.preventDefault();
+              dropSecIdx = secIdx;
+            }}
+            ondragleave={() => {
+              if (dropSecIdx === secIdx) dropSecIdx = null;
+            }}
+            ondrop={(e) => {
+              e.preventDefault();
+              if (dragSecIdx !== null) reorderSectionDrop(dragSecIdx, secIdx);
+              dragSecIdx = null;
+              dropSecIdx = null;
+            }}
+          >
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <header
+              class="sec-card-head hairline-b"
+              draggable="true"
+              ondragstart={(e) => {
+                dragSecIdx = secIdx;
+                e.dataTransfer?.setData('text/plain', sec.id);
+              }}
+              ondragend={() => {
+                dragSecIdx = null;
+                dropSecIdx = null;
+              }}
+              onfocusin={() => (activeSecIdxForInsert = secIdx)}
+            >
               <div class="sch-left">
+                <span class="sec-grip" title="Drag to reorder section">⋮⋮</span>
                 <span class="sec-bar-dot" style="background: {sec.color};"></span>
                 <button type="button" class="chev-btn" onclick={() => toggleCollapse(secIdx)}>
                   {sec.collapsed ? '▸' : '▾'}
@@ -706,14 +1090,23 @@
                 />
                 <input
                   type="color"
-                  class="sec-color-pick no-print"
+                  class="sec-color-pick"
                   value={sec.color}
                   oninput={(e) => updateSectionMeta(secIdx, { color: (e.currentTarget as HTMLInputElement).value })}
                   title="Section color"
                 />
               </div>
 
-              <div class="sch-right no-print">
+              <div class="sch-right">
+                <button
+                  type="button"
+                  class="mini-btn hairline-all"
+                  class:loop-on={isLooping}
+                  onclick={() => toggleSectionChordLoop(sec)}
+                  title={isLooping ? 'Stop chord loop' : 'Loop chords in this section synced to BPM'}
+                >
+                  {isLooping ? `■ ${loopingChordSym || 'Stop'}` : '▶ Loop Chords'}
+                </button>
                 <button
                   type="button"
                   class="mini-btn hairline-all"
@@ -721,11 +1114,11 @@
                   onclick={() => toggleSectionMemo(sec.id, sec.label)}
                   title="Record voice memo for this section"
                 >
-                  {recordingSectionId === sec.id ? '■ Stop Memo' : '🎙 Memo'}
+                  {recordingSectionId === sec.id ? '■ Stop' : '🎙'}
                 </button>
                 <button type="button" class="mini-btn hairline-all" onclick={() => moveSection(secIdx, -1)} title="Move up">↑</button>
                 <button type="button" class="mini-btn hairline-all" onclick={() => moveSection(secIdx, 1)} title="Move down">↓</button>
-                <button type="button" class="mini-btn hairline-all" onclick={() => duplicateSection(secIdx)} title="Duplicate">Dup</button>
+                <button type="button" class="mini-btn hairline-all" onclick={() => duplicateSection(secIdx)} title="Duplicate section">⧉</button>
                 <button type="button" class="mini-btn hairline-all del" onclick={() => removeSection(secIdx)} title="Delete section">×</button>
               </div>
             </header>
@@ -739,13 +1132,19 @@
                   {@const rInfo = rhymeMap.get(rKey)}
                   {@const tokens = parseChordsOverLyrics(txt)}
                   <div class="line-block">
-                    <!-- Clickable Chords-Over-Lyrics Preview (tap chord to hear, click any word for Dictionary/Rhymes) -->
+                    <!-- Clickable Chords-Over-Lyrics Preview -->
                     <div class="line-preview">
                       <div class="line-tokens">
                         {#each tokens as tk}
                           <span class="col-tok">
                             {#if tk.chord}
-                              <button type="button" class="chord-chip" onclick={() => hearChord(tk.chord)}>
+                              <button
+                                type="button"
+                                class="chord-chip"
+                                class:is-playing={isLooping && loopingChordSym === tk.chord}
+                                onclick={() => hearChord(tk.chord)}
+                                title="Tap to hear {tk.chord}"
+                              >
                                 {tk.chord}
                               </button>
                             {:else}
@@ -785,13 +1184,14 @@
                       </div>
                     </div>
 
-                    <!-- Inline Editor + Alternate Line Versions -->
-                    <div class="line-edit-row no-print">
+                    <!-- Calm Inline Editor (Per-line actions reveal cleanly on hover/focus) -->
+                    <div class="line-edit-row">
                       <input
                         type="text"
                         class="line-inp inner-fill"
                         value={txt}
                         placeholder="Type [C]chords inline above lyrics…"
+                        onfocus={() => (activeSecIdxForInsert = secIdx)}
                         oninput={(e) => updateActiveLineText(secIdx, lineIdx, (e.currentTarget as HTMLInputElement).value)}
                       />
                       <div class="alt-controls">
@@ -836,12 +1236,12 @@
                   </div>
                 {/each}
 
-                <div class="sec-foot no-print">
+                <div class="sec-foot">
                   <button type="button" class="mini-btn hairline-all" onclick={() => addLine(secIdx)}>+ Add Line</button>
                 </div>
 
                 {#if secMemos.length > 0}
-                  <div class="sec-memos hairline-t no-print">
+                  <div class="sec-memos hairline-t">
                     {#each secMemos as m (m.id)}
                       <div class="memo-row">
                         <span class="memo-lbl">🎙 {m.label} ({m.duration_s.toFixed(1)}s)</span>
@@ -857,91 +1257,149 @@
         {/each}
       </div>
 
-      <!-- Right Offline Word Help Sidebar (Rhymes + 4-Language Dictionary) -->
-      <aside class="word-help-rail aerogel-rain no-print">
-        <div class="wh-head hairline-b">
-          <strong class="font-juno-serif">Word Help</strong>
-          <small>Rhymes · EN/HIL/TL/ES</small>
-        </div>
+      <!-- Collapsible Right Studio Drawer (Rhymes, Chords & Memos) -->
+      {#if showHelpDrawer}
+        <aside class="word-help-rail aerogel-rain">
+          <div class="wh-head hairline-b">
+            <div class="dr-head-row">
+              <strong class="font-juno-serif">Studio Help</strong>
+              <button type="button" class="mini-btn hairline-all" onclick={() => (showHelpDrawer = false)}>×</button>
+            </div>
+            <small>Rhymes · Key Chords · EN/HIL/TL/ES</small>
+          </div>
 
-        <form
-          class="wh-search"
-          onsubmit={(e) => {
-            e.preventDefault();
-            void lookupWordHelp(helpQuery);
-          }}
-        >
-          <input
-            type="text"
-            class="wh-inp inner-fill"
-            bind:value={helpQuery}
-            placeholder="Click any lyric word or type…"
-          />
-          <button type="submit" class="v-btn hairline-all">Find</button>
-        </form>
+          <!-- Quick Key Chords Pad -->
+          <div class="wh-chord-pad hairline-b">
+            <span class="wh-sub">Chords in {keySig} (tap to hear)</span>
+            <div class="chip-cloud">
+              {#each buildProgressionForKey(keySig, ['I', 'ii', 'iii', 'IV', 'V', 'vi']) as ch (ch)}
+                <button type="button" class="chord-chip" onclick={() => hearChord(ch)}>{ch}</button>
+              {/each}
+            </div>
+          </div>
 
-        <div class="wh-body">
-          {#if helpLoading}
-            <p class="wh-muted">Looking up offline…</p>
-          {:else if !rhymeRes && !dictRes}
-            <p class="wh-muted">
-              Click any word in your lyrics to view exact &amp; slant rhymes, syllable count, synonyms,
-              and 4-language definitions—100% offline.
-            </p>
-          {:else}
-            {#if rhymeRes && rhymeRes.word}
-              <div class="wh-sec">
-                <div class="wh-sec-title">
-                  <strong>{rhymeRes.word}</strong>
-                  <span class="syl-pill hairline-all">{rhymeRes.syllables} syl</span>
-                </div>
-                {#if rhymeRes.perfect.length > 0}
-                  <span class="wh-sub">Perfect Rhymes</span>
-                  <div class="chip-cloud">
-                    {#each rhymeRes.perfect as rw}
-                      <button type="button" class="r-chip hairline-all" onclick={() => lookupWordHelp(rw)}>{rw}</button>
-                    {/each}
+          <form
+            class="wh-search"
+            onsubmit={(e) => {
+              e.preventDefault();
+              void lookupWordHelp(helpQuery);
+            }}
+          >
+            <input
+              type="text"
+              class="wh-inp inner-fill"
+              bind:value={helpQuery}
+              placeholder="Click any lyric word or type…"
+            />
+            <button type="submit" class="v-btn hairline-all">Find</button>
+          </form>
+
+          <div class="wh-body">
+            {#if helpLoading}
+              <p class="wh-muted">Looking up offline…</p>
+            {:else if !rhymeRes && !dictRes}
+              <p class="wh-muted">
+                Click any word in your lyrics to view exact &amp; slant rhymes, syllable count, synonyms,
+                and 4-language definitions—100% offline.
+              </p>
+            {:else}
+              {#if rhymeRes && rhymeRes.word}
+                <div class="wh-sec">
+                  <div class="wh-sec-title">
+                    <strong>{rhymeRes.word}</strong>
+                    <span class="syl-pill hairline-all">{rhymeRes.syllables} syl</span>
                   </div>
-                {/if}
-                {#if rhymeRes.slant.length > 0}
-                  <span class="wh-sub">Slant / Vowel Rhymes</span>
-                  <div class="chip-cloud">
-                    {#each rhymeRes.slant as sw}
-                      <button type="button" class="r-chip soft hairline-all" onclick={() => lookupWordHelp(sw)}>{sw}</button>
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            {/if}
-
-            {#if dictRes}
-              {@const entries = [...dictRes.exact, ...dictRes.cross_matches, ...dictRes.related].slice(0, 8)}
-              {#if entries.length > 0}
-                <div class="wh-sec hairline-t">
-                  <span class="wh-sub">Dictionary</span>
-                  {#each entries as entry}
-                    <div class="dict-mini-card">
-                      <div class="dm-top">
-                        <strong>{entry.word}</strong>
-                        {#if entry.phonetic}
-                          <span class="dm-phon">{entry.phonetic}</span>
-                        {/if}
-                        <span class="dm-lang">{entry.lang.toUpperCase()}</span>
-                      </div>
-                      <p class="dm-def">{entry.definitions[0] || ''}</p>
-                      {#if entry.synonyms.length > 0}
-                        <p class="dm-syn">Syn: {entry.synonyms.slice(0, 5).join(', ')}</p>
-                      {/if}
+                  {#if rhymeRes.perfect.length > 0}
+                    <span class="wh-sub">Perfect Rhymes</span>
+                    <div class="chip-cloud">
+                      {#each rhymeRes.perfect as rw}
+                        <button type="button" class="r-chip hairline-all" onclick={() => lookupWordHelp(rw)}>{rw}</button>
+                      {/each}
                     </div>
-                  {/each}
+                  {/if}
+                  {#if rhymeRes.slant.length > 0}
+                    <span class="wh-sub">Slant / Vowel Rhymes</span>
+                    <div class="chip-cloud">
+                      {#each rhymeRes.slant as sw}
+                        <button type="button" class="r-chip soft hairline-all" onclick={() => lookupWordHelp(sw)}>{sw}</button>
+                      {/each}
+                    </div>
+                  {/if}
                 </div>
               {/if}
+
+              {#if dictRes}
+                {@const entries = [...dictRes.exact, ...dictRes.cross_matches, ...dictRes.related].slice(0, 8)}
+                {#if entries.length > 0}
+                  <div class="wh-sec hairline-t">
+                    <span class="wh-sub">Dictionary</span>
+                    {#each entries as entry}
+                      <div class="dict-mini-card">
+                        <div class="dm-top">
+                          <strong>{entry.word}</strong>
+                          {#if entry.phonetic}
+                            <span class="dm-phon">{entry.phonetic}</span>
+                          {/if}
+                          <span class="dm-lang">{entry.lang.toUpperCase()}</span>
+                        </div>
+                        <p class="dm-def">{entry.definitions[0] || ''}</p>
+                        {#if entry.synonyms.length > 0}
+                          <p class="dm-syn">Syn: {entry.synonyms.slice(0, 5).join(', ')}</p>
+                        {/if}
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              {/if}
             {/if}
-          {/if}
-        </div>
-      </aside>
+
+            {#if memos.length > 0}
+              <div class="wh-sec hairline-t">
+                <span class="wh-sub">All Voice Memos ({memos.length})</span>
+                {#each memos as m (m.id)}
+                  <div class="dict-mini-card">
+                    <div class="dm-top">
+                      <strong>🎙 {m.label}</strong>
+                      <span class="dm-lang">{m.duration_s.toFixed(1)}s</span>
+                    </div>
+                    <audio controls preload="none" src={m.url} class="memo-audio"></audio>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        </aside>
+      {/if}
     </div>
   {/if}
+
+  <!-- Dedicated Print Lyric/Chord Sheet (visible only under @media print) -->
+  <section class="song-print-sheet" aria-hidden="true">
+    <div class="sps-header">
+      <h1>{title || 'Untitled Song'}</h1>
+      <div class="sps-meta">
+        {#if artist.trim()}<span>{artist.trim()}</span> · {/if}
+        <span>Key: {keySig}</span> · <span>{bpm} BPM</span>
+        {#if capo > 0} · <span>Capo {capo}</span>{/if}
+      </div>
+    </div>
+    {#each sections as sec (sec.id)}
+      <div class="sps-section">
+        <h2>{sec.label}</h2>
+        {#each sec.lines as ln (ln.id)}
+          {@const tokens = parseChordsOverLyrics(activeLineText(ln))}
+          <div class="sps-line">
+            {#each tokens as tk}
+              <span class="sps-tok">
+                <span class="sps-chord">{tk.chord || '\u00A0'}</span>
+                <span class="sps-lyric">{tk.lyric || '\u00A0'}</span>
+              </span>
+            {/each}
+          </div>
+        {/each}
+      </div>
+    {/each}
+  </section>
 </div>
 
 <style>
@@ -954,21 +1412,36 @@
     overflow: hidden;
   }
   .versh-bar {
-    border-radius: 16px;
-    padding: 8px 12px;
+    border-radius: 14px;
+    padding: 7px 11px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
     flex-shrink: 0;
+    position: relative;
+    z-index: 20;
   }
   .vb-left,
   .vb-right {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     flex-wrap: wrap;
+  }
+  .edge-pill {
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink);
+    background: rgba(var(--bg-rgb), 0.24);
+    cursor: pointer;
+  }
+  .edge-pill.active {
+    background: var(--brand);
+    color: var(--brand-ink);
   }
   .song-sel,
   .v-title,
@@ -979,83 +1452,272 @@
     color: var(--ink);
   }
   .v-title {
-    width: 170px;
+    width: 165px;
     font-weight: 600;
   }
   .v-artist {
-    width: 120px;
+    width: 105px;
   }
+
+  /* Slim Unified Transport Bar */
+  .transport-cluster {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(var(--bg-rgb), 0.28);
+  }
+  .tc-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+  .tc-lbl {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .tc-key {
+    min-width: 22px;
+    text-align: center;
+    color: var(--ink);
+  }
+  .tc-div {
+    width: 1px;
+    height: 15px;
+    background: rgba(var(--accent-rgb), 0.24);
+  }
+  .tr-btn {
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: rgba(var(--accent-rgb), 0.18);
+    color: var(--ink);
+    font-weight: 700;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .tr-btn:hover {
+    background: rgba(var(--accent-rgb), 0.34);
+  }
+  .num-inp {
+    width: 42px;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+  }
+  .capo-inp {
+    width: 30px;
+  }
+  .metro-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink);
+    background: rgba(var(--accent-rgb), 0.14);
+    cursor: pointer;
+  }
+  .metro-btn.active {
+    background: rgba(var(--brand-rgb), 0.28);
+    color: var(--ink);
+  }
+  .metro-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: transform 0.08s ease, background-color 0.08s ease;
+  }
+  .metro-dot.downbeat {
+    background: var(--brand);
+    transform: scale(1.4);
+    box-shadow: 0 0 8px var(--brand);
+  }
+  .metro-dot.tick {
+    background: var(--accent);
+    transform: scale(1.15);
+  }
+
   .v-btn {
     padding: 5px 10px;
     border-radius: 9px;
     font-size: 11.5px;
     color: var(--ink);
     background: rgba(var(--bg-rgb), 0.24);
+    cursor: pointer;
   }
   .v-btn.active {
     background: var(--brand);
     color: var(--brand-ink);
   }
-  .v-btn.del,
   .mini-btn.del,
-  .alt-pill.del {
+  .alt-pill.del,
+  .song-del {
     color: var(--danger-soft, #fca5a5);
   }
-  .transpose-pill,
-  .mini-meta {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 9px;
-    font-size: 11.5px;
-    background: rgba(var(--bg-rgb), 0.24);
-  }
-  .tr-btn {
-    padding: 2px 6px;
-    border-radius: 6px;
-    background: rgba(var(--accent-rgb), 0.2);
-    color: var(--ink);
-    font-weight: 700;
-    font-size: 11px;
-  }
-  .num-inp {
-    width: 46px;
-    background: transparent;
-    border: none;
-    color: var(--ink);
-    font-size: 12px;
-    font-weight: 600;
-  }
   .save-badge {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--muted);
+    padding: 0 3px;
   }
 
-  .versh-grid {
+  .drop-anchor {
+    position: relative;
+  }
+  .slim-pop {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 80;
+    min-width: 196px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.98));
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .prog-pop {
+    left: 0;
+    right: auto;
+    min-width: 242px;
+  }
+  .sp-head {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding: 2px 7px 4px;
+  }
+  .sp-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+  }
+  .sp-item:hover {
+    background: rgba(var(--accent-rgb), 0.2);
+  }
+  .prog-chords {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11px;
+    color: var(--accent);
+  }
+
+  /* Calm Collapsible Grid */
+  .versh-workspace {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 1fr 290px;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     overflow: hidden;
   }
+  .versh-workspace.has-left {
+    grid-template-columns: 224px minmax(0, 1fr);
+  }
+  .versh-workspace.has-right {
+    grid-template-columns: minmax(0, 1fr) 288px;
+  }
+  .versh-workspace.has-left.has-right {
+    grid-template-columns: 224px minmax(0, 1fr) 288px;
+  }
+
+  .songs-drawer,
+  .word-help-rail {
+    border-radius: 16px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 0;
+  }
+  .dr-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .songs-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .song-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 10px;
+    padding: 3px 5px;
+    background: rgba(var(--bg-rgb), 0.2);
+  }
+  .song-row.active {
+    background: rgba(var(--brand-rgb), 0.22);
+    outline: 1px solid rgba(var(--brand-rgb), 0.55);
+  }
+  .song-pick {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    padding: 4px 5px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .song-name {
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .song-meta {
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .song-del {
+    padding: 3px 6px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
   .sections-col {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding-right: 4px;
+    gap: 11px;
+    max-width: 880px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 0 4px 28px;
   }
   .add-sec-bar {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-  }
-  .add-sec-lbl {
-    font-size: 11.5px;
-    color: var(--muted);
   }
   .add-sec-pill {
     display: inline-flex;
@@ -1066,17 +1728,23 @@
     font-size: 11.5px;
     color: var(--ink);
     background: rgba(var(--bg-rgb), 0.24);
+    cursor: pointer;
+  }
+  .add-sec-pill.active,
+  .add-sec-pill:hover {
+    background: rgba(var(--accent-rgb), 0.2);
   }
   .sp-dot,
   .sec-bar-dot {
-    width: 9px;
-    height: 9px;
+    width: 8px;
+    height: 8px;
     border-radius: 3px;
     display: inline-block;
   }
   .chord-heard {
     margin-left: auto;
     font-size: 11.5px;
+    font-weight: 600;
     color: var(--accent);
   }
 
@@ -1084,6 +1752,10 @@
     border-radius: 16px;
     border-left: 4px solid var(--sec-c, var(--accent));
     overflow: hidden;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+  }
+  .sec-card.is-drop-over {
+    box-shadow: 0 -3px 0 0 var(--brand), 0 10px 24px rgba(0, 0, 0, 0.25);
   }
   .sec-card-head {
     display: flex;
@@ -1091,6 +1763,16 @@
     justify-content: space-between;
     gap: 8px;
     padding: 8px 12px;
+    cursor: grab;
+  }
+  .sec-card-head:active {
+    cursor: grabbing;
+  }
+  .sec-grip {
+    color: var(--muted);
+    font-size: 12px;
+    letter-spacing: -1px;
+    user-select: none;
   }
   .sch-left,
   .sch-right {
@@ -1102,6 +1784,7 @@
     color: var(--muted);
     font-size: 13px;
     padding: 2px 4px;
+    cursor: pointer;
   }
   .sec-label-inp {
     background: transparent;
@@ -1109,11 +1792,11 @@
     color: var(--ink);
     font-weight: 700;
     font-size: 13.5px;
-    width: 150px;
+    width: 145px;
   }
   .sec-color-pick {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
     border: none;
     background: transparent;
     cursor: pointer;
@@ -1124,6 +1807,12 @@
     font-size: 11px;
     color: var(--ink);
     background: rgba(var(--bg-rgb), 0.22);
+    cursor: pointer;
+  }
+  .mini-btn.loop-on {
+    background: var(--brand);
+    color: var(--brand-ink);
+    font-weight: 700;
   }
   .mini-btn.rec-on {
     background: var(--danger, #dc2626);
@@ -1134,15 +1823,20 @@
     padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
   .line-block {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 7px 9px;
+    gap: 4px;
+    padding: 7px 10px;
     border-radius: 12px;
-    background: rgba(var(--bg-rgb), 0.16);
+    background: rgba(var(--bg-rgb), 0.14);
+    transition: background-color 0.14s ease;
+  }
+  .line-block:hover,
+  .line-block:focus-within {
+    background: rgba(var(--bg-rgb), 0.24);
   }
   .line-preview {
     display: flex;
@@ -1170,6 +1864,11 @@
     background: var(--brand);
     color: var(--brand-ink);
     cursor: pointer;
+    transition: transform 0.1s ease, box-shadow 0.1s ease;
+  }
+  .chord-chip.is-playing {
+    transform: scale(1.12);
+    box-shadow: 0 0 12px var(--brand);
   }
   .chord-spacer {
     font-size: 11.5px;
@@ -1178,7 +1877,7 @@
     pointer-events: none;
   }
   .lyric-words {
-    font-size: 14px;
+    font-size: 14.5px;
     color: var(--ink);
     white-space: pre-wrap;
   }
@@ -1187,6 +1886,7 @@
     border-radius: 4px;
     color: inherit;
     font: inherit;
+    cursor: pointer;
   }
   .word-tap:hover {
     background: rgba(var(--accent-rgb), 0.24);
@@ -1199,16 +1899,16 @@
     flex-shrink: 0;
   }
   .syl-pill {
-    font-size: 10.5px;
-    padding: 2px 7px;
+    font-size: 10px;
+    padding: 1px 6px;
     border-radius: 999px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
   .rhyme-pill {
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
-    padding: 1px 7px;
+    padding: 1px 6px;
     border-radius: 999px;
     border: 1px solid currentColor;
   }
@@ -1219,23 +1919,33 @@
   }
   .line-inp {
     flex: 1;
-    padding: 5px 8px;
+    padding: 4px 8px;
     border-radius: 8px;
     font-size: 12px;
     font-family: ui-monospace, Consolas, monospace;
     color: var(--ink);
   }
+  /* Calm hover/focus reveal for per-line actions */
   .alt-controls {
     display: flex;
     align-items: center;
     gap: 4px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease;
+  }
+  .line-block:hover .alt-controls,
+  .line-block:focus-within .alt-controls {
+    opacity: 1;
+    pointer-events: auto;
   }
   .alt-pill {
     padding: 3px 7px;
     border-radius: 7px;
     font-size: 10.5px;
     color: var(--ink);
-    background: rgba(var(--bg-rgb), 0.22);
+    background: rgba(var(--bg-rgb), 0.24);
+    cursor: pointer;
   }
   .alt-pill.active {
     background: var(--brand);
@@ -1266,13 +1976,7 @@
     max-width: 240px;
   }
 
-  /* Offline Word Help Sidebar */
-  .word-help-rail {
-    border-radius: 16px;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
+  /* Studio Help Drawer */
   .wh-head {
     padding: 10px 12px;
     display: flex;
@@ -1280,8 +1984,14 @@
     gap: 2px;
   }
   .wh-head small {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--muted);
+  }
+  .wh-chord-pad {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
   .wh-search {
     display: flex;
@@ -1320,9 +2030,9 @@
     justify-content: space-between;
   }
   .wh-sub {
-    font-size: 10.5px;
+    font-size: 10px;
     text-transform: uppercase;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     color: var(--muted);
   }
   .chip-cloud {
@@ -1336,6 +2046,7 @@
     font-size: 11.5px;
     color: var(--ink);
     background: rgba(var(--bg-rgb), 0.24);
+    cursor: pointer;
   }
   .r-chip.soft {
     opacity: 0.82;
@@ -1444,8 +2155,84 @@
     white-space: pre-wrap;
   }
 
+  /* Clean Print Lyric/Chord Sheet */
+  .song-print-sheet {
+    display: none;
+  }
+  @media print {
+    .no-print {
+      display: none !important;
+    }
+    .versh-shell {
+      overflow: visible !important;
+      height: auto !important;
+    }
+    .song-print-sheet {
+      display: block !important;
+      background: #ffffff;
+      color: #0f172a;
+      padding: 12mm 14mm;
+      font-family: Georgia, 'Times New Roman', serif;
+    }
+    .sps-header {
+      border-bottom: 1.5px solid #cbd5e1;
+      padding-bottom: 8px;
+      margin-bottom: 16px;
+    }
+    .sps-header h1 {
+      margin: 0 0 4px;
+      font-size: 22pt;
+      color: #0f172a;
+    }
+    .sps-meta {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      font-size: 10pt;
+      color: #475569;
+    }
+    .sps-section {
+      margin-bottom: 16px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .sps-section h2 {
+      margin: 0 0 8px;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      font-size: 10.5pt;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: #334155;
+    }
+    .sps-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      margin-bottom: 8px;
+    }
+    .sps-tok {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .sps-chord {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      font-size: 9.5pt;
+      font-weight: 700;
+      color: #1d4ed8;
+      margin-bottom: 1px;
+      padding-right: 4px;
+    }
+    .sps-lyric {
+      font-size: 12pt;
+      line-height: 1.35;
+      color: #0f172a;
+      white-space: pre-wrap;
+    }
+  }
+
   @media (max-width: 980px) {
-    .versh-grid {
+    .versh-workspace.has-left,
+    .versh-workspace.has-right,
+    .versh-workspace.has-left.has-right {
       grid-template-columns: 1fr;
     }
   }

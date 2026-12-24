@@ -47,13 +47,15 @@
   import TemplateGalleryStrip, { type SlidesGalleryTemplate } from '../shared/TemplateGalleryStrip.svelte';
   import { portal } from '../../lib/portal';
   import { THEMES as JUNO_THEMES, THEME_ORDER as JUNO_THEME_ORDER, type ThemeKey } from '../../lib/themes';
-  import { ANIM_PRESETS, type ElementAnimConfig, type ExtendedAnimPreset } from './slideMeta';
+  import { ANIM_PRESETS, type ElementAnimConfig, type ExtendedAnimPreset, type MotionPathKind } from './slideMeta';
   import type {
     ChartKind,
+    ConnectorStyle,
     DeckThemePreset,
     DeckThemeSpec,
     DialectCode,
     ShapeKind,
+    ShapeMergeOp,
     SlideData,
     SlideElement
   } from '../../lib/bridge';
@@ -65,6 +67,7 @@
     selectedEl: SlideElement | null;
     selectedAnim: ElementAnimConfig | null;
     selectedCount: number;
+    selectedShapeCount?: number;
     hasClipboard: boolean;
     formatPainterActive: boolean;
     canUndo: boolean;
@@ -89,6 +92,8 @@
     onImportPptx: () => void;
     onExportPptx: () => void;
     onPrintPdf: () => void;
+    onOpenHandoutPrint?: () => void;
+    onExportHandoutToWord?: () => void;
     onToggleAddSlideMenu: (e: MouseEvent) => void;
     onDuplicateSlide: () => void;
     onApplyLayout: (preset: SlideLayoutPresetId) => void;
@@ -102,7 +107,9 @@
     onFlipV: () => void;
     onUpdateEl: (patch: Partial<SlideElement>) => void;
     onUpdateAnim: (patch: Partial<ElementAnimConfig>) => void;
+    onUpdateMotionPath?: (kind: MotionPathKind) => void;
     onPreviewAnims: () => void;
+    onMergeShapes?: (op: ShapeMergeOp) => void;
     onArrange: (action: ArrangeAction) => void;
     onToggleSnap: () => void;
     onToggleGuides: () => void;
@@ -112,6 +119,14 @@
     onDeleteEl: () => void;
     onInsertTextBox: () => void;
     onInsertShape: (kind: ShapeKind) => void;
+    connectorTool?: ConnectorStyle | null;
+    onSelectConnectorTool?: (style: ConnectorStyle | null) => void;
+    animationPaneOpen?: boolean;
+    onToggleAnimationPane?: () => void;
+    customShowCount?: number;
+    onOpenCustomShows?: () => void;
+    onInsertSummaryZoom?: () => void;
+    onOpenAccessibility?: () => void;
     onInsertSmartArt: (preset: 'process' | 'timeline' | 'matrix' | 'cards' | 'kpi') => void;
     onUploadImage: () => void;
     onOpenGallery: () => void;
@@ -133,6 +148,10 @@
       commit?: boolean
     ) => void;
     onApplyDesignToAll: () => void;
+    slideMasterMode?: boolean;
+    onOpenHeaderFooter?: () => void;
+    onToggleSlideMaster?: () => void;
+    onResetSlide?: () => void;
     onApplyTransitionToAll: () => void;
     onPreviewTransition: () => void;
     onDuplicateAsMorph?: () => void;
@@ -161,6 +180,7 @@
     selectedEl,
     selectedAnim,
     selectedCount,
+    selectedShapeCount = 0,
     hasClipboard,
     formatPainterActive,
     canUndo,
@@ -185,6 +205,8 @@
     onImportPptx,
     onExportPptx,
     onPrintPdf,
+    onOpenHandoutPrint,
+    onExportHandoutToWord,
     onToggleAddSlideMenu,
     onDuplicateSlide,
     onApplyLayout,
@@ -198,7 +220,9 @@
     onFlipV,
     onUpdateEl,
     onUpdateAnim,
+    onUpdateMotionPath,
     onPreviewAnims,
+    onMergeShapes,
     onArrange,
     onToggleSnap,
     onToggleGuides,
@@ -208,6 +232,14 @@
     onDeleteEl,
     onInsertTextBox,
     onInsertShape,
+    connectorTool = null,
+    onSelectConnectorTool,
+    animationPaneOpen = false,
+    onToggleAnimationPane,
+    customShowCount = 0,
+    onOpenCustomShows,
+    onInsertSummaryZoom,
+    onOpenAccessibility,
     onInsertSmartArt,
     onUploadImage,
     onOpenGallery,
@@ -226,6 +258,10 @@
     onEyedropper,
     onUpdateSlide,
     onApplyDesignToAll,
+    slideMasterMode = false,
+    onOpenHeaderFooter,
+    onToggleSlideMaster,
+    onResetSlide,
     onApplyTransitionToAll,
     onPreviewTransition,
     onDuplicateAsMorph,
@@ -249,7 +285,7 @@
 
   let fileNewExpanded = $state(true);
 
-  type PopMenu = 'layout' | 'align' | 'layer' | 'shapes' | 'smartart' | 'charts' | 'themes' | null;
+  type PopMenu = 'layout' | 'align' | 'layer' | 'merge' | 'shapes' | 'smartart' | 'charts' | 'themes' | null;
   let openMenu = $state<PopMenu>(null);
   let menuPos = $state({ x: 40, y: 120 });
 
@@ -329,7 +365,23 @@
         <button type="button" class="rb inner-fill" onclick={onImportPptx} title="Import PowerPoint .pptx" aria-label="Import .pptx">Import .pptx</button>
         <button type="button" class="rb inner-fill" onclick={onExportPptx} title="Export native PowerPoint .pptx" aria-label="Export .pptx">Export .pptx</button>
         <button type="button" class="rb inner-fill" onclick={onPrintPdf} title="Export 1-slide-per-page landscape PDF" aria-label="Export to PDF">📄 Export PDF</button>
+        {#if onOpenHandoutPrint}
+          <button type="button" class="rb inner-fill" onclick={onOpenHandoutPrint} title="Handout &amp; Notes Print Layouts (1+Notes, 2, 3 Ruled, 4, 6 per page)" aria-label="Handout print layouts">🖨 Handouts</button>
+        {/if}
       </div>
+      {#if onExportHandoutToWord}
+        <span class="rib-div"></span>
+        <div class="rib-group">
+          <button
+            type="button"
+            class="rb inner-fill"
+            onclick={onExportHandoutToWord}
+            title="Create a formatted Juno Word handout with slide headings, content, and speaker notes"
+          >
+            📝 Export Handout to Word →
+          </button>
+        </div>
+      {/if}
 
     {:else if ribbonTab === 'home'}
       <!-- Slide ops + Layout Switcher -->
@@ -435,6 +487,18 @@
         >
           ◰ Layer ▾
         </button>
+        {#if onMergeShapes && selectedShapeCount >= 2}
+          <button
+            type="button"
+            class="rb inner-fill"
+            class:active-pill={openMenu === 'merge'}
+            onclick={(e) => toggleMenu('merge', e, 210)}
+            title="Merge {selectedShapeCount} selected shapes (Combine, Union, Subtract, Intersect)"
+            aria-label="Merge Shapes"
+          >
+            ◩ Merge ({selectedShapeCount}) ▾
+          </button>
+        {/if}
         <button
           type="button"
           class="rb ic inner-fill"
@@ -549,13 +613,21 @@
         <button
           type="button"
           class="rb inner-fill"
-          class:active-pill={openMenu === 'shapes'}
+          class:active-pill={openMenu === 'shapes' || connectorTool !== null}
           onclick={(e) => toggleMenu('shapes', e, 280)}
-          title="Insert Shape (Rect, Rounded, Circle, Arrow, Callout, Triangle, Diamond, Star, Pill, Line)"
-          aria-label="Shapes gallery"
+          title="Insert Shape or Smart Connector (Straight / Elbow / Curved)"
+          aria-label="Shapes and Connectors gallery"
         >
-          ▢ Shapes ▾
+          {connectorTool ? `↗ Connector (${connectorTool})` : '▢ Shapes ▾'}
         </button>
+        {#if connectorTool && onSelectConnectorTool}
+          <button
+            type="button"
+            class="rb ic inner-fill danger-btn"
+            onclick={() => onSelectConnectorTool(null)}
+            title="Exit Connector drawing mode (Esc)"
+          >×</button>
+        {/if}
       </div>
       <span class="rib-div"></span>
 
@@ -602,6 +674,12 @@
         {/if}
         {#if onOpenQuickInsert}
           <button type="button" class="rb inner-fill" onclick={onOpenQuickInsert} title="Quick Insert Palette (press /)" aria-label="Quick Insert">/ Insert</button>
+        {/if}
+        {#if onOpenHeaderFooter}
+          <button type="button" class="rb inner-fill" onclick={onOpenHeaderFooter} title="Insert Dynamic Slide Header, Footer, Date &amp; Slide Number" aria-label="Header and Footer">Header &amp; Footer</button>
+        {/if}
+        {#if onInsertSummaryZoom}
+          <button type="button" class="rb inner-fill" onclick={onInsertSummaryZoom} title="Insert Section Summary Zoom overview slide with clickable section cards" aria-label="Insert Summary Zoom">⊞ + Summary Zoom</button>
         {/if}
       </div>
 
@@ -686,24 +764,31 @@
               <option value={g.css}>{g.label}</option>
             {/each}
           </select>
-          <button type="button" class="rb inner-fill" onclick={onApplyDesignToAll} title="Apply background, footer &amp; slide numbers to all slides">Apply All</button>
-          <label class="rib-chk" title="Show slide number">
-            <input
-              type="checkbox"
-              checked={Boolean(activeSlide.show_slide_number)}
-              onchange={(e) => onUpdateSlide({ show_slide_number: (e.currentTarget as HTMLInputElement).checked })}
-            />
-            #
-          </label>
-          <input
-            type="text"
-            class="rib-sel inner-fill"
-            style="width:120px;"
-            placeholder="Footer…"
-            aria-label="Master footer"
-            value={activeSlide.footer_text ?? ''}
-            oninput={(e) => onUpdateSlide({ footer_text: (e.currentTarget as HTMLInputElement).value }, false)}
-          />
+          <button type="button" class="rb inner-fill" onclick={onApplyDesignToAll} title="Apply background to all slides">Apply All</button>
+          {#if onOpenHeaderFooter}
+            <button type="button" class="rb inner-fill" onclick={onOpenHeaderFooter} title="Dynamic Header, Footer, Date &amp; Slide Numbers">Header &amp; Footer</button>
+          {/if}
+          {#if onToggleSlideMaster}
+            <button
+              type="button"
+              class="rb inner-fill"
+              class:active-pill={slideMasterMode}
+              onclick={onToggleSlideMaster}
+              title="Toggle Live Slide Master view (logo, accent bar, default typography)"
+            >
+              Slide Master
+            </button>
+          {/if}
+          {#if onResetSlide}
+            <button
+              type="button"
+              class="rb inner-fill"
+              onclick={onResetSlide}
+              title="Reset Slide: restore master fonts, colors, and header/footer"
+            >
+              ↺ Reset Slide
+            </button>
+          {/if}
         </div>
       {/if}
 
@@ -822,7 +907,41 @@
         >
           ▶ Preview
         </button>
+        {#if onToggleAnimationPane}
+          <button
+            type="button"
+            class="rb inner-fill"
+            class:active-pill={animationPaneOpen}
+            onclick={onToggleAnimationPane}
+            title="Toggle Visual Animation Timeline Pane (drag to reorder, triggers, delay/duration bars, Play All)"
+          >
+            ⏱ Animation Pane
+          </button>
+        {/if}
       </div>
+      {#if onUpdateMotionPath}
+        <span class="rib-div"></span>
+        <div class="rib-group">
+          <span class="rib-lbl">Path</span>
+          {#each ([
+            { id: 'none', label: 'Off' },
+            { id: 'line', label: '↗ Line' },
+            { id: 'arc', label: '⌒ Arc' },
+            { id: 'loop', label: '⟳ Loop' }
+          ] as const) as mp (mp.id)}
+            <button
+              type="button"
+              class="rb inner-fill"
+              class:active-pill={Boolean(selectedEl && (selectedAnim?.motionPath?.kind ?? 'none') === mp.id)}
+              disabled={!selectedEl}
+              title="Motion Path: {mp.label}"
+              onclick={() => onUpdateMotionPath(mp.id)}
+            >
+              {mp.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
 
     {:else}
       <div class="rib-group">
@@ -831,6 +950,46 @@
         <button type="button" class="rb inner-fill" onclick={onStartPresenterView} title="Open Presenter View (Current + Next Slide + Speaker Notes + Live Timer)">◧ Presenter</button>
         {#if onStartRehearsal}
           <button type="button" class="rb inner-fill" onclick={onStartRehearsal} title="Rehearse Timings — record per-slide seconds &amp; get a pacing report on exit">⏱ Rehearse Timings</button>
+        {/if}
+        {#if onOpenCustomShows}
+          <button
+            type="button"
+            class="rb inner-fill"
+            onclick={onOpenCustomShows}
+            title="Create and present named slide subsets (e.g., 5-Min Pitch)"
+          >
+            🎬 Custom Shows{customShowCount > 0 ? ` (${customShowCount})` : ''}
+          </button>
+        {/if}
+        {#if onInsertSummaryZoom}
+          <button
+            type="button"
+            class="rb inner-fill"
+            onclick={onInsertSummaryZoom}
+            title="Create/update a Section Summary Zoom overview slide"
+          >
+            ⊞ + Summary Zoom
+          </button>
+        {/if}
+        {#if onOpenAccessibility}
+          <button
+            type="button"
+            class="rb inner-fill"
+            onclick={onOpenAccessibility}
+            title="Check Accessibility (WCAG contrast, font size, image alt-text, overlapping boxes)"
+          >
+            ♿ Check Accessibility
+          </button>
+        {/if}
+        {#if onOpenHandoutPrint}
+          <button
+            type="button"
+            class="rb inner-fill"
+            onclick={onOpenHandoutPrint}
+            title="Print Handout &amp; Notes Page layouts (1+Notes, 2, 3 Ruled, 4, 6 slides/page)"
+          >
+            🖨 Handouts
+          </button>
         {/if}
       </div>
       <span class="rib-div"></span>
@@ -1065,6 +1224,15 @@
         <button type="button" class="pop-item inner-fill" onclick={() => { onArrange('back'); openMenu = null; }}>⇊ Send to Back</button>
       </div>
 
+    {:else if openMenu === 'merge'}
+      <div class="pop-title">Merge Shapes ({selectedShapeCount})</div>
+      <div class="pop-col">
+        <button type="button" class="pop-item inner-fill" onclick={() => { onMergeShapes?.('combine'); openMenu = null; }} title="Combine into one vector shape (overlap becomes hollow)">◩ Combine (SVG)</button>
+        <button type="button" class="pop-item inner-fill" onclick={() => { onMergeShapes?.('union'); openMenu = null; }} title="Union all selected shapes into a single silhouette">⊞ Union</button>
+        <button type="button" class="pop-item inner-fill" onclick={() => { onMergeShapes?.('subtract'); openMenu = null; }} title="Subtract later shapes from the first selected shape">⊟ Subtract</button>
+        <button type="button" class="pop-item inner-fill" onclick={() => { onMergeShapes?.('intersect'); openMenu = null; }} title="Keep only the intersecting area of the first two shapes">⊠ Intersect</button>
+      </div>
+
     {:else if openMenu === 'shapes'}
       <div class="pop-title">Shapes Gallery</div>
       <div class="pop-grid-shapes">
@@ -1075,6 +1243,7 @@
             title="Insert {sh.label}"
             aria-label="Insert {sh.label}"
             onclick={() => {
+              onSelectConnectorTool?.(null);
               onInsertShape(sh.kind);
               openMenu = null;
             }}
@@ -1084,6 +1253,43 @@
           </button>
         {/each}
       </div>
+      {#if onSelectConnectorTool}
+        <div class="pop-sub-div hairline-t">
+          <div class="pop-title">Smart Connectors (Snap to Shape Ports)</div>
+          <div class="pop-grid-3">
+            <button
+              type="button"
+              class="pop-item inner-fill"
+              class:active-pill={connectorTool === 'straight'}
+              onclick={() => {
+                onSelectConnectorTool('straight');
+                openMenu = null;
+              }}
+              title="Straight arrow connector — snaps to Top/Right/Bottom/Left ports"
+            >↗ Straight</button>
+            <button
+              type="button"
+              class="pop-item inner-fill"
+              class:active-pill={connectorTool === 'elbow'}
+              onclick={() => {
+                onSelectConnectorTool('elbow');
+                openMenu = null;
+              }}
+              title="Orthogonal elbow arrow connector — snaps to shape ports"
+            >↱ Elbow</button>
+            <button
+              type="button"
+              class="pop-item inner-fill"
+              class:active-pill={connectorTool === 'curved'}
+              onclick={() => {
+                onSelectConnectorTool('curved');
+                openMenu = null;
+              }}
+              title="Smooth curved arrow connector — snaps to shape ports"
+            >↝ Curved</button>
+          </div>
+        </div>
+      {/if}
 
     {:else if openMenu === 'smartart'}
       <div class="pop-title">SmartArt Diagrams</div>

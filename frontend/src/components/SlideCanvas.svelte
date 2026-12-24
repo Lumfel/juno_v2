@@ -1,12 +1,22 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { getOfflineIcon } from '../lib/offlineIcons';
-  import { sanitizeCssColor } from '../lib/sanitizeHtml';
+  import { isSafeLocalImgSrc, sanitizeCssColor, sanitizeHfFontFamily } from '../lib/sanitizeHtml';
+  import {
+    defaultSlideMaster,
+    resolveEffectiveSlideHf,
+    resolveSlideHfZones
+  } from './slides/slideMeta';
   import type {
+    ConnectorPort,
+    ConnectorStyle,
     DeckThemeSpec,
     GrammarFinding,
     SlideData,
-    SlideElement
+    SlideElement,
+    SlideHeaderFooterConfig,
+    SlideHfZone,
+    SlideMasterConfig
   } from '../lib/bridge';
 
   interface Props {
@@ -14,6 +24,13 @@
     theme: DeckThemeSpec;
     slideNumber?: number;
     totalSlides?: number;
+    deckTitle?: string;
+    sectionName?: string;
+    dialect?: string;
+    headerFooter?: SlideHeaderFooterConfig;
+    slideMaster?: SlideMasterConfig;
+    masterMode?: boolean;
+    connectorTool?: ConnectorStyle | null;
     selectedId?: string | null;
     selectedIds?: string[];
     readonly?: boolean;
@@ -26,8 +43,21 @@
     onAltCloneDrag?: (ids: string[]) => { primaryId: string; origins: Record<string, { x: number; y: number }> } | null;
     onUpdateElement?: (id: string, patch: Partial<SlideElement>, commit?: boolean) => void;
     onMoveGroup?: (deltas: Record<string, { x: number; y: number }>, commit?: boolean) => void;
+    onCreateConnector?: (conn: {
+      style: ConnectorStyle;
+      start_el_id: string;
+      start_port: ConnectorPort;
+      end_el_id: string;
+      end_port: ConnectorPort;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }) => void;
     onQuickAction?: (action: 'duplicate' | 'front' | 'delete', id: string) => void;
     onHoverFinding?: (payload: { elementId: string; finding: GrammarFinding; rect: DOMRect } | null) => void;
+    onUpdateHeaderFooterZone?: (zone: SlideHfZone, value: string) => void;
+    onOpenHeaderFooterModal?: () => void;
   }
 
   let {
@@ -35,6 +65,13 @@
     theme,
     slideNumber = 1,
     totalSlides = 1,
+    deckTitle = '',
+    sectionName = '',
+    dialect = 'en-US',
+    headerFooter,
+    slideMaster,
+    masterMode = false,
+    connectorTool = null,
     selectedId = null,
     selectedIds = [],
     readonly = false,
@@ -47,13 +84,49 @@
     onAltCloneDrag,
     onUpdateElement,
     onMoveGroup,
+    onCreateConnector,
     onQuickAction,
-    onHoverFinding
+    onHoverFinding,
+    onUpdateHeaderFooterZone,
+    onOpenHeaderFooterModal
   }: Props = $props();
 
   let stageEl = $state<HTMLDivElement | null>(null);
   let stageWidth = $state(960);
   let editingId = $state<string | null>(null);
+  let hfInlineBand = $state<'header' | 'footer' | null>(null);
+
+  const resolvedMaster = $derived<SlideMasterConfig>({ ...defaultSlideMaster(), ...(slideMaster ?? {}) });
+  const effectiveHf = $derived<SlideHeaderFooterConfig>(resolveEffectiveSlideHf(headerFooter, slide));
+  const resolvedHf = $derived(
+    resolveSlideHfZones({
+      hf: effectiveHf,
+      slide,
+      slideNumber,
+      totalSlides,
+      deckTitle,
+      sectionName,
+      locale: dialect === 'en-GB' ? 'en-GB' : 'en-US'
+    })
+  );
+  const hfColor = $derived(sanitizeCssColor(effectiveHf.color, '') || theme.muted);
+  const hfFontCss = $derived.by(() => {
+    const ff = sanitizeHfFontFamily(effectiveHf.font_family);
+    return ff ? `'${ff}', system-ui, sans-serif` : 'inherit';
+  });
+  const masterAccentColor = $derived(sanitizeCssColor(resolvedMaster.accent_bar_color, '') || theme.accent);
+  const masterLogoSafe = $derived(isSafeLocalImgSrc(resolvedMaster.logo_url));
+  const showMasterGraphics = $derived(!Boolean(slide.hide_master_graphics));
+
+  async function openInlineSlideHf(band: 'header' | 'footer', focusSlot: 'left' | 'center' | 'right' = 'left') {
+    if (readonly || mini) return;
+    hfInlineBand = band;
+    onSelect?.(null);
+    await tick();
+    const inp = stageEl?.querySelector<HTMLInputElement>(`input[data-shf="${band}_${focusSlot}"]`);
+    inp?.focus();
+    inp?.select();
+  }
 
   function contrastInkForHex(color: string | undefined): string {
     const raw = (color || '').trim().replace(/^#/, '');
@@ -135,6 +208,278 @@
     return [...els].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
   });
 
+  const nonConnectorElements = $derived.by(() =>
+    orderedElements.filter((el) => el.kind !== 'connector')
+  );
+
+  const connectorElements = $derived.by(() =>
+    orderedElements.filter((el) => el.kind === 'connector')
+  );
+
+  const elementMap = $derived.by(() => {
+    const m = new Map<string, SlideElement>();
+    for (const el of slide.elements ?? []) m.set(el.id, el);
+    return m;
+  });
+
+  // Smart Connector Port & Routing Helpers (960 x 540 logical SVG space for crisp non-distorted arrowheads)
+  const SVG_W = 960;
+  const SVG_H = 540;
+  const PORTS: ConnectorPort[] = ['top', 'right', 'bottom', 'left'];
+
+  function getElementPortPct(el: SlideElement, port: ConnectorPort): { x: number; y: number } {
+    if (port === 'top') return { x: el.x + el.w / 2, y: el.y };
+    if (port === 'bottom') return { x: el.x + el.w / 2, y: el.y + el.h };
+    if (port === 'left') return { x: el.x, y: el.y + el.h / 2 };
+    return { x: el.x + el.w, y: el.y + el.h / 2 };
+  }
+
+  function resolveConnectorEndpoints(conn: SlideElement): {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    startPort: ConnectorPort;
+    endPort: ConnectorPort;
+  } {
+    const sp: ConnectorPort = (conn.start_port as ConnectorPort) || 'right';
+    const ep: ConnectorPort = (conn.end_port as ConnectorPort) || 'left';
+    const startEl = conn.start_el_id ? elementMap.get(conn.start_el_id) : undefined;
+    const endEl = conn.end_el_id ? elementMap.get(conn.end_el_id) : undefined;
+    const p1 = startEl ? getElementPortPct(startEl, sp) : { x: conn.x1 ?? 20, y: conn.y1 ?? 50 };
+    const p2 = endEl ? getElementPortPct(endEl, ep) : { x: conn.x2 ?? 60, y: conn.y2 ?? 50 };
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, startPort: sp, endPort: ep };
+  }
+
+  function portNormal(port: ConnectorPort): { nx: number; ny: number } {
+    if (port === 'top') return { nx: 0, ny: -1 };
+    if (port === 'bottom') return { nx: 0, ny: 1 };
+    if (port === 'left') return { nx: -1, ny: 0 };
+    return { nx: 1, ny: 0 };
+  }
+
+  function buildConnectorSvgPath(
+    x1Pct: number,
+    y1Pct: number,
+    x2Pct: number,
+    y2Pct: number,
+    style: ConnectorStyle,
+    startPort: ConnectorPort,
+    endPort: ConnectorPort
+  ): { d: string; endAngleDeg: number; startAngleDeg: number } {
+    const x1 = (x1Pct / 100) * SVG_W;
+    const y1 = (y1Pct / 100) * SVG_H;
+    const x2 = (x2Pct / 100) * SVG_W;
+    const y2 = (y2Pct / 100) * SVG_H;
+
+    if (style === 'elbow') {
+      const horizStart = startPort === 'left' || startPort === 'right';
+      const horizEnd = endPort === 'left' || endPort === 'right';
+      let d = '';
+      let prevX = x1;
+      let prevY = y1;
+      let nextX = x2;
+      let nextY = y2;
+      if (horizStart && horizEnd) {
+        const midX = (x1 + x2) / 2;
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${midX.toFixed(1)} ${y1.toFixed(1)} L ${midX.toFixed(1)} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        prevX = midX;
+        prevY = y2;
+        nextX = midX;
+        nextY = y1;
+      } else if (!horizStart && !horizEnd) {
+        const midY = (y1 + y2) / 2;
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x1.toFixed(1)} ${midY.toFixed(1)} L ${x2.toFixed(1)} ${midY.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        prevX = x2;
+        prevY = midY;
+        nextX = x1;
+        nextY = midY;
+      } else if (horizStart) {
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        prevX = x2;
+        prevY = y1;
+        nextX = x2;
+        nextY = y1;
+      } else {
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x1.toFixed(1)} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        prevX = x1;
+        prevY = y2;
+        nextX = x1;
+        nextY = y2;
+      }
+      return {
+        d,
+        endAngleDeg: (Math.atan2(y2 - prevY, x2 - prevX) * 180) / Math.PI,
+        startAngleDeg: (Math.atan2(y1 - nextY, x1 - nextX) * 180) / Math.PI
+      };
+    }
+
+    if (style === 'curved') {
+      const dist = Math.hypot(x2 - x1, y2 - y1);
+      const handle = Math.max(36, Math.min(180, dist * 0.42));
+      const n1 = portNormal(startPort);
+      const n2 = portNormal(endPort);
+      const cx1 = x1 + n1.nx * handle;
+      const cy1 = y1 + n1.ny * handle;
+      const cx2 = x2 + n2.nx * handle;
+      const cy2 = y2 + n2.ny * handle;
+      const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      return {
+        d,
+        endAngleDeg: (Math.atan2(y2 - cy2, x2 - cx2) * 180) / Math.PI,
+        startAngleDeg: (Math.atan2(y1 - cy1, x1 - cx1) * 180) / Math.PI
+      };
+    }
+
+    return {
+      d: `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+      endAngleDeg: (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI,
+      startAngleDeg: (Math.atan2(y1 - y2, x1 - x2) * 180) / Math.PI
+    };
+  }
+
+  function findNearestSnapPort(
+    pxPct: number,
+    pyPct: number,
+    excludeElId = ''
+  ): { elId: string; port: ConnectorPort; x: number; y: number } | null {
+    let best: { elId: string; port: ConnectorPort; x: number; y: number; dist: number } | null = null;
+    for (const el of nonConnectorElements) {
+      if (el.id === excludeElId || hiddenSet.has(el.id)) continue;
+      for (const port of PORTS) {
+        const pt = getElementPortPct(el, port);
+        const d = Math.hypot(pt.x - pxPct, pt.y - pyPct);
+        if (d <= 4.5 && (!best || d < best.dist)) {
+          best = { elId: el.id, port, x: pt.x, y: pt.y, dist: d };
+        }
+      }
+    }
+    return best ? { elId: best.elId, port: best.port, x: best.x, y: best.y } : null;
+  }
+
+  // Interactive Connector Creation / Endpoint Re-Snap Drag State
+  let connDraft = $state<{
+    style: ConnectorStyle;
+    startElId: string;
+    startPort: ConnectorPort;
+    x1: number;
+    y1: number;
+    endElId: string;
+    endPort: ConnectorPort;
+    x2: number;
+    y2: number;
+  } | null>(null);
+
+  let connHandleDrag = $state<{
+    connId: string;
+    end: 'start' | 'end';
+  } | null>(null);
+
+  const showAnchorPorts = $derived(
+    !readonly && !mini && (connectorTool !== null || connDraft !== null || connHandleDrag !== null)
+  );
+
+  function startConnectorFromPort(el: SlideElement, port: ConnectorPort, e: PointerEvent) {
+    if (readonly || mini || !connectorTool) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pt = getElementPortPct(el, port);
+    connDraft = {
+      style: connectorTool,
+      startElId: el.id,
+      startPort: port,
+      x1: pt.x,
+      y1: pt.y,
+      endElId: '',
+      endPort: port === 'left' ? 'right' : port === 'right' ? 'left' : port === 'top' ? 'bottom' : 'top',
+      x2: pt.x,
+      y2: pt.y
+    };
+    window.addEventListener('pointermove', onConnectorDragMove);
+    window.addEventListener('pointerup', onConnectorDragUp);
+  }
+
+  function startConnectorEndpointDrag(conn: SlideElement, end: 'start' | 'end', e: PointerEvent) {
+    if (readonly || mini || conn.locked) return;
+    e.preventDefault();
+    e.stopPropagation();
+    connHandleDrag = { connId: conn.id, end };
+    window.addEventListener('pointermove', onConnectorDragMove);
+    window.addEventListener('pointerup', onConnectorDragUp);
+  }
+
+  function onConnectorDragMove(e: PointerEvent) {
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const px = Math.max(-20, Math.min(120, ((e.clientX - rect.left) / rect.width) * 100));
+    const py = Math.max(-20, Math.min(120, ((e.clientY - rect.top) / rect.height) * 100));
+
+    if (connDraft) {
+      const snap = findNearestSnapPort(px, py, connDraft.startElId);
+      if (snap) {
+        connDraft = { ...connDraft, endElId: snap.elId, endPort: snap.port, x2: snap.x, y2: snap.y };
+      } else {
+        const dx = px - connDraft.x1;
+        const dy = py - connDraft.y1;
+        const guessPort: ConnectorPort =
+          Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'left' : 'right') : dy >= 0 ? 'top' : 'bottom';
+        connDraft = { ...connDraft, endElId: '', endPort: guessPort, x2: px, y2: py };
+      }
+      return;
+    }
+
+    if (connHandleDrag) {
+      const conn = elementMap.get(connHandleDrag.connId);
+      if (!conn) return;
+      const excludeId = connHandleDrag.end === 'start' ? (conn.end_el_id || '') : (conn.start_el_id || '');
+      const snap = findNearestSnapPort(px, py, excludeId);
+      if (connHandleDrag.end === 'start') {
+        onUpdateElement?.(
+          conn.id,
+          snap
+            ? { start_el_id: snap.elId, start_port: snap.port, x1: snap.x, y1: snap.y }
+            : { start_el_id: '', x1: Number(px.toFixed(2)), y1: Number(py.toFixed(2)) },
+          false
+        );
+      } else {
+        onUpdateElement?.(
+          conn.id,
+          snap
+            ? { end_el_id: snap.elId, end_port: snap.port, x2: snap.x, y2: snap.y }
+            : { end_el_id: '', x2: Number(px.toFixed(2)), y2: Number(py.toFixed(2)) },
+          false
+        );
+      }
+    }
+  }
+
+  function onConnectorDragUp() {
+    window.removeEventListener('pointermove', onConnectorDragMove);
+    window.removeEventListener('pointerup', onConnectorDragUp);
+    if (connDraft) {
+      const dist = Math.hypot(connDraft.x2 - connDraft.x1, connDraft.y2 - connDraft.y1);
+      if (dist > 2.5 || connDraft.endElId) {
+        onCreateConnector?.({
+          style: connDraft.style,
+          start_el_id: connDraft.startElId,
+          start_port: connDraft.startPort,
+          end_el_id: connDraft.endElId,
+          end_port: connDraft.endPort,
+          x1: Number(connDraft.x1.toFixed(2)),
+          y1: Number(connDraft.y1.toFixed(2)),
+          x2: Number(connDraft.x2.toFixed(2)),
+          y2: Number(connDraft.y2.toFixed(2))
+        });
+      }
+      connDraft = null;
+    }
+    if (connHandleDrag) {
+      onUpdateElement?.(connHandleDrag.connId, {}, true);
+      connHandleDrag = null;
+    }
+  }
+
   const stageBgStyle = $derived.by(() => {
     const bg = slide.background;
     if (bg?.gradient && !/[;{}<>\\]|url\s*\(|expression\s*\(|javascript:/i.test(bg.gradient)) {
@@ -146,6 +491,33 @@
   });
 
   const CHART_PALETTE = ['#FF7A3D', '#38BDF8', '#A855F7', '#10B981', '#F59E0B', '#EC4899', '#6366F1', '#14B8A6'];
+
+  function resolveImageClipPath(el: SlideElement): string {
+    const cs = el.crop_shape || 'rect';
+    if (cs === 'circle') return 'ellipse(50% 50% at 50% 50%)';
+    if (cs === 'diamond') return 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)';
+    if (cs === 'hexagon') return 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)';
+    if (cs === 'pill') return 'inset(0% round 999px)';
+    if (cs === 'triangle') return 'polygon(50% 0%, 100% 100%, 0% 100%)';
+    if (cs === 'rounded') return `inset(0% round ${Math.max(8, Math.round((el.radius || 18) * scaleFactor))}px)`;
+    return '';
+  }
+
+  function resolveImageFilter(el: SlideElement): string {
+    const cf = el.color_filter || 'none';
+    if (cf === 'grayscale') return 'grayscale(100%)';
+    if (cf === 'warm') return 'sepia(35%) saturate(135%) brightness(103%)';
+    if (cf === 'high_contrast') return 'contrast(138%) saturate(118%)';
+    if (cf === 'soft_fade') return 'brightness(108%) contrast(86%) saturate(78%)';
+    return 'none';
+  }
+
+  const SAFE_SVG_D_RE = /^[0-9MmLlHhVvCcSsQqTtAaZz.,\s-]+$/;
+  function safeSvgPaths(el: SlideElement): Array<{ d: string; op: string }> {
+    return (el.svg_paths ?? [])
+      .filter((p) => typeof p?.d === 'string' && SAFE_SVG_D_RE.test(p.d.trim()))
+      .map((p) => ({ d: p.d.trim(), op: p.op || 'add' }));
+  }
 
   function assetUrl(el: SlideElement): string {
     if (!el.filename) return '';
@@ -273,6 +645,26 @@
     if (rect.width <= 0 || rect.height <= 0) return;
     const sx = ((e.clientX - rect.left) / rect.width) * 100;
     const sy = ((e.clientY - rect.top) / rect.height) * 100;
+
+    if (connectorTool) {
+      e.preventDefault();
+      const snap = findNearestSnapPort(sx, sy);
+      connDraft = {
+        style: connectorTool,
+        startElId: snap?.elId ?? '',
+        startPort: snap?.port ?? 'right',
+        x1: snap?.x ?? sx,
+        y1: snap?.y ?? sy,
+        endElId: '',
+        endPort: 'left',
+        x2: snap?.x ?? sx,
+        y2: snap?.y ?? sy
+      };
+      window.addEventListener('pointermove', onConnectorDragMove);
+      window.addEventListener('pointerup', onConnectorDragUp);
+      return;
+    }
+
     marquee = {
       startX: sx,
       startY: sy,
@@ -701,6 +1093,8 @@
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointermove', onMarqueeMove);
     window.removeEventListener('pointerup', onMarqueeUp);
+    window.removeEventListener('pointermove', onConnectorDragMove);
+    window.removeEventListener('pointerup', onConnectorDragUp);
   });
 </script>
 
@@ -757,7 +1151,34 @@
     ></div>
   {/if}
 
-  {#each orderedElements as el (el.id)}
+  <!-- Live Slide Master Layer (Accent Bar + Corner Logo rendered behind all slide elements) -->
+  {#if showMasterGraphics}
+    {#if resolvedMaster.accent_bar_position !== 'none'}
+      <div
+        class="master-accent-bar pos-{resolvedMaster.accent_bar_position}"
+        style="
+          background: {masterAccentColor};
+          {resolvedMaster.accent_bar_position === 'left'
+            ? `width: ${Math.max(2, Math.round(resolvedMaster.accent_bar_thickness_px * scaleFactor))}px;`
+            : `height: ${Math.max(2, Math.round(resolvedMaster.accent_bar_thickness_px * scaleFactor))}px;`}
+        "
+        aria-hidden="true"
+      ></div>
+    {/if}
+    {#if masterLogoSafe}
+      <img
+        src={resolvedMaster.logo_url}
+        alt="Slide master logo"
+        class="master-corner-logo pos-{resolvedMaster.logo_position}"
+        style="height: {Math.max(8, Math.round(resolvedMaster.logo_height_px * scaleFactor))}px;"
+      />
+    {/if}
+  {/if}
+  {#if masterMode && !mini && !readonly}
+    <div class="master-mode-badge no-print" aria-hidden="true">SLIDE MASTER</div>
+  {/if}
+
+  {#each nonConnectorElements as el (el.id)}
     {#if !hiddenSet.has(el.id)}
     {@const isSel = !readonly && !mini && activeSelectionSet.has(el.id)}
     {@const isSingleSel = isSel && activeSelectionSet.size === 1}
@@ -882,11 +1303,18 @@
         {/if}
       {:else if el.kind === 'image'}
         {#if el.filename}
+          {@const shapeClip = resolveImageClipPath(el)}
+          {@const imgFilter = resolveImageFilter(el)}
           <img
             src={assetUrl(el)}
-            alt={el.filename}
+            alt={el.alt_text || el.filename}
             class="el-img"
-            style="object-fit: {el.fit || 'contain'}; border-radius: {Math.round((el.radius || 0) * scaleFactor)}px;"
+            style="
+              object-fit: {el.fit || 'contain'};
+              border-radius: {shapeClip ? '0px' : `${Math.round((el.radius || 0) * scaleFactor)}px`};
+              {shapeClip ? `clip-path: ${shapeClip};` : ''}
+              {imgFilter !== 'none' ? `filter: ${imgFilter};` : ''}
+            "
             draggable="false"
           />
         {:else}
@@ -1008,6 +1436,64 @@
                 stroke-width={shapeStrokeW}
                 vector-effect="non-scaling-stroke"
               />
+            {:else if el.shape_kind === 'custom_svg'}
+              {@const mPaths = safeSvgPaths(el)}
+              {@const mOp = el.merge_op || 'union'}
+              {#if mPaths.length > 0}
+                {#if mOp === 'combine'}
+                  <path
+                    d={mPaths.map((p) => p.d).join(' ')}
+                    fill={shapeFill}
+                    fill-rule="evenodd"
+                    stroke={shapeStroke}
+                    stroke-width={shapeStrokeW}
+                    stroke-linejoin="round"
+                    vector-effect="non-scaling-stroke"
+                  />
+                {:else if mOp === 'subtract' && mPaths.length >= 2}
+                  <defs>
+                    <mask id="submask_{el.id}">
+                      <rect x="0" y="0" width="200" height="120" fill="#ffffff" />
+                      {#each mPaths.slice(1) as sp}
+                        <path d={sp.d} fill="#000000" />
+                      {/each}
+                    </mask>
+                  </defs>
+                  <path
+                    d={mPaths[0].d}
+                    fill={shapeFill}
+                    stroke={shapeStroke}
+                    stroke-width={shapeStrokeW}
+                    mask="url(#submask_{el.id})"
+                    vector-effect="non-scaling-stroke"
+                  />
+                {:else if mOp === 'intersect' && mPaths.length >= 2}
+                  <defs>
+                    <clipPath id="intclip_{el.id}">
+                      <path d={mPaths[1].d} />
+                    </clipPath>
+                  </defs>
+                  <path
+                    d={mPaths[0].d}
+                    fill={shapeFill}
+                    stroke={shapeStroke}
+                    stroke-width={shapeStrokeW}
+                    clip-path="url(#intclip_{el.id})"
+                    vector-effect="non-scaling-stroke"
+                  />
+                {:else}
+                  {#each mPaths as mp}
+                    <path
+                      d={mp.d}
+                      fill={shapeFill}
+                      stroke={shapeStroke}
+                      stroke-width={shapeStrokeW}
+                      stroke-linejoin="round"
+                      vector-effect="non-scaling-stroke"
+                    />
+                  {/each}
+                {/if}
+              {/if}
             {:else}
               <rect
                 x="3"
@@ -1189,7 +1675,7 @@
       {/if}
 
       <!-- 8 Resize Handles + Rotation Handle when Single Selected -->
-      {#if isSingleSel && !el.locked}
+      {#if isSingleSel && !el.locked && !showAnchorPorts}
         <div
           class="rot-handle"
           title="Drag to rotate (Shift = 15° snap)"
@@ -1204,19 +1690,342 @@
         <div class="rz-handle sw" onpointerdown={(e) => startDrag(e, el, 'sw')}></div>
         <div class="rz-handle w" onpointerdown={(e) => startDrag(e, el, 'w')}></div>
       {/if}
+
+      <!-- Smart Connector Anchor Ports (Top / Right / Bottom / Left) -->
+      {#if showAnchorPorts && el.kind !== 'connector'}
+        {#each PORTS as port}
+          <button
+            type="button"
+            class="conn-port port-{port}"
+            class:snapped={connDraft?.endElId === el.id && connDraft?.endPort === port}
+            title="Drag from {port} port to connect"
+            aria-label="{port} connector port"
+            onpointerdown={(e) => startConnectorFromPort(el, port, e)}
+          ></button>
+        {/each}
+      {/if}
     </div>
     {/if}
   {/each}
 
-  <!-- Master Slide Footer & Slide Number -->
-  {#if slide.footer_text || slide.show_slide_number}
-    <div
-      class="slide-master-footer"
-      style="color: {theme.muted}; font-size: {Math.max(5, Math.round(11 * scaleFactor))}px;"
-    >
-      <span>{slide.footer_text || ''}</span>
-      <span>{slide.show_slide_number ? `${slideNumber} / ${totalSlides}` : ''}</span>
-    </div>
+  <!-- Smart Connectors SVG Layer (Auto-Updates Live When Connected Shapes Drag or Resize) -->
+  {#if connectorElements.length > 0 || connDraft}
+    <svg class="connectors-svg" viewBox="0 0 {SVG_W} {SVG_H}" preserveAspectRatio="none">
+      {#each connectorElements as conn (conn.id)}
+        {#if !hiddenSet.has(conn.id)}
+          {@const isHiddenByStep = readonly && revealStep !== null && (conn.anim_order ?? 0) > 0 && (conn.anim_order ?? 0) > revealStep}
+          {#if !isHiddenByStep}
+            {@const pts = resolveConnectorEndpoints(conn)}
+            {@const style = (conn.connector_style || 'straight') as ConnectorStyle}
+            {@const pathInfo = buildConnectorSvgPath(pts.x1, pts.y1, pts.x2, pts.y2, style, pts.startPort, pts.endPort)}
+            {@const strokeCol = sanitizeCssColor(conn.stroke, sanitizeCssColor(theme.accent, '#FF7A3D'))}
+            {@const strokeW = Math.max(1.5, conn.stroke_width ?? 3)}
+            {@const isSelConn = !readonly && !mini && activeSelectionSet.has(conn.id)}
+            {@const ex = (pts.x2 / 100) * SVG_W}
+            {@const ey = (pts.y2 / 100) * SVG_H}
+            {@const sx = (pts.x1 / 100) * SVG_W}
+            {@const sy = (pts.y1 / 100) * SVG_H}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <g
+              class="conn-group"
+              class:is-selected={isSelConn}
+              style="opacity: {conn.opacity ?? 1};"
+              onpointerdown={(e) => {
+                if (readonly || mini) return;
+                e.stopPropagation();
+                onSelect?.(conn.id, e.shiftKey);
+              }}
+            >
+              <!-- Wide transparent hit area for effortless clicking -->
+              <path
+                d={pathInfo.d}
+                fill="none"
+                stroke="transparent"
+                stroke-width="18"
+                class="conn-hit"
+              />
+              {#if isSelConn}
+                <path
+                  d={pathInfo.d}
+                  fill="none"
+                  stroke="#38BDF8"
+                  stroke-width={strokeW + 5}
+                  stroke-opacity="0.35"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              {/if}
+              <path
+                d={pathInfo.d}
+                fill="none"
+                stroke={strokeCol}
+                stroke-width={strokeW}
+                stroke-dasharray={conn.dashed ? '9 6' : undefined}
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              {#if conn.arrow_end !== false}
+                <polygon
+                  points="0,0 -13,-6.5 -10,0 -13,6.5"
+                  fill={strokeCol}
+                  transform="translate({ex.toFixed(1)}, {ey.toFixed(1)}) rotate({pathInfo.endAngleDeg.toFixed(1)})"
+                />
+              {/if}
+              {#if conn.arrow_start}
+                <polygon
+                  points="0,0 -13,-6.5 -10,0 -13,6.5"
+                  fill={strokeCol}
+                  transform="translate({sx.toFixed(1)}, {sy.toFixed(1)}) rotate({pathInfo.startAngleDeg.toFixed(1)})"
+                />
+              {/if}
+            </g>
+          {/if}
+        {/if}
+      {/each}
+
+      {#if connDraft}
+        {@const draftInfo = buildConnectorSvgPath(connDraft.x1, connDraft.y1, connDraft.x2, connDraft.y2, connDraft.style, connDraft.startPort, connDraft.endPort)}
+        {@const dx2 = (connDraft.x2 / 100) * SVG_W}
+        {@const dy2 = (connDraft.y2 / 100) * SVG_H}
+        <path
+          d={draftInfo.d}
+          fill="none"
+          stroke={theme.accent || '#FF7A3D'}
+          stroke-width="3"
+          stroke-dasharray="6 4"
+          stroke-linecap="round"
+        />
+        <polygon
+          points="0,0 -13,-6.5 -10,0 -13,6.5"
+          fill={theme.accent || '#FF7A3D'}
+          transform="translate({dx2.toFixed(1)}, {dy2.toFixed(1)}) rotate({draftInfo.endAngleDeg.toFixed(1)})"
+        />
+      {/if}
+    </svg>
+
+    <!-- Draggable Start/End Snap Handles for Selected Connector -->
+    {#if !readonly && !mini}
+      {#each connectorElements as conn (conn.id)}
+        {#if selectedId === conn.id && !conn.locked}
+          {@const pts = resolveConnectorEndpoints(conn)}
+          <button
+            type="button"
+            class="conn-end-handle"
+            class:attached={Boolean(conn.start_el_id)}
+            style="left: {pts.x1}%; top: {pts.y1}%;"
+            title={conn.start_el_id ? 'Snapped start — drag to re-attach' : 'Drag start point to snap to a shape'}
+            onpointerdown={(e) => startConnectorEndpointDrag(conn, 'start', e)}
+          ></button>
+          <button
+            type="button"
+            class="conn-end-handle"
+            class:attached={Boolean(conn.end_el_id)}
+            style="left: {pts.x2}%; top: {pts.y2}%;"
+            title={conn.end_el_id ? 'Snapped end — drag to re-attach' : 'Drag end point to snap to a shape'}
+            onpointerdown={(e) => startConnectorEndpointDrag(conn, 'end', e)}
+          ></button>
+        {/if}
+      {/each}
+    {/if}
+  {/if}
+
+  <!-- PowerPoint-Grade Dynamic 3-Zone Header & Footer (Double-Click Top/Bottom Margin to Edit In-Place) -->
+  {#if !readonly && !mini}
+    <!-- Top Header Double-Click Margin Zone -->
+    {#if hfInlineBand === 'header'}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="slide-hf-inline-editor is-header"
+        style="top: {resolvedMaster.header_y_pct}%; font-family: {hfFontCss}; color: {hfColor}; font-size: {Math.max(9, Math.round(effectiveHf.font_size * scaleFactor))}px;"
+        onpointerdown={(e) => e.stopPropagation()}
+      >
+        <input
+          type="text"
+          class="shf-in-inp left"
+          data-shf="header_left"
+          placeholder="Header Left ({'{section}'})"
+          value={effectiveHf.header_left}
+          oninput={(e) => onUpdateHeaderFooterZone?.('header_left', (e.currentTarget as HTMLInputElement).value)}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Enter') {
+              e.preventDefault();
+              hfInlineBand = null;
+            }
+          }}
+        />
+        <input
+          type="text"
+          class="shf-in-inp center"
+          data-shf="header_center"
+          placeholder="Header Center"
+          value={effectiveHf.header_center}
+          oninput={(e) => onUpdateHeaderFooterZone?.('header_center', (e.currentTarget as HTMLInputElement).value)}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Enter') {
+              e.preventDefault();
+              hfInlineBand = null;
+            }
+          }}
+        />
+        <input
+          type="text"
+          class="shf-in-inp right"
+          data-shf="header_right"
+          placeholder="Header Right ({'{title}'})"
+          value={effectiveHf.header_right}
+          oninput={(e) => onUpdateHeaderFooterZone?.('header_right', (e.currentTarget as HTMLInputElement).value)}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Enter') {
+              e.preventDefault();
+              hfInlineBand = null;
+            }
+          }}
+        />
+        <button
+          type="button"
+          class="shf-in-btn"
+          title="Header & Footer Options"
+          onclick={() => {
+            hfInlineBand = null;
+            onOpenHeaderFooterModal?.();
+          }}
+        >⚙</button>
+        <button type="button" class="shf-in-btn done" title="Done (Esc)" onclick={() => (hfInlineBand = null)}>✓</button>
+      </div>
+    {:else}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="slide-hf-band is-header is-editable"
+        class:has-divider={effectiveHf.header_divider && !resolvedHf.suppressed}
+        class:is-master-guide={masterMode}
+        style="top: {resolvedMaster.header_y_pct}%; color: {hfColor}; opacity: {resolvedHf.suppressed ? 0.35 : effectiveHf.opacity}; font-family: {hfFontCss}; font-size: {Math.max(6, Math.round(effectiveHf.font_size * scaleFactor))}px;"
+        title="Double-click to edit slide header"
+        ondblclick={(e) => {
+          e.stopPropagation();
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const rel = (e.clientX - r.left) / Math.max(1, r.width);
+          void openInlineSlideHf('header', rel > 0.66 ? 'right' : rel > 0.33 ? 'center' : 'left');
+        }}
+      >
+        {#if !resolvedHf.suppressed}
+          <span class="shf-z left">{resolvedHf.zones.header_left}</span>
+          <span class="shf-z center">{resolvedHf.zones.header_center}</span>
+          <span class="shf-z right">{resolvedHf.zones.header_right}</span>
+        {:else if masterMode}
+          <span class="shf-z left">Header (hidden on Title Slide)</span>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- Bottom Footer Double-Click Margin Zone -->
+    {#if hfInlineBand === 'footer'}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="slide-hf-inline-editor is-footer"
+        style="top: {resolvedMaster.footer_y_pct}%; font-family: {hfFontCss}; color: {hfColor}; font-size: {Math.max(9, Math.round(effectiveHf.font_size * scaleFactor))}px;"
+        onpointerdown={(e) => e.stopPropagation()}
+      >
+        <input
+          type="text"
+          class="shf-in-inp left"
+          data-shf="footer_left"
+          placeholder="Footer Left ({'{date}'})"
+          value={effectiveHf.footer_left}
+          oninput={(e) => onUpdateHeaderFooterZone?.('footer_left', (e.currentTarget as HTMLInputElement).value)}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Enter') {
+              e.preventDefault();
+              hfInlineBand = null;
+            }
+          }}
+        />
+        <input
+          type="text"
+          class="shf-in-inp center"
+          data-shf="footer_center"
+          placeholder="Footer Center"
+          value={effectiveHf.footer_center}
+          oninput={(e) => onUpdateHeaderFooterZone?.('footer_center', (e.currentTarget as HTMLInputElement).value)}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Enter') {
+              e.preventDefault();
+              hfInlineBand = null;
+            }
+          }}
+        />
+        <input
+          type="text"
+          class="shf-in-inp right"
+          data-shf="footer_right"
+          placeholder="Footer Right ({'{slide}'})"
+          value={effectiveHf.footer_right}
+          oninput={(e) => onUpdateHeaderFooterZone?.('footer_right', (e.currentTarget as HTMLInputElement).value)}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Enter') {
+              e.preventDefault();
+              hfInlineBand = null;
+            }
+          }}
+        />
+        <button
+          type="button"
+          class="shf-in-btn"
+          title="Header & Footer Options"
+          onclick={() => {
+            hfInlineBand = null;
+            onOpenHeaderFooterModal?.();
+          }}
+        >⚙</button>
+        <button type="button" class="shf-in-btn done" title="Done (Esc)" onclick={() => (hfInlineBand = null)}>✓</button>
+      </div>
+    {:else}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="slide-hf-band is-footer is-editable"
+        class:has-divider={effectiveHf.footer_divider && !resolvedHf.suppressed}
+        class:is-master-guide={masterMode}
+        style="top: {resolvedMaster.footer_y_pct}%; color: {hfColor}; opacity: {resolvedHf.suppressed ? 0.35 : effectiveHf.opacity}; font-family: {hfFontCss}; font-size: {Math.max(6, Math.round(effectiveHf.font_size * scaleFactor))}px;"
+        title="Double-click to edit slide footer"
+        ondblclick={(e) => {
+          e.stopPropagation();
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const rel = (e.clientX - r.left) / Math.max(1, r.width);
+          void openInlineSlideHf('footer', rel > 0.66 ? 'right' : rel > 0.33 ? 'center' : 'left');
+        }}
+      >
+        {#if !resolvedHf.suppressed}
+          <span class="shf-z left">{resolvedHf.zones.footer_left}</span>
+          <span class="shf-z center">{resolvedHf.zones.footer_center}</span>
+          <span class="shf-z right">{resolvedHf.zones.footer_right}</span>
+        {:else if masterMode}
+          <span class="shf-z left">Footer (hidden on Title Slide)</span>
+        {/if}
+      </div>
+    {/if}
+  {:else if !resolvedHf.suppressed}
+    <!-- Present Mode / Thumbnail / Print Static Dynamic Header & Footer -->
+    {#if resolvedHf.zones.header_left || resolvedHf.zones.header_center || resolvedHf.zones.header_right}
+      <div
+        class="slide-hf-band is-header"
+        class:has-divider={effectiveHf.header_divider}
+        style="top: {resolvedMaster.header_y_pct}%; color: {hfColor}; opacity: {effectiveHf.opacity}; font-family: {hfFontCss}; font-size: {Math.max(4, Math.round(effectiveHf.font_size * scaleFactor))}px;"
+      >
+        <span class="shf-z left">{resolvedHf.zones.header_left}</span>
+        <span class="shf-z center">{resolvedHf.zones.header_center}</span>
+        <span class="shf-z right">{resolvedHf.zones.header_right}</span>
+      </div>
+    {/if}
+    {#if resolvedHf.zones.footer_left || resolvedHf.zones.footer_center || resolvedHf.zones.footer_right}
+      <div
+        class="slide-hf-band is-footer"
+        class:has-divider={effectiveHf.footer_divider}
+        style="top: {resolvedMaster.footer_y_pct}%; color: {hfColor}; opacity: {effectiveHf.opacity}; font-family: {hfFontCss}; font-size: {Math.max(4, Math.round(effectiveHf.font_size * scaleFactor))}px;"
+      >
+        <span class="shf-z left">{resolvedHf.zones.footer_left}</span>
+        <span class="shf-z center">{resolvedHf.zones.footer_center}</span>
+        <span class="shf-z right">{resolvedHf.zones.footer_right}</span>
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -1594,5 +2403,233 @@
   .el-shape-svg.is-icon-svg {
     padding: 8%;
     box-sizing: border-box;
+  }
+
+  /* Live Slide Master Layer */
+  .master-accent-bar {
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+  }
+  .master-accent-bar.pos-top {
+    top: 0;
+    left: 0;
+    right: 0;
+  }
+  .master-accent-bar.pos-bottom {
+    bottom: 0;
+    left: 0;
+    right: 0;
+  }
+  .master-accent-bar.pos-left {
+    top: 0;
+    bottom: 0;
+    left: 0;
+  }
+  .master-corner-logo {
+    position: absolute;
+    z-index: 1;
+    width: auto;
+    max-width: 18%;
+    object-fit: contain;
+    pointer-events: none;
+    user-select: none;
+  }
+  .master-corner-logo.pos-top_left {
+    top: 3%;
+    left: 3.2%;
+  }
+  .master-corner-logo.pos-top_right {
+    top: 3%;
+    right: 3.2%;
+  }
+  .master-corner-logo.pos-bottom_left {
+    bottom: 3%;
+    left: 3.2%;
+  }
+  .master-corner-logo.pos-bottom_right {
+    bottom: 3%;
+    right: 3.2%;
+  }
+  .master-mode-badge {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    z-index: 80;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    background: rgba(124, 58, 237, 0.88);
+    color: #ffffff;
+    pointer-events: none;
+  }
+
+  /* PowerPoint-Grade Dynamic 3-Zone Header & Footer */
+  .slide-hf-band {
+    position: absolute;
+    left: 4%;
+    right: 4%;
+    min-height: 4.8%;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    line-height: 1.2;
+  }
+  .slide-hf-band.is-editable {
+    pointer-events: auto;
+    cursor: text;
+    border-radius: 4px;
+    border: 1px dashed transparent;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .slide-hf-band.is-editable:hover,
+  .slide-hf-band.is-master-guide {
+    border-color: rgba(56, 189, 248, 0.55);
+    background: rgba(56, 189, 248, 0.08);
+  }
+  .slide-hf-band.is-header.has-divider {
+    border-bottom: 1px solid currentColor;
+    padding-bottom: 2px;
+  }
+  .slide-hf-band.is-footer.has-divider {
+    border-top: 1px solid currentColor;
+    padding-top: 2px;
+  }
+  .shf-z {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .shf-z.left {
+    text-align: left;
+  }
+  .shf-z.center {
+    text-align: center;
+  }
+  .shf-z.right {
+    text-align: right;
+  }
+  .slide-hf-inline-editor {
+    position: absolute;
+    left: 4%;
+    right: 4%;
+    z-index: 95;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr auto auto;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.86);
+    border: 1.5px dashed #38bdf8;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(8px);
+  }
+  .shf-in-inp {
+    width: 100%;
+    min-width: 0;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 4px;
+    padding: 2px 6px;
+    color: #f8fafc;
+    font: inherit;
+    outline: none;
+  }
+  .shf-in-inp:focus {
+    border-color: #38bdf8;
+  }
+  .shf-in-inp.center {
+    text-align: center;
+  }
+  .shf-in-inp.right {
+    text-align: right;
+  }
+  .shf-in-btn {
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    color: #e2e8f0;
+    background: rgba(255, 255, 255, 0.14);
+    border: none;
+    cursor: pointer;
+  }
+  .shf-in-btn.done {
+    background: #0284c7;
+    color: #ffffff;
+    font-weight: 700;
+  }
+  .connectors-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+    z-index: 42;
+  }
+  .conn-group {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  .conn-hit {
+    pointer-events: stroke;
+  }
+  .conn-port {
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #38bdf8;
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
+    padding: 0;
+    cursor: crosshair;
+    z-index: 65;
+    transform: translate(-50%, -50%);
+    transition: transform 0.1s ease, background 0.1s ease;
+  }
+  .conn-port:hover,
+  .conn-port.snapped {
+    transform: translate(-50%, -50%) scale(1.35);
+    background: #f97316;
+  }
+  .conn-port.port-top {
+    left: 50%;
+    top: 0%;
+  }
+  .conn-port.port-right {
+    left: 100%;
+    top: 50%;
+  }
+  .conn-port.port-bottom {
+    left: 50%;
+    top: 100%;
+  }
+  .conn-port.port-left {
+    left: 0%;
+    top: 50%;
+  }
+  .conn-end-handle {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #f97316;
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+    transform: translate(-50%, -50%);
+    cursor: grab;
+    z-index: 70;
+    padding: 0;
+  }
+  .conn-end-handle.attached {
+    background: #10b981;
   }
 </style>

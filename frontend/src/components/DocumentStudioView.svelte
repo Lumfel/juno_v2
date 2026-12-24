@@ -8,10 +8,15 @@
     type StoryboardGraph,
     type StoryboardNode
   } from './WordStoryboardPanel.svelte';
+  import DocumentCompareModal from './word/DocumentCompareModal.svelte';
   import DocumentInspectorDrawer from './word/DocumentInspectorDrawer.svelte';
   import FindReplaceBar from './word/FindReplaceBar.svelte';
-  import HeaderFooterRibbon from './word/HeaderFooterRibbon.svelte';
+  import HeaderFooterRibbon, { type HfFieldToken, type HfVisualTemplate } from './word/HeaderFooterRibbon.svelte';
+  import HfRichSlot from './word/HfRichSlot.svelte';
+  import ImageCropModal, { type CropInsets } from './word/ImageCropModal.svelte';
+  import MailMergeModal from './word/MailMergeModal.svelte';
   import VersionHistoryDrawer from './word/VersionHistoryDrawer.svelte';
+  import WordOutlineView, { type OutlineChapterBlock } from './word/WordOutlineView.svelte';
   import WordRibbon, { type WordRibbonTab } from './word/WordRibbon.svelte';
   import WordRulers from './word/WordRulers.svelte';
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
@@ -23,7 +28,15 @@
   import { buildOfflineIconSvg, type OfflineIconDef } from '../lib/offlineIcons';
   import { engineScheduler } from '../lib/engineScheduler';
   import { portal } from '../lib/portal';
-  import { escapeHtml, isSafeHref, isSafeLocalImgSrc, sanitizeDocumentHtml } from '../lib/sanitizeHtml';
+  import {
+    escapeHtml,
+    isSafeHref,
+    isSafeLocalImgSrc,
+    sanitizeCssColor,
+    sanitizeDocumentHtml,
+    sanitizeHfFontFamily,
+    sanitizeHfSlotHtml
+  } from '../lib/sanitizeHtml';
   import {
     clearGrammarHighlights,
     computeCardAnchor,
@@ -36,6 +49,7 @@
     addPersonalDictionaryWord,
     checkGrammar,
     convertDialect,
+    createDeck,
     createDocument,
     createDocumentVersion,
     deleteDocument,
@@ -57,8 +71,15 @@
     type DocLineSpacing,
     type DocMargins,
     type DocOrientation,
+    type DocPageNumFormat,
     type DocPageSize,
     type DocPaperStyle,
+    type DocSectionBreakType,
+    type DocSectionConfig,
+    type DocStyleDef,
+    type DocStyleKey,
+    type DocStyleSet,
+    type DocTabStop,
     type DocumentComment,
     type DocumentTemplate,
     type DocumentVersion,
@@ -66,6 +87,7 @@
     type GrammarCheckResult,
     type GrammarFinding,
     type LangCode,
+    type SlideData,
     type TranslationResult,
     type WordDocument
   } from '../lib/bridge';
@@ -145,8 +167,40 @@
       header_border: false,
       footer_border: false,
       font_size_pt: 10,
+      font_family: '',
+      text_color: '',
       bold: false,
-      italic: false
+      italic: false,
+      author: '',
+      header_bg_tint: '',
+      footer_bg_tint: '',
+      header_logo_url: '',
+      header_logo_height_px: 32,
+      header_logo_align: 'left',
+      footer_logo_url: '',
+      footer_logo_height_px: 24,
+      footer_logo_align: 'left'
+    };
+  }
+
+  function makeDefaultSection(
+    id: string,
+    orient: DocOrientation = 'portrait',
+    cols: 1 | 2 | 3 = 1,
+    hf: DocHeaderFooter = makeDefaultHeaderFooter(),
+    breakType: DocSectionBreakType = 'next_page',
+    isFirst = false
+  ): DocSectionConfig {
+    return {
+      id,
+      break_type: breakType,
+      orientation: orient,
+      columns: cols,
+      page_num_format: hf.page_num_format || 'page_x_of_y',
+      page_num_start: isFirst ? (hf.page_num_start ?? 1) : null,
+      link_header_prev: true,
+      link_footer_prev: true,
+      header_footer: { ...hf }
     };
   }
 
@@ -154,15 +208,39 @@
   let footerText = $state('');
   let showPageNumbers = $state(true);
   let hfConfig = $state<DocHeaderFooter>(makeDefaultHeaderFooter());
+  let docSections = $state<DocSectionConfig[]>([makeDefaultSection('sec_1', 'portrait', 1, makeDefaultHeaderFooter(), 'next_page', true)]);
+  let sectionStartPages = $state<number[]>([0]);
+  let activeCaretSectionIdx = $state(0);
   let hfEditZone = $state<'header' | 'footer' | null>(null);
   let hfActivePageIdx = $state(0);
   let hfActiveSlot = $state<'left' | 'center' | 'right'>('left');
+  let hfLogoInputEl = $state<HTMLInputElement | null>(null);
+  let galleryPickTarget = $state<'body' | 'hf_header' | 'hf_footer'>('body');
+  let pageHeadingMap = $state<Array<{ h1: string; h2: string }>>([]);
+  let hfDragReadout = $state<{ zone: 'header' | 'footer'; inches: number } | null>(null);
   let paperStageEl = $state<HTMLDivElement | null>(null);
   let lineSpacing = $state<DocLineSpacing>('1.5');
   let paraSpaceAfterPx = $state(10);
   let customMargins = $state<DocCustomMargins>({ top_in: 1.0, bottom_in: 1.0, left_in: 1.0, right_in: 1.0 });
-  let indents = $state<DocIndents>({ first_line_in: 0.0, hanging_in: 0.0, left_in: 0.0, right_in: 0.0 });
+  let indents = $state<DocIndents>({ first_line_in: 0.0, hanging_in: 0.0, left_in: 0.0, right_in: 0.0, tab_stops: [] });
+  let rulerUnit = $state<'in' | 'cm'>('in');
+  let activeParaEl = $state<HTMLElement | null>(null);
+  let activeParaIndents = $state<DocIndents | null>(null);
+  let activeParaTabStops = $state<DocTabStop[]>([]);
+  let docStyleSet = $state<DocStyleSet>({});
   let storyboardGraph = $state<StoryboardGraph>({ scenes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } });
+  let storyboardFocusNodeId = $state<string | null>(null);
+  let peekedSbNode = $state<{ node: StoryboardNode; x: number; y: number } | null>(null);
+  let headingSbBadges = $state<Array<{ anchorId: string; topPx: number; nodes: StoryboardNode[] }>>([]);
+  let wordMentionMenu = $state<{
+    query: string;
+    x: number;
+    y: number;
+    activeIdx: number;
+    textNode: Text;
+    atOffset: number;
+    endOffset: number;
+  } | null>(null);
   let docPlainSnapshot = $state('');
   let mentionCursorMap: Record<string, number> = {};
   let wordGoal = $state(0);
@@ -175,17 +253,40 @@
   let pageBorder = $state<'none' | 'box' | 'shadow' | 'hairline'>('none');
   let showLineNumbers = $state(false);
   let readMode = $state(false);
+  let readTheme = $state<'light' | 'sepia' | 'dark'>('sepia');
   let readFontPx = $state(18);
   let readWide = $state(false);
   let readHtmlSnapshot = $state('');
+  let outlineViewOpen = $state(false);
+  let outlineChapters = $state<OutlineChapterBlock[]>([]);
+  let showMailMergeModal = $state(false);
+  let showCompareModal = $state(false);
+  let activeKeepWithNext = $state(false);
+  let activeKeepLines = $state(false);
+  let activeWidowControl = $state(false);
+  let activeTableRepeatHeader = $state(false);
   let showCoverPageBar = $state(false);
   let coverAuthor = $state('');
   let showDateTimeBar = $state(false);
   let showCrossRefBar = $state(false);
   let figureItems = $state<Array<{ id: string; label: string }>>([]);
   let trackChangesOn = $state(false);
+  let markupView = $state<'all' | 'simple' | 'none'>('all');
   let trackedChangeCount = $state(0);
-  let selectedTrackedEl = $state<{ el: HTMLElement; kind: 'ins' | 'del'; x: number; y: number } | null>(null);
+  let selectedTrackedEl = $state<{ el: HTMLElement; kind: 'ins' | 'del'; author: string; ts: string; x: number; y: number } | null>(null);
+  let printSections = $state<
+    Array<{
+      id: string;
+      orientation: DocOrientation;
+      columns: 1 | 2 | 3;
+      breakBefore: boolean;
+      headerHtml: { left: string; center: string; right: string };
+      footerHtml: { left: string; center: string; right: string };
+      hdrCfg: DocHeaderFooter;
+      ftrCfg: DocHeaderFooter;
+      bodyHtml: string;
+    }>
+  >([]);
   let dictLookupWord = $state('');
 
   // Active Caret / Ribbon State
@@ -302,7 +403,19 @@
   let tableHoverCol = $state(3);
   let showSymbolsMenu = $state(false);
   let symbolsPos = $state({ x: 320, y: 150 });
-  let selectedImgToolbar = $state<{ figure: HTMLElement; img: HTMLImageElement; x: number; y: number } | null>(null);
+  type ImageWrapMode = 'inline' | 'square_left' | 'square_right' | 'top_bottom';
+  let selectedImgToolbar = $state<{
+    figure: HTMLElement;
+    img: HTMLImageElement;
+    x: number;
+    y: number;
+    rect: { left: number; top: number; width: number; height: number };
+    wrap: ImageWrapMode;
+    widthPct: number;
+    crop: CropInsets;
+  } | null>(null);
+  let imgResizePctBadge = $state<number | null>(null);
+  let cropModalOpen = $state(false);
   let pendingReplaceImg = $state<HTMLImageElement | null>(null);
   let ctxMenu = $state<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
     open: false,
@@ -398,14 +511,70 @@
       indents.hanging_in > 0
         ? -Math.round(indents.hanging_in * SCREEN_DPI)
         : Math.round(indents.first_line_in * SCREEN_DPI);
-    return `--doc-ind-left:${leftPx}px; --doc-ind-right:${rightPx}px; --doc-ind-first:${firstPx}px; --doc-para-gap:${paraSpaceAfterPx}px;`;
+    const vars: string[] = [
+      `--doc-ind-left:${leftPx}px`,
+      `--doc-ind-right:${rightPx}px`,
+      `--doc-ind-first:${firstPx}px`,
+      `--doc-para-gap:${paraSpaceAfterPx}px`
+    ];
+    const styleKeys: DocStyleKey[] = ['normal', 'h1', 'h2', 'h3', 'quote'];
+    for (const k of styleKeys) {
+      const def = docStyleSet?.[k];
+      if (!def) continue;
+      const ff = sanitizeHfFontFamily(def.font_family);
+      if (ff) vars.push(`--st-${k}-ff:'${ff}', system-ui, sans-serif`);
+      if (def.font_size_pt) vars.push(`--st-${k}-sz:${def.font_size_pt}pt`);
+      const col = sanitizeCssColor(def.color, '');
+      if (col && col !== 'transparent') vars.push(`--st-${k}-col:${col}`);
+      const bcol = sanitizeCssColor(def.border_color, '');
+      if (bcol && bcol !== 'transparent') vars.push(`--st-${k}-bcol:${bcol}`);
+      if (def.bold !== undefined) vars.push(`--st-${k}-fw:${def.bold ? 700 : 400}`);
+      if (def.italic !== undefined) vars.push(`--st-${k}-fs:${def.italic ? 'italic' : 'normal'}`);
+      if (def.underline !== undefined) vars.push(`--st-${k}-td:${def.underline ? 'underline' : 'none'}`);
+      if (def.line_height) vars.push(`--st-${k}-lh:${def.line_height}`);
+      if (def.space_before_px !== undefined) vars.push(`--st-${k}-mt:${def.space_before_px}px`);
+      if (def.space_after_px !== undefined) vars.push(`--st-${k}-mb:${def.space_after_px}px`);
+    }
+    return vars.join('; ') + ';';
   });
 
-  const pageCount = $derived(
-    Math.max(1, Math.ceil(Math.max(paperMinHeightPx, measuredContentHeight) / paperMinHeightPx))
-  );
+  const pageCount = $derived.by(() => {
+    const contentPages = Math.max(1, Math.ceil(Math.max(paperMinHeightPx, measuredContentHeight) / paperMinHeightPx));
+    const maxSecPage = sectionStartPages.reduce((acc, p) => Math.max(acc, p + 1), 1);
+    return Math.max(contentPages, maxSecPage);
+  });
 
-  const totalSheetsHeightPx = $derived(pageCount * paperMinHeightPx + (pageCount - 1) * PAGE_GAP_PX);
+  function getPageSectionIdx(pIdx: number): number {
+    let secIdx = 0;
+    for (let i = 0; i < sectionStartPages.length; i += 1) {
+      if (sectionStartPages[i] <= pIdx) secIdx = i;
+    }
+    return Math.max(0, Math.min(docSections.length - 1, secIdx));
+  }
+
+  function getPageDimensions(pIdx: number): { widthPx: number; heightPx: number; orientation: DocOrientation } {
+    const [pw, ph] = PAGE_PX_MAP[pageSize] ?? PAGE_PX_MAP.letter;
+    const sec = docSections[getPageSectionIdx(pIdx)];
+    const orient: DocOrientation = sec?.orientation ?? orientation;
+    return orient === 'landscape'
+      ? { widthPx: ph, heightPx: pw, orientation: 'landscape' }
+      : { widthPx: pw, heightPx: ph, orientation: 'portrait' };
+  }
+
+  const maxPageWidthPx = $derived.by(() => {
+    const [pw, ph] = PAGE_PX_MAP[pageSize] ?? PAGE_PX_MAP.letter;
+    const hasLand = orientation === 'landscape' || docSections.some((s) => s.orientation === 'landscape');
+    return hasLand ? Math.max(pw, ph) : pw;
+  });
+
+  const totalSheetsHeightPx = $derived.by(() => {
+    let sum = 0;
+    for (let i = 0; i < pageCount; i += 1) {
+      sum += getPageDimensions(i).heightPx;
+      if (i < pageCount - 1) sum += PAGE_GAP_PX;
+    }
+    return Math.max(paperMinHeightPx, sum);
+  });
 
   const lineNumberList = $derived.by(() => {
     const lhPx = 15 * parseFloat(lineSpacing || '1.5');
@@ -415,7 +584,7 @@
   });
 
   const effectiveSpreadWidthPx = $derived(
-    viewLayout === 'side_by_side' && pageCount > 1 ? paperWidthPx * 2 + 24 : paperWidthPx
+    viewLayout === 'side_by_side' && pageCount > 1 ? maxPageWidthPx * 2 + 24 : maxPageWidthPx
   );
 
   const effectiveSpreadHeightPx = $derived(
@@ -423,6 +592,10 @@
       ? Math.ceil(pageCount / 2) * paperMinHeightPx + Math.max(0, Math.ceil(pageCount / 2) - 1) * PAGE_GAP_PX
       : totalSheetsHeightPx
   );
+
+  const activeLayoutSection = $derived(docSections[activeCaretSectionIdx] ?? docSections[0]);
+  const activeHfSectionIdx = $derived(getPageSectionIdx(hfActivePageIdx));
+  const activeHfSection = $derived(docSections[activeHfSectionIdx] ?? docSections[0]);
 
   const scaledFrameWidthPx = $derived(Math.round((effectiveSpreadWidthPx * zoom) / 100));
   const scaledFrameHeightPx = $derived(Math.round((effectiveSpreadHeightPx * zoom) / 100));
@@ -480,6 +653,78 @@
     });
     outlineItems = nextOutline;
 
+    // Build per-page STYLEREF heading map ({chapter} = active H1, {heading} = active H2 fallback H1)
+    const totalPgs = Math.max(1, Math.ceil(Math.max(paperMinHeightPx, measuredContentHeight) / paperMinHeightPx));
+    const edRect = editorEl.getBoundingClientRect();
+    const scaleFactor = Math.max(0.25, zoom / 100);
+    const pagePitchPx = paperMinHeightPx + PAGE_GAP_PX;
+    const perPageH1: string[] = new Array(totalPgs).fill('');
+    const perPageH2: string[] = new Array(totalPgs).fill('');
+    for (const hEl of headings) {
+      const txt = (hEl.textContent || '').trim();
+      if (!txt) continue;
+      const lvl = Number(hEl.tagName.slice(1)) || 1;
+      if (lvl !== 1 && lvl !== 2) continue;
+      const relTop = Math.max(0, (hEl.getBoundingClientRect().top - edRect.top) / scaleFactor);
+      const pgIdx = Math.max(0, Math.min(totalPgs - 1, Math.floor(relTop / pagePitchPx)));
+      if (lvl === 1) {
+        if (!perPageH1[pgIdx]) perPageH1[pgIdx] = txt;
+        else perPageH1[pgIdx] = txt;
+      } else if (lvl === 2) {
+        perPageH2[pgIdx] = txt;
+      }
+    }
+    const nextMap: Array<{ h1: string; h2: string }> = [];
+    let curH1 = '';
+    let curH2 = '';
+    for (let i = 0; i < totalPgs; i += 1) {
+      if (perPageH1[i]) {
+        curH1 = perPageH1[i];
+        curH2 = perPageH2[i] || '';
+      } else if (perPageH2[i]) {
+        curH2 = perPageH2[i];
+      }
+      nextMap.push({ h1: curH1, h2: curH2 || curH1 });
+    }
+    pageHeadingMap = nextMap;
+
+    // Sync Section Breaks from DOM markers & compute per-section starting page indices
+    const breakEls = Array.from(editorEl.querySelectorAll<HTMLElement>('.doc-section-break[data-section-id]'));
+    const existingById = new Map<string, DocSectionConfig>(docSections.map((s) => [s.id, s]));
+    const sec0 = existingById.get('sec_1') ?? docSections[0] ?? makeDefaultSection('sec_1', orientation, columns, hfConfig, 'next_page', true);
+    const syncedSecs: DocSectionConfig[] = [{ ...sec0, id: 'sec_1' }];
+    const nextStartPages: number[] = [0];
+    let prevStart = 0;
+
+    for (const bEl of breakEls) {
+      const sid = (bEl.getAttribute('data-section-id') || '').trim();
+      if (!sid) continue;
+      const bt: DocSectionBreakType = bEl.getAttribute('data-break-type') === 'continuous' ? 'continuous' : 'next_page';
+      const existing = existingById.get(sid);
+      const prevSec = syncedSecs[syncedSecs.length - 1];
+      syncedSecs.push(
+        existing
+          ? { ...existing, break_type: bt }
+          : makeDefaultSection(sid, prevSec.orientation, prevSec.columns, prevSec.header_footer, bt, false)
+      );
+      const relTop = Math.max(0, (bEl.getBoundingClientRect().top - edRect.top) / scaleFactor);
+      const rawPage = Math.max(0, Math.floor(relTop / pagePitchPx));
+      const startPg = bt === 'next_page' ? Math.max(prevStart + 1, rawPage + 1) : Math.max(prevStart, rawPage);
+      nextStartPages.push(startPg);
+      prevStart = startPg;
+    }
+
+    if (
+      syncedSecs.length !== docSections.length ||
+      syncedSecs.some((s, i) => s.id !== docSections[i]?.id || s.break_type !== docSections[i]?.break_type)
+    ) {
+      docSections = syncedSecs;
+    }
+    sectionStartPages = nextStartPages;
+    if (activeCaretSectionIdx >= syncedSecs.length) {
+      activeCaretSectionIdx = Math.max(0, syncedSecs.length - 1);
+    }
+
     const figs = Array.from(editorEl.querySelectorAll('figure, img')).filter((el) => {
       if (el.tagName === 'IMG' && el.closest('figure')) return false;
       return true;
@@ -524,7 +769,7 @@
       }))
       .filter((b) => b.href.startsWith('#bm-'));
 
-    trackedChangeCount = editorEl.querySelectorAll('.tc-ins, .tc-del').length;
+    trackedChangeCount = editorEl.querySelectorAll('.doc-ins, .doc-del, .tc-ins, .tc-del').length;
   }
 
   function toRoman(num: number): string {
@@ -552,6 +797,7 @@
     const pagePitch = (paperMinHeightPx + PAGE_GAP_PX) * scale;
     const idx = Math.floor((paperScrollEl.scrollTop + pagePitch * 0.35) / Math.max(1, pagePitch));
     currentPageNum = Math.max(1, Math.min(pageCount, idx + 1));
+    if (selectedImgToolbar) refreshSelectedImgOverlay();
   }
 
   function jumpToHeading(id: string, highlight = false) {
@@ -656,9 +902,38 @@
     }
     savedSelectionRange = sel.getRangeAt(0).cloneRange();
     const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
-    inTable = Boolean(el?.closest('table'));
-    const block = el?.closest('h1, h2, h3, blockquote, p');
+    const tbl = el?.closest('table') as HTMLTableElement | null;
+    inTable = Boolean(tbl);
+    activeTableRepeatHeader = Boolean(tbl?.getAttribute('data-repeat-header') === 'true' || tbl?.querySelector('thead'));
+    const block = el?.closest('h1, h2, h3, blockquote, p, li') as HTMLElement | null;
     blockStyle = block ? block.tagName.toUpperCase() : 'P';
+    activeKeepWithNext = block?.getAttribute('data-keep-next') === 'true';
+    activeKeepLines = block?.getAttribute('data-keep-lines') === 'true';
+    activeWidowControl = block?.getAttribute('data-widow-ctrl') === 'true';
+
+    // Sync Interactive Ruler markers & Tab Stops to the active paragraph
+    const para = (el?.closest('p, li, blockquote') as HTMLElement | null) ?? null;
+    if (para && editorEl.contains(para)) {
+      activeParaEl = para;
+      const pInd = readParaIndents(para);
+      activeParaIndents = pInd;
+      activeParaTabStops = parseParaTabs(para);
+    } else {
+      activeParaEl = null;
+      activeParaIndents = null;
+      activeParaTabStops = [...(indents.tab_stops || [])];
+    }
+
+    // Determine which document section contains the caret
+    const breaks = Array.from(editorEl.querySelectorAll<HTMLElement>('.doc-section-break[data-section-id]'));
+    let secIdx = 0;
+    for (let i = 0; i < breaks.length; i += 1) {
+      const pos = breaks[i].compareDocumentPosition(node);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) {
+        secIdx = i + 1;
+      }
+    }
+    activeCaretSectionIdx = Math.max(0, Math.min(docSections.length - 1, secIdx));
   }
 
   function restoreSavedSelection() {
@@ -693,6 +968,8 @@
         header_text: headerText,
         footer_text: footerText,
         header_footer: hfConfig,
+        sections: docSections,
+        styles: docStyleSet,
         line_spacing: lineSpacing,
         comments,
         word_goal: wordGoal,
@@ -729,6 +1006,16 @@
     hfConfig = doc.header_footer
       ? { ...makeDefaultHeaderFooter(headerText, footerText), ...doc.header_footer }
       : makeDefaultHeaderFooter(headerText, footerText);
+    docSections =
+      Array.isArray(doc.sections) && doc.sections.length > 0
+        ? doc.sections.map((s, idx) => ({
+            ...makeDefaultSection(s.id || `sec_${idx + 1}`, orientation, columns, hfConfig, s.break_type || 'next_page', idx === 0),
+            ...s,
+            header_footer: { ...makeDefaultHeaderFooter(), ...(s.header_footer ?? hfConfig) }
+          }))
+        : [makeDefaultSection('sec_1', orientation, columns, hfConfig, 'next_page', true)];
+    sectionStartPages = docSections.map((_, i) => i);
+    activeCaretSectionIdx = 0;
     showPageNumbers = hfConfig.show_page_numbers;
     hfEditZone = null;
     hfActivePageIdx = 0;
@@ -736,7 +1023,14 @@
     comments = [...(doc.comments || [])];
     wordGoal = doc.word_goal || 0;
     customMargins = doc.custom_margins ? { ...doc.custom_margins } : { top_in: 1, bottom_in: 1, left_in: 1, right_in: 1 };
-    indents = doc.indents ? { ...doc.indents } : { first_line_in: 0, hanging_in: 0, left_in: 0, right_in: 0 };
+    indents = doc.indents
+      ? { ...doc.indents, tab_stops: [...(doc.indents.tab_stops || [])] }
+      : { first_line_in: 0, hanging_in: 0, left_in: 0, right_in: 0, tab_stops: [] };
+    activeParaEl = null;
+    activeParaIndents = null;
+    activeParaTabStops = [...(indents.tab_stops || [])];
+    docStyleSet = doc.styles ? { ...doc.styles } : {};
+    selectedImgToolbar = null;
     storyboardGraph = normalizeStoryboardGraph(doc.storyboard);
     activePopover = null;
     saveState = 'saved';
@@ -975,7 +1269,7 @@
     scheduleSave();
   }
 
-  function applyStylePreset(preset: 'normal' | 'no_spacing' | 'h1' | 'h2' | 'title' | 'quote') {
+  function applyStylePreset(preset: 'normal' | 'no_spacing' | 'h1' | 'h2' | 'h3' | 'title' | 'quote') {
     restoreSavedSelection();
     if (preset === 'normal') {
       document.execCommand('formatBlock', false, 'P');
@@ -987,6 +1281,8 @@
       document.execCommand('formatBlock', false, 'H1');
     } else if (preset === 'h2') {
       document.execCommand('formatBlock', false, 'H2');
+    } else if (preset === 'h3') {
+      document.execCommand('formatBlock', false, 'H3');
     } else if (preset === 'title') {
       document.execCommand('formatBlock', false, 'H1');
       document.execCommand('justifyCenter', false);
@@ -996,6 +1292,224 @@
     refreshOutlineAndCounts();
     updateContextualCaretState();
     scheduleSave();
+  }
+
+  // ------------------------------------------------------------------
+  // Phase 4: Interactive Ruler Paragraph Sync & Tab Stops
+  // ------------------------------------------------------------------
+  function readParaIndents(para: HTMLElement): DocIndents {
+    const numAttr = (name: string, fallback: number): number => {
+      const raw = para.getAttribute(name);
+      if (raw === null || raw === '') return fallback;
+      const v = Number(raw);
+      return Number.isFinite(v) ? Math.round(Math.max(0, Math.min(3.5, v)) * 100) / 100 : fallback;
+    };
+    return {
+      left_in: numAttr('data-p-left', indents.left_in),
+      first_line_in: numAttr('data-p-first', indents.first_line_in),
+      hanging_in: numAttr('data-p-hang', indents.hanging_in),
+      right_in: numAttr('data-p-right', indents.right_in),
+      tab_stops: parseParaTabs(para)
+    };
+  }
+
+  function parseParaTabs(para: HTMLElement): DocTabStop[] {
+    const raw = (para.getAttribute('data-p-tabs') || '').trim().toLowerCase();
+    if (!raw) return [...(indents.tab_stops || [])];
+    const out: DocTabStop[] = [];
+    for (const tok of raw.split(',')) {
+      const [ps, al] = tok.split(':');
+      const v = Number(ps);
+      if (Number.isFinite(v) && v >= 0.1 && (al === 'left' || al === 'center' || al === 'right')) {
+        out.push({ pos_in: Math.round(v * 100) / 100, align: al });
+      }
+    }
+    return out.sort((a, b) => a.pos_in - b.pos_in);
+  }
+
+  function serializeParaTabs(tabs: DocTabStop[]): string {
+    return [...tabs]
+      .sort((a, b) => a.pos_in - b.pos_in)
+      .slice(0, 16)
+      .map((t) => `${Math.round(t.pos_in * 100) / 100}:${t.align}`)
+      .join(',');
+  }
+
+  function applyRulerIndents(next: DocIndents) {
+    if (activeParaEl && editorEl?.contains(activeParaEl)) {
+      const leftPx = Math.round((next.left_in + next.hanging_in) * SCREEN_DPI);
+      const rightPx = Math.round(next.right_in * SCREEN_DPI);
+      const firstPx =
+        next.hanging_in > 0
+          ? -Math.round(next.hanging_in * SCREEN_DPI)
+          : Math.round(next.first_line_in * SCREEN_DPI);
+      activeParaEl.setAttribute('data-p-left', String(next.left_in));
+      activeParaEl.setAttribute('data-p-first', String(next.first_line_in));
+      activeParaEl.setAttribute('data-p-hang', String(next.hanging_in));
+      activeParaEl.setAttribute('data-p-right', String(next.right_in));
+      activeParaEl.style.paddingLeft = `${leftPx}px`;
+      activeParaEl.style.paddingRight = `${rightPx}px`;
+      activeParaEl.style.textIndent = `${firstPx}px`;
+      activeParaIndents = { ...next };
+    } else {
+      indents = { ...indents, ...next };
+    }
+    scheduleSave();
+  }
+
+  function applyRulerTabStops(nextTabs: DocTabStop[]) {
+    const sorted = [...nextTabs].sort((a, b) => a.pos_in - b.pos_in).slice(0, 16);
+    activeParaTabStops = sorted;
+    indents = { ...indents, tab_stops: sorted };
+    if (activeParaEl && editorEl?.contains(activeParaEl)) {
+      const ser = serializeParaTabs(sorted);
+      if (ser) activeParaEl.setAttribute('data-p-tabs', ser);
+      else activeParaEl.removeAttribute('data-p-tabs');
+    }
+    scheduleSave();
+  }
+
+  // ------------------------------------------------------------------
+  // Phase 4: Live Style Sets ("Update Style to Match Selection")
+  // ------------------------------------------------------------------
+  const STYLE_KEY_META: Record<DocStyleKey, { label: string; selector: string }> = {
+    normal: { label: 'Normal', selector: 'p' },
+    h1: { label: 'Heading 1', selector: 'h1' },
+    h2: { label: 'Heading 2', selector: 'h2' },
+    h3: { label: 'Heading 3', selector: 'h3' },
+    quote: { label: 'Quote', selector: 'blockquote' }
+  };
+
+  function rgbCssToHex(cssColor: string): string {
+    const clean = sanitizeCssColor(cssColor, '');
+    if (!clean || clean === 'transparent') return '';
+    if (clean.startsWith('#')) return clean;
+    const m = clean.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (!m) return '';
+    const hex = [Number(m[1]), Number(m[2]), Number(m[3])]
+      .map((n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0'))
+      .join('');
+    return `#${hex}`;
+  }
+
+  function updateStyleToMatchSelection(key: DocStyleKey) {
+    if (!editorEl) return;
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    let sampleEl: HTMLElement | null = null;
+    if (sel && sel.rangeCount > 0 && editorEl.contains(sel.anchorNode)) {
+      const n = sel.anchorNode;
+      sampleEl = n?.nodeType === Node.ELEMENT_NODE ? (n as HTMLElement) : n?.parentElement ?? null;
+    }
+    if (!sampleEl) {
+      sampleEl = editorEl.querySelector<HTMLElement>(STYLE_KEY_META[key].selector);
+    }
+    if (!sampleEl) {
+      onNotify(`Select text in the document first to update ${STYLE_KEY_META[key].label}.`);
+      return;
+    }
+    const cs = getComputedStyle(sampleEl);
+    const blockEl = sampleEl.closest('p, h1, h2, h3, blockquote') as HTMLElement | null;
+    const bcs = blockEl ? getComputedStyle(blockEl) : cs;
+
+    const primaryFf = sanitizeHfFontFamily((cs.fontFamily || '').split(',')[0].replace(/['"]/g, '').trim());
+    const pxSize = parseFloat(cs.fontSize) || 16;
+    const ptSize = Math.round(Math.max(7, Math.min(72, pxSize * 0.75)) * 10) / 10;
+    const hexCol = rgbCssToHex(cs.color);
+    const bold = Number(cs.fontWeight) >= 600 || cs.fontWeight === 'bold';
+    const italic = cs.fontStyle === 'italic';
+    const underline = (cs.textDecorationLine || '').includes('underline');
+    const lhPx = parseFloat(bcs.lineHeight);
+    const lhRatio = Number.isFinite(lhPx) && pxSize > 0 ? Math.round(Math.max(1.0, Math.min(3.0, lhPx / pxSize)) * 100) / 100 : undefined;
+    const mtPx = Math.max(0, Math.min(64, Math.round(parseFloat(bcs.marginTop) || 0)));
+    const mbPx = Math.max(0, Math.min(64, Math.round(parseFloat(bcs.marginBottom) || 0)));
+
+    const nextDef: DocStyleDef = {
+      ...(primaryFf ? { font_family: primaryFf } : {}),
+      font_size_pt: ptSize,
+      ...(hexCol ? { color: hexCol } : {}),
+      bold,
+      italic,
+      underline,
+      ...(lhRatio ? { line_height: lhRatio } : {}),
+      space_before_px: mtPx,
+      space_after_px: mbPx
+    };
+
+    docStyleSet = { ...docStyleSet, [key]: nextDef };
+
+    // Propagate cleanly across every matching block by clearing overriding inline styles on matching blocks/spans
+    const matchingBlocks = Array.from(editorEl.querySelectorAll<HTMLElement>(STYLE_KEY_META[key].selector)).filter(
+      (b) => !b.classList.contains('juno-toc-item') && !b.classList.contains('juno-lof-item') && !b.classList.contains('doc-caption')
+    );
+    for (const blk of matchingBlocks) {
+      blk.style.removeProperty('font-family');
+      blk.style.removeProperty('font-size');
+      blk.style.removeProperty('color');
+      blk.style.removeProperty('font-weight');
+      blk.style.removeProperty('font-style');
+      blk.style.removeProperty('line-height');
+      blk.querySelectorAll<HTMLElement>('span, font').forEach((sp) => {
+        if (sp.classList.contains('tc-ins') || sp.classList.contains('doc-tab') || sp.classList.contains('eq-formula')) return;
+        sp.style.removeProperty('font-family');
+        sp.style.removeProperty('font-size');
+        sp.style.removeProperty('color');
+        if (sp.tagName === 'FONT') {
+          sp.removeAttribute('color');
+          sp.removeAttribute('face');
+        }
+      });
+    }
+
+    refreshOutlineAndCounts();
+    scheduleSave();
+    onNotify(`Updated "${STYLE_KEY_META[key].label}" to match selection (${matchingBlocks.length} blocks synced).`);
+  }
+
+  function resetStyleKey(key: DocStyleKey) {
+    const next = { ...docStyleSet };
+    delete next[key];
+    docStyleSet = next;
+    scheduleSave();
+    onNotify(`Reset "${STYLE_KEY_META[key].label}" style to default.`);
+  }
+
+  function openStyleChipContextMenu(key: DocStyleKey, e: MouseEvent) {
+    const meta = STYLE_KEY_META[key];
+    const items: ContextMenuItem[] = [
+      { type: 'header', label: `Style · ${meta.label}` },
+      {
+        icon: '✦',
+        label: `Update ${meta.label} to Match Selection`,
+        accent: true,
+        action: () => updateStyleToMatchSelection(key)
+      },
+      {
+        icon: 'Aa',
+        label: `Apply ${meta.label}`,
+        action: () => applyStylePreset(key)
+      }
+    ];
+    if (docStyleSet?.[key]) {
+      items.push({ type: 'divider' });
+      items.push({
+        icon: '↺',
+        label: `Reset ${meta.label} to Default`,
+        action: () => resetStyleKey(key)
+      });
+    }
+    if (Object.keys(docStyleSet || {}).length > 0) {
+      items.push({
+        icon: '⌫',
+        label: 'Reset All Custom Styles',
+        action: () => {
+          docStyleSet = {};
+          scheduleSave();
+          onNotify('Reset all styles to default.');
+        }
+      });
+    }
+    ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
   }
 
   function activateFormatPainter() {
@@ -1122,6 +1636,276 @@
     scheduleSave();
   }
 
+  // ------------------------------------------------------------------
+  // Phase 7: Pagination Toggles, Table Power Features, Outline View & Compare
+  // ------------------------------------------------------------------
+  function toggleParaPagination(attr: 'data-keep-next' | 'data-keep-lines' | 'data-widow-ctrl') {
+    if (!editorEl) return;
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    const n = sel?.anchorNode;
+    const el = n?.nodeType === Node.ELEMENT_NODE ? (n as HTMLElement) : n?.parentElement;
+    const block = el?.closest('p, h1, h2, h3, li, blockquote') as HTMLElement | null;
+    if (!block || !editorEl.contains(block)) {
+      onNotify('Place your cursor inside a paragraph or heading first.');
+      return;
+    }
+    const nextOn = block.getAttribute(attr) !== 'true';
+    if (nextOn) block.setAttribute(attr, 'true');
+    else block.removeAttribute(attr);
+    updateContextualCaretState();
+    scheduleSave();
+  }
+
+  function toggleTableRepeatHeader(targetTable?: HTMLTableElement | null) {
+    const tbl = targetTable ?? (getActiveTableCell()?.closest('table') as HTMLTableElement | null);
+    if (!tbl || !editorEl?.contains(tbl)) {
+      onNotify('Place cursor inside a table first.');
+      return;
+    }
+    const nextOn = tbl.getAttribute('data-repeat-header') !== 'true';
+    if (nextOn) {
+      tbl.setAttribute('data-repeat-header', 'true');
+      // Promote first row into <thead> so CSS `thead { display: table-header-group; }` repeats across print/PDF pages
+      const firstRow = tbl.rows[0];
+      if (firstRow && !tbl.tHead) {
+        const thead = document.createElement('thead');
+        thead.appendChild(firstRow);
+        tbl.insertBefore(thead, tbl.firstChild);
+      }
+      onNotify('Repeat Header Row ON (repeats across page breaks & .docx).');
+    } else {
+      tbl.removeAttribute('data-repeat-header');
+      onNotify('Repeat Header Row OFF.');
+    }
+    activeTableRepeatHeader = nextOn;
+    scheduleSave();
+  }
+
+  function parseTableNumeric(raw: string): number {
+    const cleaned = (raw || '').replace(/[^0-9.\-]/g, '');
+    const n = parseFloat(cleaned);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  function sortActiveTableColumn(
+    mode: 'az' | 'za' | 'num_asc' | 'num_desc',
+    targetCell?: HTMLTableCellElement | null
+  ) {
+    const cell = targetCell ?? getActiveTableCell();
+    const tbl = cell?.closest('table') as HTMLTableElement | null;
+    if (!cell || !tbl || !editorEl?.contains(tbl)) {
+      onNotify('Place cursor inside a table column to sort.');
+      return;
+    }
+    const colIdx = cell.cellIndex;
+    const allRows = Array.from(tbl.rows);
+    if (allRows.length < 3) {
+      onNotify('Add at least 2 data rows to sort.');
+      return;
+    }
+    const hasHeader = Boolean(tbl.tHead) || Array.from(allRows[0].cells).every((c) => c.tagName === 'TH');
+    const bodyRows = hasHeader ? allRows.slice(1) : allRows;
+    const formulaRows = bodyRows.filter((r) => Array.from(r.cells).some((c) => c.hasAttribute('data-formula')));
+    const sortableRows = bodyRows.filter((r) => !formulaRows.includes(r));
+
+    sortableRows.sort((ra, rb) => {
+      const ta = (ra.cells[colIdx]?.textContent || '').trim();
+      const tb = (rb.cells[colIdx]?.textContent || '').trim();
+      if (mode === 'num_asc' || mode === 'num_desc') {
+        const na = parseTableNumeric(ta);
+        const nb = parseTableNumeric(tb);
+        const va = Number.isFinite(na) ? na : -Infinity;
+        const vb = Number.isFinite(nb) ? nb : -Infinity;
+        return mode === 'num_asc' ? va - vb : vb - va;
+      }
+      return mode === 'az' ? ta.localeCompare(tb, undefined, { numeric: true }) : tb.localeCompare(ta, undefined, { numeric: true });
+    });
+
+    const container = (tbl.tBodies[0] ?? tbl) as HTMLElement;
+    for (const r of [...sortableRows, ...formulaRows]) {
+      container.appendChild(r);
+    }
+    recalculateTableFormulas(tbl);
+    scheduleSave();
+    onNotify(`Sorted column ${colIdx + 1} (${mode.toUpperCase()}).`);
+  }
+
+  function evaluateTableFormula(tbl: HTMLTableElement, cell: HTMLTableCellElement, expr: string): string {
+    const tr = cell.closest('tr') as HTMLTableRowElement | null;
+    if (!tr) return '0';
+    const rowIdx = tr.rowIndex;
+    const colIdx = cell.cellIndex;
+    const upper = expr.trim().toUpperCase();
+    const nums: number[] = [];
+
+    if (upper.endsWith('(ABOVE)')) {
+      for (let r = rowIdx - 1; r >= 0; r -= 1) {
+        const c = tbl.rows[r]?.cells[colIdx];
+        if (!c || c.tagName === 'TH' || c.hasAttribute('data-formula')) continue;
+        const n = parseTableNumeric(c.textContent || '');
+        if (Number.isFinite(n)) nums.push(n);
+      }
+    } else if (upper.endsWith('(LEFT)')) {
+      for (let cIdx = colIdx - 1; cIdx >= 0; cIdx -= 1) {
+        const c = tr.cells[cIdx];
+        if (!c || c.tagName === 'TH' || c.hasAttribute('data-formula')) continue;
+        const n = parseTableNumeric(c.textContent || '');
+        if (Number.isFinite(n)) nums.push(n);
+      }
+    }
+
+    let result = 0;
+    if (upper.startsWith('=COUNT')) {
+      result = nums.length;
+    } else if (upper.startsWith('=AVG')) {
+      result = nums.length > 0 ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
+    } else {
+      result = nums.reduce((a, b) => a + b, 0);
+    }
+    return Number.isInteger(result) ? String(result) : result.toFixed(2).replace(/\.?0+$/, '');
+  }
+
+  function insertTableFormula(
+    expr: '=SUM(ABOVE)' | '=AVG(ABOVE)' | '=COUNT(ABOVE)' | '=SUM(LEFT)',
+    targetCell?: HTMLTableCellElement | null
+  ) {
+    const cell = targetCell ?? getActiveTableCell();
+    const tbl = cell?.closest('table') as HTMLTableElement | null;
+    if (!cell || !tbl || !editorEl?.contains(tbl)) {
+      onNotify('Place cursor inside a table cell to insert a formula.');
+      return;
+    }
+    cell.setAttribute('data-formula', expr);
+    cell.textContent = evaluateTableFormula(tbl, cell, expr);
+    scheduleSave();
+    onNotify(`Computed ${expr} = ${cell.textContent}.`);
+  }
+
+  function recalculateTableFormulas(targetTable?: HTMLTableElement | null) {
+    const tbl = targetTable ?? (getActiveTableCell()?.closest('table') as HTMLTableElement | null);
+    const tables = tbl ? [tbl] : editorEl ? Array.from(editorEl.querySelectorAll('table')) : [];
+    let updated = 0;
+    for (const t of tables) {
+      const fCells = Array.from(t.querySelectorAll<HTMLTableCellElement>('td[data-formula], th[data-formula]'));
+      for (const fc of fCells) {
+        const expr = fc.getAttribute('data-formula') || '';
+        if (!expr) continue;
+        fc.textContent = evaluateTableFormula(t, fc, expr);
+        updated += 1;
+      }
+    }
+    if (updated > 0) {
+      scheduleSave();
+      onNotify(`Recalculated ${updated} formula cell${updated === 1 ? '' : 's'}.`);
+    } else if (!targetTable) {
+      onNotify('No formula cells found in table.');
+    }
+  }
+
+  function buildOutlineChapters(): OutlineChapterBlock[] {
+    if (!editorEl) return [];
+    const blocks: OutlineChapterBlock[] = [];
+    let current: OutlineChapterBlock | null = null;
+
+    const finalize = () => {
+      if (!current) return;
+      const plain = [current.headingText, ...current.bodyHtmlList.map((h) => h.replace(/<[^>]+>/g, ' '))].join(' ').trim();
+      current.wordCount = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+      blocks.push(current);
+    };
+
+    for (const child of Array.from(editorEl.children) as HTMLElement[]) {
+      const tag = child.tagName.toUpperCase();
+      if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
+        finalize();
+        const lvl = Number(tag.slice(1)) || 1;
+        current = {
+          id: child.getAttribute('data-juno-anchor') || `ol_${blocks.length}_${Math.random().toString(36).slice(2, 6)}`,
+          level: lvl,
+          headingText: (child.textContent || '').trim(),
+          headingHtml: child.outerHTML,
+          bodyHtmlList: [],
+          wordCount: 0,
+          collapsed: false
+        };
+      } else {
+        if (!current) {
+          current = {
+            id: `ol_intro_${Math.random().toString(36).slice(2, 6)}`,
+            level: 0,
+            headingText: '',
+            headingHtml: '',
+            bodyHtmlList: [],
+            wordCount: 0,
+            collapsed: false
+          };
+        }
+        current.bodyHtmlList.push(child.outerHTML);
+      }
+    }
+    finalize();
+    return blocks;
+  }
+
+  function toggleOutlineView() {
+    if (!outlineViewOpen) {
+      outlineChapters = buildOutlineChapters();
+    }
+    outlineViewOpen = !outlineViewOpen;
+  }
+
+  function commitOutlineReorder(nextBlocks: OutlineChapterBlock[]) {
+    outlineChapters = nextBlocks;
+    if (!editorEl) return;
+    const rebuilt = nextBlocks
+      .map((b) => [b.headingHtml, ...b.bodyHtmlList].filter(Boolean).join('\n'))
+      .join('\n');
+    editorEl.innerHTML = sanitizeDocumentHtml(rebuilt || '<p><br></p>');
+    refreshOutlineAndCounts();
+    scheduleSave();
+    onNotify('Reordered chapters in document.');
+  }
+
+  function changeOutlineHeadingLevel(id: string, delta: -1 | 1) {
+    const next = outlineChapters.map((b) => {
+      if (b.id !== id || b.level === 0) return b;
+      const nextLvl = Math.max(1, Math.min(3, b.level + delta));
+      const tmp = document.createElement('div');
+      tmp.innerHTML = b.headingHtml;
+      const oldH = tmp.firstElementChild as HTMLElement | null;
+      if (!oldH) return b;
+      const newH = document.createElement(`h${nextLvl}`);
+      for (const attr of Array.from(oldH.attributes)) {
+        newH.setAttribute(attr.name, attr.value);
+      }
+      newH.innerHTML = oldH.innerHTML;
+      return { ...b, level: nextLvl, headingHtml: newH.outerHTML };
+    });
+    commitOutlineReorder(next);
+  }
+
+  async function handleCreateRedlinedCompareCopy(title: string, redlinedHtml: string) {
+    try {
+      const res = await createDocument({
+        title,
+        content_html: redlinedHtml,
+        dialect,
+        page_size: pageSize,
+        margins,
+        orientation,
+        paper_style: paperStyle,
+        line_spacing: lineSpacing
+      });
+      documents = [res.document, ...documents];
+      markupView = 'all';
+      await selectDocument(res.document);
+      onNotify(`Created redlined compare copy "${res.document.title}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not create compare document.');
+    }
+  }
+
   function jumpToPageNumber(pageNum: number) {
     if (!paperScrollEl) return;
     const clamped = Math.max(1, Math.min(pageCount, Math.round(pageNum || 1)));
@@ -1241,6 +2025,47 @@
     }
   }
 
+  // ------------------------------------------------------------------
+  // Phase 4: Auto-Numbered Figure / Table Captions & List of Figures / Tables
+  // ------------------------------------------------------------------
+  function renumberCaptionsAndCollect(): {
+    figures: Array<{ id: string; num: number; label: string }>;
+    tables: Array<{ id: string; num: number; label: string }>;
+  } {
+    const figures: Array<{ id: string; num: number; label: string }> = [];
+    const tables: Array<{ id: string; num: number; label: string }> = [];
+    if (!editorEl) return { figures, tables };
+
+    const capNodes = Array.from(
+      editorEl.querySelectorAll<HTMLElement>('figcaption, p.doc-caption[data-caption-kind]')
+    );
+    let figNum = 0;
+    let tblNum = 0;
+    for (const cap of capNodes) {
+      const kind: 'figure' | 'table' =
+        cap.getAttribute('data-caption-kind') === 'table' || cap.tagName !== 'FIGCAPTION'
+          ? 'table'
+          : 'figure';
+      const num = kind === 'figure' ? ++figNum : ++tblNum;
+      const prefixWord = kind === 'figure' ? 'Figure' : 'Table';
+      let cid = (cap.getAttribute('data-caption-id') || '').trim();
+      if (!cid || !/^[A-Za-z0-9_-]{2,48}$/.test(cid)) {
+        cid = `cap_${kind === 'figure' ? 'f' : 't'}_${num}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      cap.setAttribute('data-caption-kind', kind);
+      cap.setAttribute('data-caption-id', cid);
+      cap.setAttribute('data-caption-num', String(num));
+
+      const rawText = (cap.textContent || '').trim();
+      const body = rawText.replace(/^(?:Figure|Table)\s+\d+\s*[:.—-]?\s*/i, '').trim() || `${prefixWord} description`;
+      cap.innerHTML = `<strong>${prefixWord} ${num}:</strong> ${escapeHtml(body)}`;
+      const fullLabel = `${prefixWord} ${num}: ${body}`;
+      if (kind === 'figure') figures.push({ id: cid, num, label: fullLabel });
+      else tables.push({ id: cid, num, label: fullLabel });
+    }
+    return { figures, tables };
+  }
+
   function addCaptionToImage(img: HTMLImageElement) {
     const existingFig = img.closest('figure');
     let fig: HTMLElement;
@@ -1248,6 +2073,8 @@
       fig = existingFig as HTMLElement;
     } else {
       fig = document.createElement('figure');
+      fig.setAttribute('data-wrap', 'top_bottom');
+      fig.setAttribute('data-align', 'center');
       fig.style.textAlign = 'center';
       img.parentNode?.insertBefore(fig, img);
       fig.appendChild(img);
@@ -1255,18 +2082,144 @@
     let cap = fig.querySelector('figcaption') as HTMLElement | null;
     if (!cap) {
       cap = document.createElement('figcaption');
-      cap.textContent = img.alt?.trim() || 'Figure caption';
+      cap.setAttribute('data-caption-kind', 'figure');
+      cap.textContent = img.alt?.trim() || 'Caption description';
       fig.appendChild(cap);
+    } else {
+      cap.setAttribute('data-caption-kind', 'figure');
     }
+    renumberCaptionsAndCollect();
     const sel = window.getSelection();
     if (sel) {
       const range = document.createRange();
       range.selectNodeContents(cap);
+      range.collapse(false);
       sel.removeAllRanges();
       sel.addRange(range);
     }
+    selectedImgToolbar = null;
     editorEl?.focus();
+    refreshOutlineAndCounts();
     scheduleSave();
+  }
+
+  function addCaptionToTable(tbl: HTMLTableElement) {
+    if (!editorEl || !editorEl.contains(tbl)) return;
+    const prev = tbl.previousElementSibling as HTMLElement | null;
+    let cap: HTMLElement;
+    if (prev && prev.classList.contains('doc-caption') && prev.getAttribute('data-caption-kind') === 'table') {
+      cap = prev;
+    } else {
+      cap = document.createElement('p');
+      cap.className = 'doc-caption';
+      cap.setAttribute('data-caption-kind', 'table');
+      cap.textContent = 'Table summary';
+      tbl.parentNode?.insertBefore(cap, tbl);
+    }
+    renumberCaptionsAndCollect();
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(cap);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    editorEl.focus();
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
+  function insertAutoCaptionForContext() {
+    if (selectedImgToolbar?.img && editorEl?.contains(selectedImgToolbar.img)) {
+      addCaptionToImage(selectedImgToolbar.img);
+      return;
+    }
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    const n = sel?.anchorNode;
+    const el = n?.nodeType === Node.ELEMENT_NODE ? (n as HTMLElement) : n?.parentElement;
+    const tbl = el?.closest('table') as HTMLTableElement | null;
+    if (tbl && editorEl?.contains(tbl)) {
+      addCaptionToTable(tbl);
+      return;
+    }
+    const figImg = el?.closest('figure')?.querySelector('img') as HTMLImageElement | null;
+    if (figImg && editorEl?.contains(figImg)) {
+      addCaptionToImage(figImg);
+      return;
+    }
+    insertHtmlAtCaret(`<p class="doc-caption" data-caption-kind="figure"><strong>Figure 1:</strong> Caption description</p><p><br></p>`);
+    renumberCaptionsAndCollect();
+    scheduleSave();
+  }
+
+  function buildLofBodyHtml(
+    figures: Array<{ id: string; num: number; label: string }>,
+    tables: Array<{ id: string; num: number; label: string }>
+  ): string {
+    const rows: string[] = [];
+    if (figures.length > 0) {
+      rows.push(`<p class="juno-lof-sub"><strong>Figures</strong></p>`);
+      for (const f of figures) {
+        rows.push(
+          `<p class="juno-lof-item"><a class="juno-lof-link" href="#cap-${escapeHtml(f.id)}">${escapeHtml(f.label)}</a></p>`
+        );
+      }
+    }
+    if (tables.length > 0) {
+      rows.push(`<p class="juno-lof-sub"><strong>Tables</strong></p>`);
+      for (const t of tables) {
+        rows.push(
+          `<p class="juno-lof-item"><a class="juno-lof-link" href="#cap-${escapeHtml(t.id)}">${escapeHtml(t.label)}</a></p>`
+        );
+      }
+    }
+    return (
+      `<div class="juno-toc-head"><strong>List of Figures &amp; Tables</strong> ` +
+      `<a class="juno-lof-refresh" href="#lof-refresh">↻ Refresh</a></div>` +
+      rows.join('')
+    );
+  }
+
+  function insertOrRefreshListOfFigures() {
+    if (!editorEl) return;
+    const { figures, tables } = renumberCaptionsAndCollect();
+    const total = figures.length + tables.length;
+    if (total === 0) {
+      onNotify('Insert at least one Figure or Table caption first (+ Caption).');
+      return;
+    }
+    const bodyHtml = buildLofBodyHtml(figures, tables);
+    const existingLofs = Array.from(editorEl.querySelectorAll<HTMLElement>('.juno-lof, [data-juno-lof="true"]'));
+    if (existingLofs.length > 0) {
+      for (const lof of existingLofs) {
+        lof.setAttribute('data-juno-lof', 'true');
+        lof.classList.add('juno-lof', 'juno-toc');
+        lof.innerHTML = bodyHtml;
+      }
+      refreshOutlineAndCounts();
+      scheduleSave();
+      onNotify(`Refreshed List of Figures / Tables (${figures.length} figures, ${tables.length} tables).`);
+      return;
+    }
+    insertHtmlAtCaret(`<div class="juno-toc juno-lof" data-juno-lof="true">${bodyHtml}</div><p><br></p>`);
+    onNotify(`Inserted List of Figures / Tables (${figures.length} figures, ${tables.length} tables).`);
+  }
+
+  function jumpToCaptionId(capId: string) {
+    if (!editorEl) return;
+    const target = editorEl.querySelector<HTMLElement>(`[data-caption-id="${capId}"]`);
+    if (target) {
+      const anchor = (target.closest('figure') as HTMLElement | null) ?? target;
+      anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      anchor.classList.remove('juno-heading-flash');
+      void anchor.offsetWidth;
+      anchor.classList.add('juno-heading-flash');
+      setTimeout(() => anchor.classList.remove('juno-heading-flash'), 1900);
+    } else {
+      onNotify('Caption target no longer exists.');
+    }
   }
 
   function sendImageToStoryboard(img: HTMLImageElement) {
@@ -1373,12 +2326,46 @@
     const selectedText = (sel?.toString() || '').trim();
     const imgTarget = target?.tagName === 'IMG' ? (target as HTMLImageElement) : null;
     const cellTarget = target?.closest('td, th') as HTMLTableCellElement | null;
+    const trackedTarget = target?.closest('.doc-ins, .doc-del, .tc-ins, .tc-del') as HTMLElement | null;
     const flaggedHit =
       visibleFindings.length > 0
         ? findHoveredFindingAtPoint(editorEl, visibleFindings, e.clientX, e.clientY)
         : null;
 
     const items: ContextMenuItem[] = [];
+
+    // 0. Right-click on a Tracked Change (<ins class="doc-ins"> / <del class="doc-del">)
+    if (trackedTarget && editorEl.contains(trackedTarget)) {
+      const isDel =
+        trackedTarget.tagName === 'DEL' ||
+        trackedTarget.classList.contains('doc-del') ||
+        trackedTarget.classList.contains('tc-del');
+      const auth = trackedTarget.getAttribute('data-author') || hfConfig.author || 'Author';
+      const ts = trackedTarget.getAttribute('data-ts') || '';
+      items.push(
+        {
+          type: 'header',
+          label: `${isDel ? 'Deletion' : 'Insertion'} · ${auth}${ts ? ` (${ts.slice(0, 16).replace('T', ' ')})` : ''}`
+        },
+        {
+          icon: '✓',
+          label: 'Accept Change',
+          accent: true,
+          action: () => acceptTrackedElement(trackedTarget)
+        },
+        {
+          icon: '✕',
+          label: 'Reject Change',
+          danger: true,
+          action: () => rejectTrackedElement(trackedTarget)
+        },
+        { type: 'divider' },
+        { icon: '✓', label: 'Accept All Changes', action: acceptAllTrackedChanges },
+        { icon: '✕', label: 'Reject All Changes', danger: true, action: rejectAllTrackedChanges }
+      );
+      ctxMenu = { open: true, x: e.clientX, y: e.clientY, items };
+      return;
+    }
 
     // 1. Misspelled / Flagged word suggestions at the very top
     if (flaggedHit) {
@@ -1504,6 +2491,41 @@
           ]
         },
         { icon: '🗑', label: 'Delete Table', danger: true, action: () => mutateTableCell(cellTarget, 'delTable') },
+        {
+          icon: '✎',
+          label: 'Insert Table Caption',
+          action: () => {
+            if (tbl) addCaptionToTable(tbl as HTMLTableElement);
+          }
+        },
+        {
+          icon: '⇅',
+          label: 'Sort Column',
+          children: [
+            { label: 'Sort A → Z', action: () => sortActiveTableColumn('az', cellTarget) },
+            { label: 'Sort Z → A', action: () => sortActiveTableColumn('za', cellTarget) },
+            { label: 'Numeric ↑', action: () => sortActiveTableColumn('num_asc', cellTarget) },
+            { label: 'Numeric ↓', action: () => sortActiveTableColumn('num_desc', cellTarget) }
+          ]
+        },
+        {
+          icon: 'ƒx',
+          label: 'Formula Cell',
+          children: [
+            { label: '=SUM(ABOVE)', action: () => insertTableFormula('=SUM(ABOVE)', cellTarget) },
+            { label: '=AVG(ABOVE)', action: () => insertTableFormula('=AVG(ABOVE)', cellTarget) },
+            { label: '=COUNT(ABOVE)', action: () => insertTableFormula('=COUNT(ABOVE)', cellTarget) },
+            { label: '=SUM(LEFT)', action: () => insertTableFormula('=SUM(LEFT)', cellTarget) },
+            { type: 'divider' },
+            { label: '↻ Recalculate All', action: () => recalculateTableFormulas(tbl as HTMLTableElement) }
+          ]
+        },
+        {
+          icon: '⤒',
+          label: 'Repeat Header Row',
+          checked: Boolean(tbl?.getAttribute('data-repeat-header') === 'true'),
+          action: () => toggleTableRepeatHeader(tbl as HTMLTableElement)
+        },
         { type: 'divider' },
         {
           icon: '▦',
@@ -1539,6 +2561,7 @@
             { label: 'No Spacing', action: () => applyStylePreset('no_spacing') },
             { label: 'Heading 1', action: () => applyStylePreset('h1') },
             { label: 'Heading 2', action: () => applyStylePreset('h2') },
+            { label: 'Heading 3', action: () => applyStylePreset('h3') },
             { label: 'Title', action: () => applyStylePreset('title') },
             { label: 'Quote', action: () => applyStylePreset('quote') },
             { type: 'divider' },
@@ -1666,6 +2689,20 @@
 
   function insertGalleryArtwork(item: GalleryItem) {
     if (!isSafeLocalImgSrc(item.url)) return;
+    if (galleryPickTarget === 'hf_header') {
+      updateHfConfig({ header_logo_url: item.url });
+      galleryPickTarget = 'body';
+      showGalleryModal = false;
+      onNotify(`Header logo set to "${item.title || item.filename}".`);
+      return;
+    }
+    if (galleryPickTarget === 'hf_footer') {
+      updateHfConfig({ footer_logo_url: item.url });
+      galleryPickTarget = 'body';
+      showGalleryModal = false;
+      onNotify(`Footer logo set to "${item.title || item.filename}".`);
+      return;
+    }
     if (pendingReplaceImg && editorEl?.contains(pendingReplaceImg)) {
       pendingReplaceImg.src = item.url;
       pendingReplaceImg.alt = item.title || item.filename;
@@ -2292,9 +3329,17 @@
   }
 
   // Track Changes: Accept / Reject individually or in bulk
+  function isTrackedDeletion(el: HTMLElement): boolean {
+    return (
+      el.tagName === 'DEL' ||
+      el.classList.contains('doc-del') ||
+      el.classList.contains('tc-del')
+    );
+  }
+
   function acceptTrackedElement(el: HTMLElement) {
     if (!editorEl || !editorEl.contains(el)) return;
-    if (el.classList.contains('tc-del')) {
+    if (isTrackedDeletion(el)) {
       el.remove();
     } else {
       const parent = el.parentNode;
@@ -2311,7 +3356,7 @@
 
   function rejectTrackedElement(el: HTMLElement) {
     if (!editorEl || !editorEl.contains(el)) return;
-    if (el.classList.contains('tc-ins')) {
+    if (!isTrackedDeletion(el)) {
       el.remove();
     } else {
       const parent = el.parentNode;
@@ -2326,15 +3371,50 @@
     scheduleSave();
   }
 
+  function findActiveOrFirstTrackedElement(): HTMLElement | null {
+    if (selectedTrackedEl?.el && editorEl?.contains(selectedTrackedEl.el)) {
+      return selectedTrackedEl.el;
+    }
+    if (!editorEl) return null;
+    const sel = window.getSelection();
+    const n = sel?.anchorNode;
+    const el = n?.nodeType === Node.ELEMENT_NODE ? (n as HTMLElement) : n?.parentElement;
+    const inCaret = el?.closest('.doc-ins, .doc-del, .tc-ins, .tc-del') as HTMLElement | null;
+    if (inCaret && editorEl.contains(inCaret)) return inCaret;
+    return editorEl.querySelector<HTMLElement>('.doc-ins, .doc-del, .tc-ins, .tc-del');
+  }
+
+  function acceptOneTrackedChange() {
+    const target = findActiveOrFirstTrackedElement();
+    if (!target) {
+      onNotify('No tracked changes remaining.');
+      return;
+    }
+    acceptTrackedElement(target);
+  }
+
+  function rejectOneTrackedChange() {
+    const target = findActiveOrFirstTrackedElement();
+    if (!target) {
+      onNotify('No tracked changes remaining.');
+      return;
+    }
+    rejectTrackedElement(target);
+  }
+
   function acceptAllTrackedChanges() {
     if (!editorEl) return;
-    Array.from(editorEl.querySelectorAll('.tc-ins, .tc-del')).forEach((n) => acceptTrackedElement(n as HTMLElement));
+    Array.from(editorEl.querySelectorAll('.doc-ins, .doc-del, .tc-ins, .tc-del')).forEach((n) =>
+      acceptTrackedElement(n as HTMLElement)
+    );
     onNotify('Accepted all tracked changes.');
   }
 
   function rejectAllTrackedChanges() {
     if (!editorEl) return;
-    Array.from(editorEl.querySelectorAll('.tc-ins, .tc-del')).forEach((n) => rejectTrackedElement(n as HTMLElement));
+    Array.from(editorEl.querySelectorAll('.doc-ins, .doc-del, .tc-ins, .tc-del')).forEach((n) =>
+      rejectTrackedElement(n as HTMLElement)
+    );
     onNotify('Rejected all tracked changes.');
   }
 
@@ -2565,14 +3645,202 @@
     }
   }
 
+  const WORD_MENTION_TYPE_ORDER: Record<string, number> = {
+    character: 0,
+    scene: 1,
+    image: 2,
+    note: 3
+  };
+
+  const wordMentionCandidates = $derived.by(() => {
+    if (!wordMentionMenu) return [];
+    const q = wordMentionMenu.query.trim().toLowerCase();
+    return storyboardGraph.scenes
+      .filter((n) => n.title.trim().length > 0)
+      .filter((n) => !q || n.title.toLowerCase().includes(q) || n.node_type.includes(q))
+      .sort((a, b) => {
+        const ta = WORD_MENTION_TYPE_ORDER[a.node_type] ?? 9;
+        const tb = WORD_MENTION_TYPE_ORDER[b.node_type] ?? 9;
+        if (ta !== tb) return ta - tb;
+        return a.title.localeCompare(b.title);
+      })
+      .slice(0, 8);
+  });
+
+  const storyboardNodesByAnchor = $derived.by(() => {
+    const byAnchor = new Map<string, StoryboardNode[]>();
+    for (const node of storyboardGraph.scenes) {
+      const anc = node.section_anchor.trim();
+      if (!anc) continue;
+      const arr = byAnchor.get(anc) ?? [];
+      arr.push(node);
+      byAnchor.set(anc, arr);
+      const low = anc.toLowerCase();
+      if (low !== anc) {
+        const lArr = byAnchor.get(low) ?? [];
+        lArr.push(node);
+        byAnchor.set(low, lArr);
+      }
+    }
+    return byAnchor;
+  });
+
+  function linkedStoryboardNodesForHeading(item: { id: string; text: string }): StoryboardNode[] {
+    const direct = storyboardNodesByAnchor.get(item.id) ?? [];
+    const byText = storyboardNodesByAnchor.get(item.text.trim().toLowerCase()) ?? [];
+    if (byText.length === 0) return direct;
+    const seen = new Set(direct.map((n) => n.id));
+    return [...direct, ...byText.filter((n) => !seen.has(n.id))];
+  }
+
+  function recomputeHeadingSbBadges() {
+    if (!editorEl) {
+      headingSbBadges = [];
+      return;
+    }
+    const next: Array<{ anchorId: string; topPx: number; nodes: StoryboardNode[] }> = [];
+    const headings = editorEl.querySelectorAll('h1, h2, h3');
+    headings.forEach((hEl) => {
+      const he = hEl as HTMLElement;
+      const id = (he.getAttribute('data-juno-anchor') || '').trim();
+      const txt = (he.textContent || '').trim();
+      if (!id && !txt) return;
+      const linked = linkedStoryboardNodesForHeading({ id, text: txt });
+      if (linked.length > 0) {
+        next.push({ anchorId: id || txt, topPx: he.offsetTop, nodes: linked });
+      }
+    });
+    headingSbBadges = next;
+  }
+
+  $effect(() => {
+    void storyboardGraph.scenes;
+    void outlineItems;
+    queueMicrotask(() => recomputeHeadingSbBadges());
+  });
+
+  function openStoryboardForNode(nodeId: string) {
+    peekedSbNode = null;
+    storyboardFocusNodeId = nodeId;
+    wordMode = 'storyboard';
+  }
+
+  function openSbPeekCard(node: StoryboardNode, clientX: number, clientY: number) {
+    peekedSbNode = {
+      node,
+      x: Math.max(12, Math.min(window.innerWidth - 310, clientX - 120)),
+      y: Math.max(12, Math.min(window.innerHeight - 210, clientY + 12))
+    };
+  }
+
+  function detectWordAtMention() {
+    if (!editorEl || wordMode !== 'document' || storyboardGraph.scenes.length === 0) {
+      wordMentionMenu = null;
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !sel.isCollapsed || !editorEl.contains(sel.anchorNode)) {
+      wordMentionMenu = null;
+      return;
+    }
+    if (sel.anchorNode?.nodeType !== Node.TEXT_NODE) {
+      wordMentionMenu = null;
+      return;
+    }
+    const tn = sel.anchorNode as Text;
+    if (tn.parentElement?.closest('pre, code, .juno-code-block, .word-sb-mention')) {
+      wordMentionMenu = null;
+      return;
+    }
+    const pos = sel.anchorOffset;
+    const before = tn.data.slice(0, pos);
+    const m = /(?:^|[\s([{"'])@([A-Za-z0-9 _'-]{0,28})$/.exec(before);
+    if (!m) {
+      wordMentionMenu = null;
+      return;
+    }
+    const query = m[1];
+    const atOffset = pos - query.length - 1;
+    const r = sel.getRangeAt(0).getBoundingClientRect();
+    wordMentionMenu = {
+      query,
+      x: Math.max(12, Math.min(window.innerWidth - 260, r.left)),
+      y: Math.min(window.innerHeight - 250, r.bottom + 6),
+      activeIdx: 0,
+      textNode: tn,
+      atOffset,
+      endOffset: pos
+    };
+  }
+
+  function applyWordAtMention(node: StoryboardNode) {
+    if (!wordMentionMenu || !editorEl) return;
+    const { textNode, atOffset, endOffset } = wordMentionMenu;
+    const sel = window.getSelection();
+    if (!sel || !editorEl.contains(textNode)) {
+      wordMentionMenu = null;
+      return;
+    }
+    const replaceRange = document.createRange();
+    replaceRange.setStart(textNode, Math.max(0, atOffset));
+    replaceRange.setEnd(textNode, Math.min(textNode.data.length, endOffset));
+    replaceRange.deleteContents();
+
+    const chip = document.createElement('span');
+    chip.className = 'word-sb-mention';
+    chip.setAttribute('data-sb-node-id', node.id);
+    chip.setAttribute('title', `Storyboard ${NODE_TYPE_META[node.node_type]?.label || 'Node'}: ${node.title} (click to peek/jump)`);
+    chip.textContent = `@${node.title.trim()}`;
+    replaceRange.insertNode(chip);
+
+    const space = document.createTextNode('\u00A0');
+    chip.after(space);
+    const after = document.createRange();
+    after.setStartAfter(space);
+    after.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(after);
+
+    wordMentionMenu = null;
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
   function handleEditorInput() {
     refreshOutlineAndCounts();
+    detectWordAtMention();
     if (showFindBar) recomputeFindMatches();
     scheduleSave();
     scheduleGrammar();
   }
 
   function handleEditorKeydown(e: KeyboardEvent) {
+    if (wordMentionMenu && wordMentionCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        wordMentionMenu = { ...wordMentionMenu, activeIdx: (wordMentionMenu.activeIdx + 1) % wordMentionCandidates.length };
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        wordMentionMenu = {
+          ...wordMentionMenu,
+          activeIdx: (wordMentionMenu.activeIdx - 1 + wordMentionCandidates.length) % wordMentionCandidates.length
+        };
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = wordMentionCandidates[wordMentionMenu.activeIdx] || wordMentionCandidates[0];
+        if (chosen) applyWordAtMention(chosen);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        wordMentionMenu = null;
+        return;
+      }
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === '/') {
       e.preventDefault();
       openWordQuickInsert(false);
@@ -2605,12 +3873,50 @@
       return;
     }
 
-    // Track Changes interception (wraps typed chars in `.tc-ins` and deletions in `.tc-del`)
+    // Tab Stop insertion when pressing Tab outside tables
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !inTable && editorEl) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && editorEl.contains(sel.anchorNode)) {
+        e.preventDefault();
+        const stops = activeParaTabStops.length > 0 ? activeParaTabStops : (indents.tab_stops || []);
+        let gapPx = Math.round(0.5 * SCREEN_DPI);
+        let tabAlign: 'left' | 'center' | 'right' = 'left';
+        const range = sel.getRangeAt(0);
+        const caretRect = range.getBoundingClientRect();
+        const edRect = editorEl.getBoundingClientRect();
+        const scale = Math.max(0.25, zoom / 100);
+        const curIn = Math.max(0, ((caretRect.left - edRect.left) / scale - paperMarginPx.left) / SCREEN_DPI);
+        const nextStop = stops.find((t) => t.pos_in > curIn + 0.08);
+        if (nextStop) {
+          gapPx = Math.max(20, Math.round((nextStop.pos_in - curIn) * SCREEN_DPI));
+          tabAlign = nextStop.align;
+        }
+        const span = document.createElement('span');
+        span.className = 'doc-tab';
+        span.setAttribute('data-tab-align', tabAlign);
+        span.style.minWidth = `${gapPx}px`;
+        span.textContent = '\u2003';
+        range.deleteContents();
+        range.insertNode(span);
+        const after = document.createRange();
+        after.setStartAfter(span);
+        after.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(after);
+        scheduleSave();
+        return;
+      }
+    }
+
+    // Track Changes interception (wraps typed chars in `<ins class="doc-ins">` and deletions in `<del class="doc-del">`)
     if (trackChangesOn && editorEl && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0) return;
       const range = sel.getRangeAt(0);
       if (!editorEl.contains(range.commonAncestorContainer)) return;
+      const tcAuthor = (hfConfig.author || 'Author').trim().slice(0, 80);
+      const tcIso = new Date().toISOString();
+      const tcShortTime = tcIso.slice(0, 16).replace('T', ' ');
 
       if (e.key.length === 1) {
         e.preventDefault();
@@ -2619,7 +3925,10 @@
           range.deleteContents();
           if (delText) {
             const delEl = document.createElement('del');
-            delEl.className = 'tc-del';
+            delEl.className = 'doc-del';
+            delEl.setAttribute('data-author', tcAuthor);
+            delEl.setAttribute('data-ts', tcIso);
+            delEl.setAttribute('title', `Deleted by ${tcAuthor} · ${tcShortTime}`);
             delEl.textContent = delText;
             range.insertNode(delEl);
             range.setStartAfter(delEl);
@@ -2630,15 +3939,18 @@
           range.startContainer.nodeType === Node.ELEMENT_NODE
             ? (range.startContainer as HTMLElement)
             : range.startContainer.parentElement;
-        const existingIns = anchorEl?.closest('.tc-ins') as HTMLElement | null;
+        const existingIns = anchorEl?.closest('.doc-ins, .tc-ins') as HTMLElement | null;
         if (existingIns && editorEl.contains(existingIns)) {
           const tNode = document.createTextNode(e.key);
           range.insertNode(tNode);
           range.setStartAfter(tNode);
           range.collapse(true);
         } else {
-          const ins = document.createElement('span');
-          ins.className = 'tc-ins';
+          const ins = document.createElement('ins');
+          ins.className = 'doc-ins';
+          ins.setAttribute('data-author', tcAuthor);
+          ins.setAttribute('data-ts', tcIso);
+          ins.setAttribute('title', `Inserted by ${tcAuthor} · ${tcShortTime}`);
           ins.textContent = e.key;
           range.insertNode(ins);
           range.setStart(ins.firstChild!, 1);
@@ -2656,8 +3968,8 @@
           range.startContainer.nodeType === Node.ELEMENT_NODE
             ? (range.startContainer as HTMLElement)
             : range.startContainer.parentElement;
-        // Let normal deletion work inside user's own uncommitted `.tc-ins`
-        if (anchorEl?.closest('.tc-ins')) return;
+        // Let normal deletion work inside user's own uncommitted `.doc-ins`/`.tc-ins`
+        if (anchorEl?.closest('.doc-ins, .tc-ins')) return;
 
         if (!range.collapsed) {
           e.preventDefault();
@@ -2665,7 +3977,10 @@
           range.deleteContents();
           if (delText) {
             const delEl = document.createElement('del');
-            delEl.className = 'tc-del';
+            delEl.className = 'doc-del';
+            delEl.setAttribute('data-author', tcAuthor);
+            delEl.setAttribute('data-ts', tcIso);
+            delEl.setAttribute('title', `Deleted by ${tcAuthor} · ${tcShortTime}`);
             delEl.textContent = delText;
             range.insertNode(delEl);
             range.setStartAfter(delEl);
@@ -2678,7 +3993,7 @@
           return;
         }
 
-        // Single-character Backspace inside text node -> mark as `.tc-del`
+        // Single-character Backspace inside text node -> mark as `<del class="doc-del">`
         if (e.key === 'Backspace' && range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
           e.preventDefault();
           const tn = range.startContainer as Text;
@@ -2688,7 +4003,10 @@
           const after = tn.data.slice(pos);
           tn.data = before;
           const delEl = document.createElement('del');
-          delEl.className = 'tc-del';
+          delEl.className = 'doc-del';
+          delEl.setAttribute('data-author', tcAuthor);
+          delEl.setAttribute('data-ts', tcIso);
+          delEl.setAttribute('title', `Deleted by ${tcAuthor} · ${tcShortTime}`);
           delEl.textContent = ch;
           const afterNode = document.createTextNode(after);
           tn.after(delEl, afterNode);
@@ -2719,6 +4037,19 @@
       refreshTableOfContents();
       return;
     }
+    const lofRefreshHit = target?.closest('a.juno-lof-refresh') as HTMLAnchorElement | null;
+    if (lofRefreshHit && editorEl?.contains(lofRefreshHit)) {
+      e?.preventDefault();
+      insertOrRefreshListOfFigures();
+      return;
+    }
+    const lofLinkHit = target?.closest('a.juno-lof-link') as HTMLAnchorElement | null;
+    if (lofLinkHit && editorEl?.contains(lofLinkHit)) {
+      e?.preventDefault();
+      const capId = (lofLinkHit.getAttribute('href') || '').replace(/^#cap-/, '');
+      if (capId) jumpToCaptionId(capId);
+      return;
+    }
     const tocLinkHit = target?.closest('a.juno-toc-link') as HTMLAnchorElement | null;
     if (tocLinkHit && editorEl?.contains(tocLinkHit)) {
       e?.preventDefault();
@@ -2739,29 +4070,37 @@
       jumpToBookmark(bmHit.getAttribute('href') || '');
       return;
     }
-    const trackedHit = target?.closest('.tc-ins, .tc-del') as HTMLElement | null;
+    const sbMentionHit = target?.closest('span.word-sb-mention') as HTMLElement | null;
+    if (sbMentionHit && editorEl?.contains(sbMentionHit)) {
+      e?.preventDefault();
+      const sbId = (sbMentionHit.getAttribute('data-sb-node-id') || '').trim();
+      const foundNode = storyboardGraph.scenes.find((n) => n.id === sbId);
+      if (foundNode) {
+        const r = sbMentionHit.getBoundingClientRect();
+        openSbPeekCard(foundNode, r.left, r.bottom);
+      }
+      return;
+    }
+    if (peekedSbNode && !target?.closest('.word-sb-peek')) {
+      peekedSbNode = null;
+    }
+    const trackedHit = target?.closest('.doc-ins, .doc-del, .tc-ins, .tc-del') as HTMLElement | null;
     if (trackedHit && editorEl?.contains(trackedHit)) {
       const rect = trackedHit.getBoundingClientRect();
       selectedTrackedEl = {
         el: trackedHit,
-        kind: trackedHit.classList.contains('tc-del') ? 'del' : 'ins',
-        x: Math.max(16, Math.min(window.innerWidth - 220, rect.left)),
-        y: Math.max(68, rect.top - 40)
+        kind: isTrackedDeletion(trackedHit) ? 'del' : 'ins',
+        author: trackedHit.getAttribute('data-author') || hfConfig.author || 'Author',
+        ts: (trackedHit.getAttribute('data-ts') || '').slice(0, 16).replace('T', ' '),
+        x: Math.max(16, Math.min(window.innerWidth - 260, rect.left)),
+        y: Math.max(68, rect.top - 42)
       };
       return;
     }
     selectedTrackedEl = null;
 
     if (target && target.tagName === 'IMG') {
-      const img = target as HTMLImageElement;
-      const figure = (img.closest('figure') as HTMLElement) || img;
-      const rect = img.getBoundingClientRect();
-      selectedImgToolbar = {
-        figure,
-        img,
-        x: Math.max(16, Math.min(window.innerWidth - 360, rect.left)),
-        y: Math.max(68, rect.top - 42)
-      };
+      selectImageElement(target as HTMLImageElement);
       return;
     }
     selectedImgToolbar = null;
@@ -2810,13 +4149,40 @@
     return `${prefix}${zone}_${slot}` as HfTextKey;
   }
 
+  function resolveLinkedSectionIdx(secIdx: number, zone: 'header' | 'footer'): number {
+    let cur = Math.max(0, Math.min(docSections.length - 1, secIdx));
+    while (cur > 0) {
+      const sec = docSections[cur];
+      const linked = zone === 'header' ? sec.link_header_prev : sec.link_footer_prev;
+      if (!linked) break;
+      cur -= 1;
+    }
+    return cur;
+  }
+
+  function getEffectiveHfForPage(pIdx: number, zone: 'header' | 'footer'): DocHeaderFooter {
+    const secIdx = getPageSectionIdx(pIdx);
+    const srcIdx = resolveLinkedSectionIdx(secIdx, zone);
+    return docSections[srcIdx]?.header_footer ?? hfConfig;
+  }
+
   function getHfBandLabel(zone: 'header' | 'footer', pIdx: number): string {
     const zLabel = zone === 'header' ? 'Header' : 'Footer';
-    if (hfConfig.different_first_page && pIdx === 0) return `First Page ${zLabel}`;
-    if (hfConfig.different_odd_even) {
-      return (pIdx + 1) % 2 === 0 ? `Even Page ${zLabel}` : `Odd Page ${zLabel}`;
+    const secIdx = getPageSectionIdx(pIdx);
+    const secSuffix = docSections.length > 1 ? ` · Section ${secIdx + 1}` : '';
+    const effCfg = getEffectiveHfForPage(pIdx, zone);
+    if (effCfg.different_first_page && pIdx === (sectionStartPages[secIdx] ?? 0)) return `First Page ${zLabel}${secSuffix}`;
+    if (effCfg.different_odd_even) {
+      return `${(pIdx + 1) % 2 === 0 ? 'Even Page' : 'Odd Page'} ${zLabel}${secSuffix}`;
     }
-    return zLabel;
+    return `${zLabel}${secSuffix}`;
+  }
+
+  function isPageBandLinkedToPrev(pIdx: number, zone: 'header' | 'footer'): boolean {
+    const secIdx = getPageSectionIdx(pIdx);
+    if (secIdx <= 0) return false;
+    const sec = docSections[secIdx];
+    return zone === 'header' ? Boolean(sec?.link_header_prev) : Boolean(sec?.link_footer_prev);
   }
 
   function toRomanNumeral(num: number, upper: boolean): string {
@@ -2847,69 +4213,293 @@
     return upper ? out.toUpperCase() : out;
   }
 
-  function formatPageNumberValue(num: number): string {
-    if (hfConfig.page_num_format === 'roman_lower') return toRomanNumeral(num, false);
-    if (hfConfig.page_num_format === 'roman_upper') return toRomanNumeral(num, true);
+  function formatNumberByStyle(num: number, fmt: DocPageNumFormat): string {
+    if (fmt === 'roman_lower') return toRomanNumeral(num, false);
+    if (fmt === 'roman_upper') return toRomanNumeral(num, true);
     return String(num);
   }
 
-  function expandHfTokens(raw: string, pIdx: number, total: number): string {
-    if (!raw) return '';
-    const curNum = hfConfig.page_num_start + pIdx;
-    const totalNum = Math.max(curNum, hfConfig.page_num_start + total - 1);
-    const today = new Date().toLocaleDateString(dialect === 'en-GB' ? 'en-GB' : 'en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric'
+  function computePageNumberMeta(pIdx: number, total: number): {
+    num: number;
+    formatted: string;
+    totalFormatted: string;
+    format: DocPageNumFormat;
+  } {
+    let curNum = docSections[0]?.page_num_start ?? hfConfig.page_num_start ?? 1;
+    for (let p = 0; p <= pIdx; p += 1) {
+      const sIdx = getPageSectionIdx(p);
+      if (p > 0) {
+        if (sIdx > 0 && p === sectionStartPages[sIdx] && docSections[sIdx]?.page_num_start !== null && docSections[sIdx]?.page_num_start !== undefined) {
+          curNum = Number(docSections[sIdx].page_num_start);
+        } else {
+          curNum += 1;
+        }
+      }
+    }
+    const secIdx = getPageSectionIdx(pIdx);
+    const fmt: DocPageNumFormat = docSections[secIdx]?.page_num_format ?? hfConfig.page_num_format ?? 'page_x_of_y';
+    const totalNum = Math.max(curNum, total);
+    return {
+      num: curNum,
+      formatted: formatNumberByStyle(curNum, fmt),
+      totalFormatted: formatNumberByStyle(totalNum, fmt),
+      format: fmt
+    };
+  }
+
+  function insertSectionBreak(breakType: DocSectionBreakType) {
+    const newId = `sec_${Date.now().toString(36).slice(-4)}_${Math.random().toString(36).slice(2, 5)}`;
+    const insertAfter = Math.max(0, Math.min(docSections.length - 1, activeCaretSectionIdx));
+    const parentSec = docSections[insertAfter] ?? docSections[0];
+    const newSec = makeDefaultSection(
+      newId,
+      parentSec.orientation,
+      parentSec.columns,
+      { ...parentSec.header_footer },
+      breakType,
+      false
+    );
+    const nextList = [...docSections];
+    nextList.splice(insertAfter + 1, 0, newSec);
+    docSections = nextList;
+
+    const label = breakType === 'continuous' ? 'Section Break (Continuous)' : 'Section Break (Next Page)';
+    insertHtmlAtCaret(
+      `<div class="doc-section-break" data-section-id="${newId}" data-break-type="${breakType}" contenteditable="false">─── ${label} ───</div><p><br></p>`
+    );
+    activeCaretSectionIdx = insertAfter + 1;
+    refreshOutlineAndCounts();
+    scheduleSave();
+    onNotify(`Inserted ${label} (Section ${insertAfter + 2}).`);
+  }
+
+  function toggleLinkToPrevious() {
+    const zone = hfEditZone ?? 'header';
+    const secIdx = getPageSectionIdx(hfActivePageIdx);
+    if (secIdx <= 0) return;
+    const curSec = docSections[secIdx];
+    const wasLinked = zone === 'header' ? curSec.link_header_prev : curSec.link_footer_prev;
+    const prevSrcIdx = resolveLinkedSectionIdx(secIdx - 1, zone);
+    const prevHf = docSections[prevSrcIdx]?.header_footer ?? hfConfig;
+
+    docSections = docSections.map((s, idx) => {
+      if (idx !== secIdx) return s;
+      if (wasLinked) {
+        return {
+          ...s,
+          link_header_prev: zone === 'header' ? false : s.link_header_prev,
+          link_footer_prev: zone === 'footer' ? false : s.link_footer_prev,
+          header_footer: { ...prevHf }
+        };
+      }
+      return {
+        ...s,
+        link_header_prev: zone === 'header' ? true : s.link_header_prev,
+        link_footer_prev: zone === 'footer' ? true : s.link_footer_prev
+      };
     });
+    scheduleSave();
+    onNotify(
+      wasLinked
+        ? `Section ${secIdx + 1} ${zone} is now Independent.`
+        : `Section ${secIdx + 1} ${zone} linked to Previous section.`
+    );
+  }
+
+  function updateSectionNumbering(fmt: DocPageNumFormat, start: number | null) {
+    const secIdx = getPageSectionIdx(hfActivePageIdx);
+    docSections = docSections.map((s, idx) => {
+      if (idx !== secIdx) return s;
+      return {
+        ...s,
+        page_num_format: fmt,
+        page_num_start: start,
+        header_footer: {
+          ...s.header_footer,
+          page_num_format: fmt,
+          page_num_start: start ?? s.header_footer.page_num_start
+        }
+      };
+    });
+    if (secIdx === 0) {
+      hfConfig = { ...hfConfig, page_num_format: fmt, page_num_start: start ?? 1 };
+    }
+    scheduleSave();
+  }
+
+  function updateActiveSectionOrientation(orient: DocOrientation) {
+    const sIdx = Math.max(0, Math.min(docSections.length - 1, activeCaretSectionIdx));
+    docSections = docSections.map((s, idx) => (idx === sIdx ? { ...s, orientation: orient } : s));
+    if (sIdx === 0 || docSections.length <= 1) {
+      orientation = orient;
+    }
+    scheduleSave();
+    if (docSections.length > 1) {
+      onNotify(`Section ${sIdx + 1} set to ${orient === 'landscape' ? 'Landscape' : 'Portrait'}.`);
+    }
+  }
+
+  function updateActiveSectionColumns(cols: 1 | 2 | 3) {
+    const sIdx = Math.max(0, Math.min(docSections.length - 1, activeCaretSectionIdx));
+    docSections = docSections.map((s, idx) => (idx === sIdx ? { ...s, columns: cols } : s));
+    if (sIdx === 0 || docSections.length <= 1) {
+      columns = cols;
+    }
+    scheduleSave();
+    if (docSections.length > 1) {
+      onNotify(`Section ${sIdx + 1} set to ${cols} column${cols > 1 ? 's' : ''}.`);
+    }
+  }
+
+  function expandHfTokensHtml(rawHtml: string, pIdx: number, total: number, bandCfg: DocHeaderFooter): string {
+    const clean = sanitizeHfSlotHtml(rawHtml || '');
+    if (!clean) return '';
+    const pnMeta = computePageNumberMeta(pIdx, total);
+    const loc = dialect === 'en-GB' ? 'en-GB' : 'en-US';
+    const now = new Date();
+    const today = now.toLocaleDateString(loc, { year: 'numeric', month: 'short', day: 'numeric' });
+    const timeStr = now.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' });
+    const safeTitle = escapeHtml(docTitle.trim() || 'Untitled Document');
+    const safeAuthor = escapeHtml((bandCfg.author || '').trim() || 'Author');
+    const safeWc = String(liveWordCount);
+    const pgHead = pageHeadingMap[pIdx] || pageHeadingMap[pageHeadingMap.length - 1] || { h1: '', h2: '' };
+    const safeChapter = escapeHtml(pgHead.h1 || docTitle.trim() || 'Untitled Document');
+    const safeHeading = escapeHtml(pgHead.h2 || pgHead.h1 || docTitle.trim() || 'Untitled Document');
+
+    return clean
+      .split(/(<[^>]+>)/g)
+      .map((seg) => {
+        if (seg.startsWith('<') && seg.endsWith('>')) return seg;
+        return seg
+          .replace(/\{page\}/gi, escapeHtml(pnMeta.formatted))
+          .replace(/\{pages\}/gi, escapeHtml(pnMeta.totalFormatted))
+          .replace(/\{date\}/gi, escapeHtml(today))
+          .replace(/\{time\}/gi, escapeHtml(timeStr))
+          .replace(/\{title\}/gi, safeTitle)
+          .replace(/\{author\}/gi, safeAuthor)
+          .replace(/\{wordcount\}/gi, safeWc)
+          .replace(/\{chapter\}/gi, safeChapter)
+          .replace(/\{heading\}/gi, safeHeading);
+      })
+      .join('');
+  }
+
+  function stripHtmlPlain(raw: string): string {
+    if (!raw) return '';
     return raw
-      .replace(/\{page\}/gi, formatPageNumberValue(curNum))
-      .replace(/\{pages\}/gi, formatPageNumberValue(totalNum))
-      .replace(/\{date\}/gi, today)
-      .replace(/\{title\}/gi, docTitle.trim() || 'Untitled Document');
+      .replace(/<\s*(?:br|\/div|\/p)\s*\/?\s*>/gi, ' ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   function getRenderedHfSlots(zone: 'header' | 'footer', pIdx: number, total: number): { left: string; center: string; right: string } {
-    const variant = getHfVariantForPage(pIdx);
-    const rawL = hfConfig[getHfKey(zone, variant, 'left')] || '';
-    const rawC = hfConfig[getHfKey(zone, variant, 'center')] || '';
-    const rawR = hfConfig[getHfKey(zone, variant, 'right')] || '';
-    let left = expandHfTokens(rawL, pIdx, total);
-    let center = expandHfTokens(rawC, pIdx, total);
-    let right = expandHfTokens(rawR, pIdx, total);
+    const bandCfg = getEffectiveHfForPage(pIdx, zone);
+    const secIdx = getPageSectionIdx(pIdx);
+    const secFirstPage = sectionStartPages[secIdx] ?? 0;
+    const variant: HfVariant =
+      bandCfg.different_first_page && pIdx === secFirstPage
+        ? 'first'
+        : bandCfg.different_odd_even && (pIdx + 1) % 2 === 0
+          ? 'even'
+          : 'default';
+    const rawL = bandCfg[getHfKey(zone, variant, 'left')] || '';
+    const rawC = bandCfg[getHfKey(zone, variant, 'center')] || '';
+    const rawR = bandCfg[getHfKey(zone, variant, 'right')] || '';
+    let left = expandHfTokensHtml(rawL, pIdx, total, bandCfg);
+    let center = expandHfTokensHtml(rawC, pIdx, total, bandCfg);
+    let right = expandHfTokensHtml(rawR, pIdx, total, bandCfg);
 
-    const suppressAutoOnFirst = hfConfig.different_first_page && pIdx === 0;
+    const suppressAutoOnFirst = bandCfg.different_first_page && pIdx === secFirstPage;
     const hasExplicitPn = /\{page\}/i.test(`${rawL} ${rawC} ${rawR}`);
-    if (hfConfig.show_page_numbers && hfConfig.page_num_position === zone && !suppressAutoOnFirst && !hasExplicitPn) {
-      const curNum = hfConfig.page_num_start + pIdx;
-      const totalNum = Math.max(curNum, hfConfig.page_num_start + total - 1);
-      const pnStr =
-        hfConfig.page_num_format === 'page_x_of_y'
-          ? `Page ${formatPageNumberValue(curNum)} of ${formatPageNumberValue(totalNum)}`
-          : formatPageNumberValue(curNum);
-      if (hfConfig.page_num_align === 'left') {
-        left = left ? `${left}  ${pnStr}` : pnStr;
-      } else if (hfConfig.page_num_align === 'center') {
-        center = center ? `${center}  ${pnStr}` : pnStr;
+    if (bandCfg.show_page_numbers && bandCfg.page_num_position === zone && !suppressAutoOnFirst && !hasExplicitPn) {
+      const pnMeta = computePageNumberMeta(pIdx, total);
+      const pnStr = escapeHtml(
+        pnMeta.format === 'page_x_of_y'
+          ? `Page ${pnMeta.formatted} of ${pnMeta.totalFormatted}`
+          : pnMeta.formatted
+      );
+      if (bandCfg.page_num_align === 'left') {
+        left = left ? `${left}&nbsp;&nbsp;${pnStr}` : pnStr;
+      } else if (bandCfg.page_num_align === 'center') {
+        center = center ? `${center}&nbsp;&nbsp;${pnStr}` : pnStr;
       } else {
-        right = right ? `${right}  ${pnStr}` : pnStr;
+        right = right ? `${right}&nbsp;&nbsp;${pnStr}` : pnStr;
       }
     }
     return { left, center, right };
   }
 
-  function updateHfConfig(patch: Partial<DocHeaderFooter>) {
-    hfConfig = { ...hfConfig, ...patch };
-    showPageNumbers = hfConfig.show_page_numbers;
-    headerText = hfConfig.header_left || hfConfig.header_center || hfConfig.header_right || '';
-    footerText = hfConfig.footer_left || hfConfig.footer_center || hfConfig.footer_right || '';
+  function getHfBandInlineStyle(zone: 'header' | 'footer', bandCfg: DocHeaderFooter = hfConfig): string {
+    const ff = sanitizeHfFontFamily(bandCfg.font_family);
+    const col = sanitizeCssColor(bandCfg.text_color, '');
+    const tint = sanitizeCssColor(zone === 'header' ? bandCfg.header_bg_tint : bandCfg.footer_bg_tint, '');
+    const parts = [
+      `font-size:${bandCfg.font_size_pt}pt`,
+      `font-weight:${bandCfg.bold ? 700 : 400}`,
+      `font-style:${bandCfg.italic ? 'italic' : 'normal'}`
+    ];
+    if (ff) parts.push(`font-family:'${ff}', system-ui, sans-serif`);
+    if (col && col !== 'transparent') parts.push(`color:${col}`);
+    if (tint && tint !== 'transparent') parts.push(`background:${tint}`);
+    return parts.join('; ') + ';';
+  }
+
+  function getHfEditBandHeightPx(zone: 'header' | 'footer', bandCfg: DocHeaderFooter = hfConfig): number {
+    const edgeIn = zone === 'header' ? bandCfg.header_from_top_in : bandCfg.footer_from_bottom_in;
+    const edgePx = Math.round(edgeIn * SCREEN_DPI);
+    const logoUrl = zone === 'header' ? bandCfg.header_logo_url : bandCfg.footer_logo_url;
+    const logoH = zone === 'header' ? bandCfg.header_logo_height_px || 32 : bandCfg.footer_logo_height_px || 24;
+    const marginBase = zone === 'header' ? paperMarginPx.top : paperMarginPx.bottom;
+    const contentFloor = edgePx + Math.max(36, logoUrl ? logoH + 14 : 36);
+    return Math.max(60, marginBase, contentFloor);
+  }
+
+  function updateHfConfig(patch: Partial<DocHeaderFooter>, targetPageIdx = hfActivePageIdx, targetZone: 'header' | 'footer' = hfEditZone ?? 'header') {
+    const secIdx = getPageSectionIdx(targetPageIdx);
+    const srcIdx = resolveLinkedSectionIdx(secIdx, targetZone);
+    const curTarget = docSections[srcIdx]?.header_footer ?? hfConfig;
+    const nextCfg: DocHeaderFooter = { ...curTarget, ...patch };
+
+    docSections = docSections.map((s, idx) =>
+      idx === srcIdx
+        ? {
+            ...s,
+            page_num_format: patch.page_num_format ?? s.page_num_format,
+            page_num_start: idx === 0 && patch.page_num_start !== undefined ? patch.page_num_start : s.page_num_start,
+            header_footer: nextCfg
+          }
+        : s
+    );
+    if (srcIdx === 0) {
+      hfConfig = nextCfg;
+      showPageNumbers = hfConfig.show_page_numbers;
+      headerText =
+        stripHtmlPlain(hfConfig.header_left) ||
+        stripHtmlPlain(hfConfig.header_center) ||
+        stripHtmlPlain(hfConfig.header_right) ||
+        '';
+      footerText =
+        stripHtmlPlain(hfConfig.footer_left) ||
+        stripHtmlPlain(hfConfig.footer_center) ||
+        stripHtmlPlain(hfConfig.footer_right) ||
+        '';
+    }
     scheduleSave();
   }
 
   function updateHfSlotText(zone: 'header' | 'footer', pIdx: number, slot: HfSlot, value: string) {
-    const variant = getHfVariantForPage(pIdx);
+    const bandCfg = getEffectiveHfForPage(pIdx, zone);
+    const secIdx = getPageSectionIdx(pIdx);
+    const secFirstPage = sectionStartPages[secIdx] ?? 0;
+    const variant: HfVariant =
+      bandCfg.different_first_page && pIdx === secFirstPage
+        ? 'first'
+        : bandCfg.different_odd_even && (pIdx + 1) % 2 === 0
+          ? 'even'
+          : 'default';
     const key = getHfKey(zone, variant, slot);
-    updateHfConfig({ [key]: value } as Partial<DocHeaderFooter>);
+    updateHfConfig({ [key]: sanitizeHfSlotHtml(value) } as Partial<DocHeaderFooter>, pIdx, zone);
   }
 
   async function enterHeaderFooterMode(zone: 'header' | 'footer', pIdx = 0, slot: HfSlot = 'left') {
@@ -2918,114 +4508,310 @@
     hfActivePageIdx = clampedPage;
     hfActiveSlot = slot;
     await tick();
-    const sel = `input[data-hf-input="${clampedPage}-${zone}-${slot}"]`;
-    const el = paperStageEl?.querySelector<HTMLInputElement>(sel);
+    const sel = `[data-hf-slot="${clampedPage}-${zone}-${slot}"]`;
+    const el = paperStageEl?.querySelector<HTMLElement>(sel);
     el?.focus();
-    el?.select();
   }
 
   function exitHeaderFooterMode() {
     if (hfEditZone === null) return;
     hfEditZone = null;
+    hfDragReadout = null;
     scheduleSave();
     void tick().then(() => editorEl?.focus());
   }
 
-  function insertHfQuickField(token: '{page}' | '{pages}' | '{date}' | '{title}') {
+  function getActiveHfSlotEl(): HTMLElement | null {
     const zone = hfEditZone ?? 'header';
-    const variant = getHfVariantForPage(hfActivePageIdx);
-    const key = getHfKey(zone, variant, hfActiveSlot);
-    const cur = hfConfig[key] || '';
-    const next = cur && !cur.endsWith(' ') ? `${cur} ${token}` : `${cur}${token}`;
-    updateHfConfig({ [key]: next } as Partial<DocHeaderFooter>);
-    void tick().then(() => {
-      const sel = `input[data-hf-input="${hfActivePageIdx}-${zone}-${hfActiveSlot}"]`;
-      const el = paperStageEl?.querySelector<HTMLInputElement>(sel);
-      if (el) {
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
+    const sel = `[data-hf-slot="${hfActivePageIdx}-${zone}-${hfActiveSlot}"]`;
+    return paperStageEl?.querySelector<HTMLElement>(sel) ?? null;
+  }
+
+  function execHfInline(
+    cmd: 'bold' | 'italic' | 'underline' | 'foreColor' | 'fontName' | 'fontSizePt',
+    value?: string
+  ) {
+    const zone = hfEditZone ?? 'header';
+    const slotEl = getActiveHfSlotEl();
+    const sel = window.getSelection();
+    const hasSelInSlot =
+      Boolean(slotEl && sel && sel.rangeCount > 0 && !sel.isCollapsed && slotEl.contains(sel.anchorNode));
+
+    if (hasSelInSlot && slotEl && sel) {
+      if (cmd === 'fontSizePt' && value) {
+        const range = sel.getRangeAt(0);
+        const span = document.createElement('span');
+        span.style.fontSize = `${Math.max(7, Math.min(28, Number(value) || 10))}pt`;
+        try {
+          span.appendChild(range.extractContents());
+          range.insertNode(span);
+        } catch {
+          // ignore cross-node split
+        }
+      } else {
+        try {
+          document.execCommand(cmd, false, value);
+        } catch {
+          // ignore unsupported browser command
+        }
       }
+      const clean = sanitizeHfSlotHtml(slotEl.innerHTML);
+      updateHfSlotText(zone, hfActivePageIdx, hfActiveSlot, clean);
+      return;
+    }
+
+    // No text highlighted -> apply cleanly at band level for the active section
+    const activeBand = getEffectiveHfForPage(hfActivePageIdx, zone);
+    if (cmd === 'bold') {
+      updateHfConfig({ bold: !activeBand.bold }, hfActivePageIdx, zone);
+    } else if (cmd === 'italic') {
+      updateHfConfig({ italic: !activeBand.italic }, hfActivePageIdx, zone);
+    } else if (cmd === 'underline' && slotEl) {
+      slotEl.focus();
+      try {
+        document.execCommand('underline', false);
+      } catch {
+        // ignore
+      }
+    } else if (cmd === 'foreColor' && value) {
+      const safeCol = sanitizeCssColor(value, '');
+      if (safeCol && safeCol !== 'transparent') updateHfConfig({ text_color: safeCol }, hfActivePageIdx, zone);
+    } else if (cmd === 'fontName' && value) {
+      const safeFf = sanitizeHfFontFamily(value);
+      if (safeFf) updateHfConfig({ font_family: safeFf }, hfActivePageIdx, zone);
+    } else if (cmd === 'fontSizePt' && value) {
+      updateHfConfig({ font_size_pt: Math.max(7, Math.min(18, Number(value) || 10)) }, hfActivePageIdx, zone);
+    }
+  }
+
+  function insertHfQuickField(token: HfFieldToken) {
+    const zone = hfEditZone ?? 'header';
+    const bandCfg = getEffectiveHfForPage(hfActivePageIdx, zone);
+    const secIdx = getPageSectionIdx(hfActivePageIdx);
+    const secFirstPage = sectionStartPages[secIdx] ?? 0;
+    const variant: HfVariant =
+      bandCfg.different_first_page && hfActivePageIdx === secFirstPage
+        ? 'first'
+        : bandCfg.different_odd_even && (hfActivePageIdx + 1) % 2 === 0
+          ? 'even'
+          : 'default';
+    const key = getHfKey(zone, variant, hfActiveSlot);
+    const slotEl = getActiveHfSlotEl();
+    const sel = window.getSelection();
+    if (slotEl && sel && sel.rangeCount > 0 && slotEl.contains(sel.anchorNode)) {
+      try {
+        document.execCommand('insertText', false, token);
+        const clean = sanitizeHfSlotHtml(slotEl.innerHTML);
+        updateHfSlotText(zone, hfActivePageIdx, hfActiveSlot, clean);
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const cur = bandCfg[key] || '';
+    const next = cur && !cur.endsWith(' ') && !cur.endsWith('>') ? `${cur} ${token}` : `${cur}${token}`;
+    updateHfConfig({ [key]: sanitizeHfSlotHtml(next) } as Partial<DocHeaderFooter>, hfActivePageIdx, zone);
+    void tick().then(() => {
+      getActiveHfSlotEl()?.focus();
     });
   }
 
-  function applyHeaderPreset(preset: 'blank' | 'three_col' | 'running_rule' | 'title_date' | 'clear') {
-    const v = getHfVariantForPage(hfActivePageIdx);
-    const kL = getHfKey('header', v, 'left');
-    const kC = getHfKey('header', v, 'center');
-    const kR = getHfKey('header', v, 'right');
-    if (preset === 'clear') {
-      updateHfConfig({ [kL]: '', [kC]: '', [kR]: '', header_border: false } as Partial<DocHeaderFooter>);
-    } else if (preset === 'blank') {
-      updateHfConfig({ [kL]: '{title}', [kC]: '', [kR]: '' } as Partial<DocHeaderFooter>);
-    } else if (preset === 'three_col') {
-      updateHfConfig({ [kL]: '{title}', [kC]: 'Draft', [kR]: '{date}' } as Partial<DocHeaderFooter>);
-    } else if (preset === 'running_rule') {
-      updateHfConfig({ [kL]: '{title}', [kC]: '', [kR]: '{date}', header_border: true } as Partial<DocHeaderFooter>);
-    } else if (preset === 'title_date') {
-      updateHfConfig({ [kL]: '{title}', [kC]: '', [kR]: '{date}' } as Partial<DocHeaderFooter>);
-    }
-    void enterHeaderFooterMode('header', hfActivePageIdx, 'left');
-  }
+  function applyHfVisualTemplate(tpl: HfVisualTemplate) {
+    const zone = hfEditZone ?? 'header';
+    const bandCfg = getEffectiveHfForPage(hfActivePageIdx, zone);
+    const secIdx = getPageSectionIdx(hfActivePageIdx);
+    const secFirstPage = sectionStartPages[secIdx] ?? 0;
+    const v: HfVariant =
+      bandCfg.different_first_page && hfActivePageIdx === secFirstPage
+        ? 'first'
+        : bandCfg.different_odd_even && (hfActivePageIdx + 1) % 2 === 0
+          ? 'even'
+          : 'default';
+    const hL = getHfKey('header', v, 'left');
+    const hC = getHfKey('header', v, 'center');
+    const hR = getHfKey('header', v, 'right');
+    const fL = getHfKey('footer', v, 'left');
+    const fC = getHfKey('footer', v, 'center');
+    const fR = getHfKey('footer', v, 'right');
 
-  function applyFooterPreset(preset: 'blank' | 'three_col' | 'page_x_of_y' | 'confidential' | 'clear') {
-    const v = getHfVariantForPage(hfActivePageIdx);
-    const kL = getHfKey('footer', v, 'left');
-    const kC = getHfKey('footer', v, 'center');
-    const kR = getHfKey('footer', v, 'right');
-    if (preset === 'clear') {
-      updateHfConfig({ [kL]: '', [kC]: '', [kR]: '', footer_border: false, show_page_numbers: false } as Partial<DocHeaderFooter>);
-    } else if (preset === 'blank') {
-      updateHfConfig({ [kL]: '', [kC]: '', [kR]: '' } as Partial<DocHeaderFooter>);
-    } else if (preset === 'three_col') {
-      updateHfConfig({ [kL]: '{title}', [kC]: '{date}', [kR]: 'Page {page} of {pages}', show_page_numbers: true } as Partial<DocHeaderFooter>);
-    } else if (preset === 'page_x_of_y') {
+    if (tpl === 'clear') {
+      if (zone === 'header') {
+        updateHfConfig({
+          [hL]: '',
+          [hC]: '',
+          [hR]: '',
+          header_border: false,
+          header_bg_tint: '',
+          header_logo_url: ''
+        } as Partial<DocHeaderFooter>);
+      } else {
+        updateHfConfig({
+          [fL]: '',
+          [fC]: '',
+          [fR]: '',
+          footer_border: false,
+          footer_bg_tint: '',
+          footer_logo_url: '',
+          show_page_numbers: false
+        } as Partial<DocHeaderFooter>);
+      }
+      return;
+    }
+
+    if (tpl === 'letterhead') {
       updateHfConfig({
-        [kL]: '',
-        [kC]: '',
-        [kR]: '',
+        [hL]: '<b><span style="font-size: 13pt">{title}</span></b><br /><span style="color: #64748b; font-size: 9pt">{author} · {date}</span>',
+        [hC]: '',
+        [hR]: '<span style="color: #64748b; font-size: 9pt">Page {page} of {pages}</span>',
+        header_border: true,
+        header_bg_tint: '',
+        header_logo_align: 'left',
+        header_from_top_in: 0.3,
+        show_page_numbers: false
+      } as Partial<DocHeaderFooter>);
+      void enterHeaderFooterMode('header', hfActivePageIdx, 'left');
+      return;
+    }
+
+    if (tpl === 'academic') {
+      updateHfConfig({
+        [hL]: '<i>{chapter}</i>',
+        [hC]: '',
+        [hR]: '{page}',
+        [fL]: '',
+        [fC]: '',
+        [fR]: '',
+        header_border: true,
+        footer_border: false,
+        header_bg_tint: '',
+        footer_bg_tint: '',
+        show_page_numbers: false,
+        page_num_format: 'plain'
+      } as Partial<DocHeaderFooter>);
+      void enterHeaderFooterMode('header', hfActivePageIdx, 'left');
+      return;
+    }
+
+    if (tpl === 'executive') {
+      updateHfConfig({
+        [hL]: '<b>{title}</b>',
+        [hC]: '',
+        [hR]: '{date}',
+        [fL]: '{author}',
+        [fC]: '',
+        [fR]: 'Page {page} of {pages}',
+        header_border: false,
+        footer_border: false,
+        header_bg_tint: '#e2e8f0',
+        footer_bg_tint: '#e2e8f0',
         show_page_numbers: true,
         page_num_position: 'footer',
         page_num_align: 'right',
         page_num_format: 'page_x_of_y'
       } as Partial<DocHeaderFooter>);
-    } else if (preset === 'confidential') {
-      updateHfConfig({
-        [kL]: 'Confidential',
-        [kC]: '',
-        [kR]: 'Page {page} of {pages}',
-        footer_border: true,
-        show_page_numbers: true
-      } as Partial<DocHeaderFooter>);
+      void enterHeaderFooterMode('header', hfActivePageIdx, 'left');
+      return;
     }
-    void enterHeaderFooterMode('footer', hfActivePageIdx, 'left');
+
+    if (tpl === 'minimal') {
+      updateHfConfig({
+        [hL]: '',
+        [hC]: '<span style="color: #64748b">{title}</span>',
+        [hR]: '',
+        [fL]: '',
+        [fC]: '{page}',
+        [fR]: '',
+        header_border: false,
+        footer_border: false,
+        header_bg_tint: '',
+        footer_bg_tint: '',
+        show_page_numbers: false
+      } as Partial<DocHeaderFooter>);
+      void enterHeaderFooterMode(zone, hfActivePageIdx, 'center');
+    }
+  }
+
+  async function handleUploadHfLogo(e: Event) {
+    const inp = e.currentTarget as HTMLInputElement;
+    const file = inp.files?.[0];
+    inp.value = '';
+    if (!file) return;
+    try {
+      const res = await uploadDocumentMedia(file);
+      if (!isSafeLocalImgSrc(res.media.url)) return;
+      const zone = hfEditZone ?? 'header';
+      if (zone === 'header') {
+        updateHfConfig({ header_logo_url: res.media.url });
+      } else {
+        updateHfConfig({ footer_logo_url: res.media.url });
+      }
+      onNotify(`Inserted ${zone} logo.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Logo upload failed.');
+    }
+  }
+
+  function startHfEdgeDrag(e: PointerEvent, zone: 'header' | 'footer') {
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const targetPage = hfActivePageIdx;
+    const bandCfg = getEffectiveHfForPage(targetPage, zone);
+    const startIn = zone === 'header' ? bandCfg.header_from_top_in : bandCfg.footer_from_bottom_in;
+    const scale = Math.max(0.25, zoom / 100);
+    hfDragReadout = { zone, inches: startIn };
+
+    function onMove(ev: PointerEvent) {
+      const deltaPx = (ev.clientY - startY) / scale;
+      const deltaIn = (zone === 'header' ? deltaPx : -deltaPx) / SCREEN_DPI;
+      const clamped = Math.round(Math.max(0.15, Math.min(1.8, startIn + deltaIn)) * 100) / 100;
+      hfDragReadout = { zone, inches: clamped };
+      if (zone === 'header') {
+        updateHfConfig({ header_from_top_in: clamped }, targetPage, 'header');
+      } else {
+        updateHfConfig({ footer_from_bottom_in: clamped }, targetPage, 'footer');
+      }
+    }
+
+    function onUp() {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      hfDragReadout = null;
+      scheduleSave();
+    }
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   }
 
   function detectHfHitFromPointer(e: MouseEvent): { zone: 'header' | 'footer'; pageIdx: number; slot: HfSlot } | null {
     if (!paperStageEl) return null;
-    const rect = paperStageEl.getBoundingClientRect();
     const scale = Math.max(0.25, zoom / 100);
-    const stageX = (e.clientX - rect.left) / scale;
-    const stageY = (e.clientY - rect.top) / scale;
-    const isSideBySide = viewLayout === 'side_by_side' && pageCount > 1;
-    const colStride = paperWidthPx + PAGE_GAP_PX;
-    const rowStride = paperMinHeightPx + PAGE_GAP_PX;
-    const colIdx = isSideBySide ? Math.max(0, Math.min(1, Math.floor(stageX / colStride))) : 0;
-    const rowIdx = Math.max(0, Math.floor(stageY / rowStride));
-    const pageIdx = isSideBySide ? rowIdx * 2 + colIdx : rowIdx;
-    if (pageIdx < 0 || pageIdx >= pageCount) return null;
-
-    const localX = isSideBySide ? stageX - colIdx * colStride : stageX;
-    const localY = stageY - rowIdx * rowStride;
-    if (localX < 0 || localX > paperWidthPx || localY < 0 || localY > paperMinHeightPx) return null;
-
-    const innerW = Math.max(60, paperWidthPx - paperMarginPx.left - paperMarginPx.right);
-    const relX = (localX - paperMarginPx.left) / innerW;
-    const slot: HfSlot = relX > 0.66 ? 'right' : relX > 0.33 ? 'center' : 'left';
-    const topBandH = Math.max(46, paperMarginPx.top - 4);
-    const botBandH = Math.max(46, paperMarginPx.bottom - 4);
-
-    if (localY <= topBandH) return { zone: 'header', pageIdx, slot };
-    if (localY >= paperMinHeightPx - botBandH) return { zone: 'footer', pageIdx, slot };
+    const sheets = Array.from(paperStageEl.querySelectorAll<HTMLElement>('.paper-sheet'));
+    for (let pageIdx = 0; pageIdx < sheets.length; pageIdx++) {
+      const sRect = sheets[pageIdx].getBoundingClientRect();
+      if (
+        e.clientX >= sRect.left &&
+        e.clientX <= sRect.right &&
+        e.clientY >= sRect.top &&
+        e.clientY <= sRect.bottom
+      ) {
+        const localX = (e.clientX - sRect.left) / scale;
+        const localY = (e.clientY - sRect.top) / scale;
+        const sheetW = sRect.width / scale;
+        const sheetH = sRect.height / scale;
+        const innerW = Math.max(60, sheetW - paperMarginPx.left - paperMarginPx.right);
+        const relX = (localX - paperMarginPx.left) / innerW;
+        const slot: HfSlot = relX > 0.66 ? 'right' : relX > 0.33 ? 'center' : 'left';
+        const topBandH = Math.max(46, paperMarginPx.top - 4);
+        const botBandH = Math.max(46, paperMarginPx.bottom - 4);
+        if (localY <= topBandH) return { zone: 'header', pageIdx, slot };
+        if (localY >= sheetH - botBandH) return { zone: 'footer', pageIdx, slot };
+        return null;
+      }
+    }
     return null;
   }
 
@@ -3094,15 +4880,64 @@
     }
   }
 
+  function preparePrintSheet() {
+    if (!editorEl) return;
+    refreshOutlineAndCounts();
+    const cleanHtml = sanitizeDocumentHtml(editorEl.innerHTML);
+    const tmp = document.createElement('div');
+    tmp.innerHTML = cleanHtml;
+
+    const buckets: Array<{ secIdx: number; breakBefore: boolean; parts: string[] }> = [
+      { secIdx: 0, breakBefore: false, parts: [] }
+    ];
+    let curSecIdx = 0;
+
+    for (const node of Array.from(tmp.childNodes)) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node as HTMLElement;
+        if (el.classList.contains('doc-section-break')) {
+          const sid = (el.getAttribute('data-section-id') || '').trim();
+          const bt = el.getAttribute('data-break-type') === 'continuous' ? 'continuous' : 'next_page';
+          const foundIdx = docSections.findIndex((s) => s.id === sid);
+          curSecIdx = foundIdx >= 0 ? foundIdx : Math.min(docSections.length - 1, curSecIdx + 1);
+          buckets.push({ secIdx: curSecIdx, breakBefore: bt === 'next_page', parts: [] });
+          continue;
+        }
+        buckets[buckets.length - 1].parts.push(el.outerHTML);
+      } else if (node.nodeType === Node.TEXT_NODE && (node.textContent || '').trim()) {
+        buckets[buckets.length - 1].parts.push(`<p>${escapeHtml(node.textContent || '')}</p>`);
+      }
+    }
+
+    printSections = buckets.map((b, bi) => {
+      const sec = docSections[b.secIdx] ?? docSections[0];
+      const pIdx = sectionStartPages[b.secIdx] ?? bi;
+      return {
+        id: `${sec?.id || 'sec'}_${bi}`,
+        orientation: sec?.orientation ?? orientation,
+        columns: sec?.columns ?? columns,
+        breakBefore: b.breakBefore,
+        headerHtml: getRenderedHfSlots('header', pIdx, Math.max(pageCount, buckets.length)),
+        footerHtml: getRenderedHfSlots('footer', pIdx, Math.max(pageCount, buckets.length)),
+        hdrCfg: getEffectiveHfForPage(pIdx, 'header'),
+        ftrCfg: getEffectiveHfForPage(pIdx, 'footer'),
+        bodyHtml: b.parts.join('\n')
+      };
+    });
+  }
+
   async function handleExport(fmt: DocExportFormat | 'pdf') {
     await persistActiveDocument();
     if (fmt === 'pdf') {
+      preparePrintSheet();
+      await tick();
       window.print();
       return;
     }
     if (activeDocId === null) return;
+    const trackMode = markupView === 'all' && trackedChangeCount > 0 ? 'markup' : 'accept';
     const a = document.createElement('a');
-    a.href = getDocumentExportUrl(activeDocId, fmt);
+    a.href = getDocumentExportUrl(activeDocId, fmt, trackMode);
     a.download = `${docTitle || 'document'}.${fmt}`;
     document.body.appendChild(a);
     a.click();
@@ -3243,22 +5078,176 @@
     onAskAi(`Polish this ${dialect} excerpt from "${docTitle}" while preserving my voice:\n\n${snippet}`);
   }
 
-  function updateSelectedImageWidth(pct: number) {
-    if (!selectedImgToolbar) return;
-    selectedImgToolbar.img.style.width = `${pct}%`;
-    scheduleSave();
+  function parseImgCrop(img: HTMLImageElement): CropInsets {
+    const raw = (img.getAttribute('data-crop') || '').trim();
+    const parts = raw.split(',').map((x) => Number(x));
+    if (parts.length === 4 && parts.every((v) => Number.isFinite(v))) {
+      return {
+        top: Math.max(0, Math.min(45, Math.round(parts[0]))),
+        right: Math.max(0, Math.min(45, Math.round(parts[1]))),
+        bottom: Math.max(0, Math.min(45, Math.round(parts[2]))),
+        left: Math.max(0, Math.min(45, Math.round(parts[3])))
+      };
+    }
+    return { top: 0, right: 0, bottom: 0, left: 0 };
   }
 
-  function updateSelectedImageAlign(align: 'left' | 'center' | 'right') {
+  function parseImgWidthPct(img: HTMLImageElement): number {
+    const dw = Number(img.getAttribute('data-w'));
+    if (Number.isFinite(dw) && dw >= 10 && dw <= 100) return Math.round(dw);
+    const m = (img.style.width || '').match(/(\d+)%/);
+    if (m) return Math.max(10, Math.min(100, Number(m[1])));
+    return 70;
+  }
+
+  function selectImageElement(img: HTMLImageElement) {
+    const figure = (img.closest('figure') as HTMLElement) || img;
+    const r = img.getBoundingClientRect();
+    const rawWrap = (figure.getAttribute('data-wrap') || 'top_bottom').toLowerCase();
+    const wrap: ImageWrapMode =
+      rawWrap === 'inline' || rawWrap === 'square_left' || rawWrap === 'square_right' || rawWrap === 'top_bottom'
+        ? rawWrap
+        : 'top_bottom';
+    selectedImgToolbar = {
+      figure,
+      img,
+      x: Math.max(14, Math.min(window.innerWidth - 490, r.left)),
+      y: r.top > 110 ? r.top - 46 : Math.min(window.innerHeight - 54, r.bottom + 10),
+      rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+      wrap,
+      widthPct: parseImgWidthPct(img),
+      crop: parseImgCrop(img)
+    };
+  }
+
+  function refreshSelectedImgOverlay() {
+    if (!selectedImgToolbar || !editorEl?.contains(selectedImgToolbar.img)) {
+      selectedImgToolbar = null;
+      return;
+    }
+    selectImageElement(selectedImgToolbar.img);
+  }
+
+  function ensureFigureForSelectedImage(): HTMLElement | null {
+    if (!selectedImgToolbar) return null;
+    const img = selectedImgToolbar.img;
+    let fig = img.closest('figure') as HTMLElement | null;
+    if (!fig) {
+      fig = document.createElement('figure');
+      fig.setAttribute('data-wrap', 'top_bottom');
+      fig.setAttribute('data-align', 'center');
+      fig.style.textAlign = 'center';
+      img.parentNode?.insertBefore(fig, img);
+      fig.appendChild(img);
+    }
+    return fig;
+  }
+
+  function updateSelectedImageWidth(pct: number) {
     if (!selectedImgToolbar) return;
-    selectedImgToolbar.figure.style.textAlign = align;
+    const clamped = Math.max(12, Math.min(100, Math.round(pct)));
+    const fig = ensureFigureForSelectedImage();
+    selectedImgToolbar.img.setAttribute('data-w', String(clamped));
+    if (fig && (selectedImgToolbar.wrap === 'square_left' || selectedImgToolbar.wrap === 'square_right' || selectedImgToolbar.wrap === 'inline')) {
+      fig.style.width = `${clamped}%`;
+      selectedImgToolbar.img.style.width = '100%';
+    } else {
+      if (fig) fig.style.removeProperty('width');
+      selectedImgToolbar.img.style.width = `${clamped}%`;
+    }
     scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function updateSelectedImageWrap(mode: ImageWrapMode) {
+    if (!selectedImgToolbar) return;
+    const fig = ensureFigureForSelectedImage();
+    if (!fig) return;
+    const curW = parseImgWidthPct(selectedImgToolbar.img);
+    const nextW = (mode === 'square_left' || mode === 'square_right' || mode === 'inline') && curW > 68 ? 45 : curW;
+    fig.setAttribute('data-wrap', mode);
+    if (mode === 'square_left') {
+      fig.setAttribute('data-align', 'left');
+      fig.style.textAlign = 'left';
+      fig.style.width = `${nextW}%`;
+      selectedImgToolbar.img.setAttribute('data-w', String(nextW));
+      selectedImgToolbar.img.style.width = '100%';
+    } else if (mode === 'square_right') {
+      fig.setAttribute('data-align', 'right');
+      fig.style.textAlign = 'right';
+      fig.style.width = `${nextW}%`;
+      selectedImgToolbar.img.setAttribute('data-w', String(nextW));
+      selectedImgToolbar.img.style.width = '100%';
+    } else if (mode === 'inline') {
+      fig.setAttribute('data-align', 'left');
+      fig.style.textAlign = 'left';
+      fig.style.width = `${nextW}%`;
+      selectedImgToolbar.img.setAttribute('data-w', String(nextW));
+      selectedImgToolbar.img.style.width = '100%';
+    } else {
+      fig.setAttribute('data-align', 'center');
+      fig.style.textAlign = 'center';
+      fig.style.removeProperty('width');
+      selectedImgToolbar.img.setAttribute('data-w', String(curW));
+      selectedImgToolbar.img.style.width = `${curW}%`;
+    }
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function startImageCornerResize(corner: 'nw' | 'ne' | 'sw' | 'se', e: PointerEvent) {
+    if (!selectedImgToolbar || !editorEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const img = selectedImgToolbar.img;
+    const startX = e.clientX;
+    const startRectW = img.getBoundingClientRect().width;
+    const usablePx = Math.max(120, (paperWidthPx - paperMarginPx.left - paperMarginPx.right) * Math.max(0.25, zoom / 100));
+    const sign = corner === 'nw' || corner === 'sw' ? -1 : 1;
+
+    function onMove(ev: PointerEvent) {
+      const dx = (ev.clientX - startX) * sign;
+      const nextPx = Math.max(48, Math.min(usablePx, startRectW + dx));
+      const nextPct = Math.max(12, Math.min(100, Math.round((nextPx / usablePx) * 100)));
+      imgResizePctBadge = nextPct;
+      updateSelectedImageWidth(nextPct);
+    }
+
+    function onUp() {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      imgResizePctBadge = null;
+      refreshSelectedImgOverlay();
+    }
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function applyCropToSelectedImage(crop: CropInsets) {
+    if (!selectedImgToolbar) return;
+    const img = selectedImgToolbar.img;
+    const { top, right, bottom, left } = crop;
+    if (top === 0 && right === 0 && bottom === 0 && left === 0) {
+      img.removeAttribute('data-crop');
+      img.style.removeProperty('clip-path');
+    } else {
+      img.setAttribute('data-crop', `${top},${right},${bottom},${left}`);
+      img.style.clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
+    }
+    cropModalOpen = false;
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+    onNotify('Applied non-destructive crop.');
   }
 
   function deleteSelectedImage() {
     if (!selectedImgToolbar) return;
     selectedImgToolbar.figure.remove();
     selectedImgToolbar = null;
+    refreshOutlineAndCounts();
     scheduleSave();
   }
 
@@ -3277,12 +5266,148 @@
     }
   });
 
+  async function sendOutlineToSlides() {
+    if (!editorEl) return;
+    await persistActiveDocument();
+    const title = (docTitle || 'Untitled Document').trim();
+    const builtSlides: SlideData[] = [];
+
+    // Slide 1: Cover Slide
+    const firstP = Array.from(editorEl.querySelectorAll('p'))
+      .map((p) => (p.textContent || '').trim())
+      .find((t) => t.length > 0 && t.length <= 160);
+    builtSlides.push({
+      id: `ws_cover_${Date.now().toString(36)}`,
+      layout: 'title',
+      heading: title,
+      subheading: firstP && firstP !== title ? firstP : `Outline from "${title}"`,
+      body: '',
+      body_right: '',
+      image_filename: '',
+      notes: `Generated from Juno Word document "${title}".`,
+      transition: 'fade'
+    });
+
+    // Walk top-level children grouping H1/H2/H3 + paragraphs & bullet lists into slides
+    let curHeading = '';
+    let curSub = '';
+    let curBullets: string[] = [];
+
+    const flushSlide = () => {
+      if (!curHeading && curBullets.length === 0) return;
+      const chunks: string[][] = [];
+      if (curBullets.length <= 6) {
+        chunks.push(curBullets);
+      } else {
+        for (let i = 0; i < curBullets.length; i += 6) {
+          chunks.push(curBullets.slice(i, i + 6));
+        }
+      }
+      chunks.forEach((chunk, ci) => {
+        builtSlides.push({
+          id: `ws_${builtSlides.length}_${Math.random().toString(36).slice(2, 6)}`,
+          layout: 'title_body',
+          heading: ci === 0 ? (curHeading || `Section ${builtSlides.length}`) : `${curHeading || 'Continued'} (${ci + 1})`,
+          subheading: ci === 0 ? curSub : '',
+          body: chunk.join('\n'),
+          body_right: '',
+          image_filename: '',
+          notes: '',
+          transition: 'fade'
+        });
+      });
+      curHeading = '';
+      curSub = '';
+      curBullets = [];
+    };
+
+    for (const child of Array.from(editorEl.children) as HTMLElement[]) {
+      if (
+        child.classList.contains('doc-section-break') ||
+        child.classList.contains('juno-toc') ||
+        child.classList.contains('juno-lof')
+      ) {
+        continue;
+      }
+      const tag = child.tagName.toUpperCase();
+      if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
+        const txt = (child.textContent || '').trim();
+        if (!txt) continue;
+        if (curHeading || curBullets.length > 0) flushSlide();
+        curHeading = txt.slice(0, 110);
+        curSub = tag === 'H3' ? 'Sub-section' : '';
+      } else if (tag === 'UL' || tag === 'OL') {
+        for (const li of Array.from(child.querySelectorAll('li'))) {
+          const lt = (li.textContent || '').trim();
+          if (lt) curBullets.push(lt.slice(0, 200));
+        }
+      } else if (tag === 'P' || tag === 'BLOCKQUOTE') {
+        const pt = (child.textContent || '').trim();
+        if (pt && pt !== firstP) {
+          curBullets.push(pt.slice(0, 220));
+        }
+      }
+    }
+    flushSlide();
+
+    if (builtSlides.length === 1) {
+      const plainLines = extractEditorSegments(editorEl)
+        .text.split(/\n+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (plainLines.length > 0) {
+        builtSlides.push({
+          id: `ws_body_${Date.now().toString(36)}`,
+          layout: 'title_body',
+          heading: title,
+          subheading: '',
+          body: plainLines.slice(0, 6).join('\n'),
+          body_right: '',
+          image_filename: '',
+          notes: '',
+          transition: 'fade'
+        });
+      }
+    }
+
+    try {
+      const res = await createDeck({
+        title,
+        dialect,
+        theme_preset: 'juno_night',
+        slides: builtSlides
+      });
+      try {
+        sessionStorage.setItem('juno_open_deck_id', String(res.deck.id));
+      } catch {
+        // ignore storage errors
+      }
+      onNotify(`Sent outline to Slides ("${res.deck.title}" · ${res.deck.slide_count} slides).`);
+      window.dispatchEvent(new CustomEvent('juno:navigate-studio', { detail: { page: 'slides' } }));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not send outline to Slides.');
+    }
+  }
+
   onMount(() => {
     void (async () => {
       try {
         const res = await listDocuments();
         documents = res.documents;
-        if (documents.length > 0) await selectDocument(documents[0]);
+        let pendingId: number | null = null;
+        try {
+          const raw = sessionStorage.getItem('juno_open_doc_id');
+          if (raw) {
+            sessionStorage.removeItem('juno_open_doc_id');
+            const parsed = Number(raw);
+            if (Number.isFinite(parsed)) pendingId = parsed;
+          }
+        } catch {
+          // ignore
+        }
+        const targetDoc = pendingId !== null ? documents.find((d) => d.id === pendingId) : null;
+        if (targetDoc) await selectDocument(targetDoc);
+        else if (documents.length > 0) await selectDocument(documents[0]);
         else await handleNewDocument(true);
       } catch {
         onNotify('Could not load documents from local SQLite.');
@@ -3301,7 +5426,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleStudioKeydown} />
+<svelte:window onkeydown={handleStudioKeydown} onbeforeprint={preparePrintSheet} />
 
 <div class="word-outer-wrap">
   <!-- Compact Unified Top Bar: Document Title + Mode Switcher (Document | Storyboard | Songwriting) + Drawer Toggles -->
@@ -3395,6 +5520,7 @@
 
   <input bind:this={fileInputEl} type="file" accept=".docx,.md,.txt" class="hidden-file" onchange={handleImportFile} />
   <input bind:this={mediaInputEl} type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden-file" onchange={handleUploadImage} />
+  <input bind:this={hfLogoInputEl} type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden-file" onchange={handleUploadHfLogo} />
 
   {#if wordMode === 'songwriting'}
     <WordSongwritingMode {onNotify} />
@@ -3441,15 +5567,28 @@
                 <p class="dr-empty">Add Heading 1–3 titles to build an outline.</p>
               {:else}
                 {#each outlineItems as item (item.id)}
-                  <button
-                    type="button"
-                    class="outline-item inner-fill"
-                    style="padding-left: {10 + (item.level - 1) * 14}px;"
-                    onclick={() => jumpToHeading(item.id)}
-                  >
-                    <span class="o-lvl">H{item.level}</span>
-                    <span class="o-txt">{item.text}</span>
-                  </button>
+                  {@const linkedNodes = linkedStoryboardNodesForHeading(item)}
+                  <div class="outline-row">
+                    <button
+                      type="button"
+                      class="outline-item inner-fill"
+                      style="padding-left: {10 + (item.level - 1) * 14}px;"
+                      onclick={() => jumpToHeading(item.id)}
+                    >
+                      <span class="o-lvl">H{item.level}</span>
+                      <span class="o-txt">{item.text}</span>
+                    </button>
+                    {#if linkedNodes.length > 0}
+                      <button
+                        type="button"
+                        class="outline-sb-pill"
+                        title="Jump to Storyboard: {linkedNodes[0].title}"
+                        onclick={() => openStoryboardForNode(linkedNodes[0].id)}
+                      >
+                        ◈ {linkedNodes.length > 1 ? linkedNodes.length : ''}
+                      </button>
+                    {/if}
+                  </div>
                 {/each}
               {/if}
             </div>
@@ -3472,11 +5611,11 @@
             {pageSize}
             {margins}
             {customMargins}
-            {orientation}
+            orientation={activeLayoutSection?.orientation ?? orientation}
             {paperStyle}
             {lineSpacing}
             {paraSpaceAfterPx}
-            {columns}
+            columns={activeLayoutSection?.columns ?? columns}
             {watermarkText}
             pageColor={customPageColor}
             {tableStyle}
@@ -3487,15 +5626,25 @@
             {pageBorder}
             {showLineNumbers}
             {readMode}
+            {outlineViewOpen}
             {autoHyphenation}
+            keepWithNext={activeKeepWithNext}
+            keepLinesTogether={activeKeepLines}
+            widowOrphanControl={activeWidowControl}
+            tableRepeatHeader={activeTableRepeatHeader}
             {trackChangesOn}
             {trackedChangeCount}
+            {markupView}
+            hasSelectedTrackedChange={selectedTrackedEl !== null}
             {dialect}
             {showRuler}
             {viewLayout}
             {focusMode}
             {leftSidebarOpen}
             {rightInspectorOpen}
+            activeSectionNum={activeCaretSectionIdx + 1}
+            totalSections={docSections.length}
+            styleSet={docStyleSet}
             onTabChange={(t) => (ribbonTab = t)}
             onNewDoc={() => handleNewDocument(false)}
             onSelectGalleryTemplate={createFromGalleryTemplate}
@@ -3510,6 +5659,12 @@
               showVersionsPanel = !showVersionsPanel;
               if (showVersionsPanel) void refreshVersions();
             }}
+            onSendOutlineToSlides={sendOutlineToSlides}
+            onOpenMailMerge={() => (showMailMergeModal = true)}
+            onOpenCompare={() => {
+              void refreshVersions();
+              showCompareModal = true;
+            }}
             onExec={execFormat}
             onFontFamily={(f) => {
               fontFamily = f;
@@ -3517,6 +5672,7 @@
             }}
             onFontSize={applyFontSize}
             onApplyStylePreset={applyStylePreset}
+            onStyleChipContextMenu={openStyleChipContextMenu}
             onTextColor={(c) => {
               textColor = c;
               execFormat('foreColor', c);
@@ -3547,6 +5703,10 @@
             onTableMergeRight={() => mergeTableCellRight()}
             onTableSplitCell={() => splitTableCell()}
             onTableCellFill={(hex) => setTableCellFill(hex)}
+            onTableToggleRepeatHeader={() => toggleTableRepeatHeader()}
+            onTableSort={(mode) => sortActiveTableColumn(mode)}
+            onTableFormula={(expr) => insertTableFormula(expr)}
+            onTableRecalc={() => recalculateTableFormulas()}
             onTableDelete={() => mutateCurrentTable('delTable')}
             onUploadImage={() => mediaInputEl?.click()}
             onOpenGallery={openGalleryModal}
@@ -3569,8 +5729,13 @@
             onPageBorder={(b) => (pageBorder = b)}
             onToggleLineNumbers={() => (showLineNumbers = !showLineNumbers)}
             onToggleReadMode={toggleReadMode}
+            onToggleOutlineView={toggleOutlineView}
+            onToggleKeepWithNext={() => toggleParaPagination('data-keep-next')}
+            onToggleKeepLines={() => toggleParaPagination('data-keep-lines')}
+            onToggleWidowControl={() => toggleParaPagination('data-widow-ctrl')}
             onOpenLink={() => (showLinkBar = !showLinkBar)}
             onInsertPageBreak={() => insertHtmlAtCaret('<hr class="juno-page-break" data-page-break="true" /><p><br></p>')}
+            onInsertSectionBreak={insertSectionBreak}
             onInsertChecklist={() => insertHtmlAtCaret('<ul class="doc-checklist"><li><input type="checkbox" /> Task item</li></ul><p><br></p>')}
             onInsertCallout={() => insertHtmlAtCaret('<div class="doc-callout"><strong>Note</strong><p>Callout text…</p></div><p><br></p>')}
             onInsertRule={() => insertHtmlAtCaret('<hr /><p><br></p>')}
@@ -3593,10 +5758,7 @@
               pageSize = s;
               scheduleSave();
             }}
-            onOrientation={(o) => {
-              orientation = o;
-              scheduleSave();
-            }}
+            onOrientation={updateActiveSectionOrientation}
             onMargins={(m) => {
               margins = m;
               scheduleSave();
@@ -3606,7 +5768,7 @@
               margins = 'custom';
               scheduleSave();
             }}
-            onColumns={(c) => (columns = c)}
+            onColumns={updateActiveSectionColumns}
             onToggleHyphenation={() => (autoHyphenation = !autoHyphenation)}
             onLineSpacing={(ls) => {
               lineSpacing = ls;
@@ -3626,6 +5788,8 @@
             onEditFooter={() => void enterHeaderFooterMode('footer', Math.max(0, currentPageNum - 1), 'left')}
             onInsertToc={insertTableOfContents}
             onRefreshToc={refreshTableOfContents}
+            onInsertCaption={insertAutoCaptionForContext}
+            onInsertListOfFigures={insertOrRefreshListOfFigures}
             onOpenFootnote={() => (showFootnoteBar = !showFootnoteBar)}
             onOpenEndnote={() => (showEndnoteBar = !showEndnoteBar)}
             onOpenCitations={() => (showCitationsBar = !showCitationsBar)}
@@ -3643,6 +5807,9 @@
               trackChangesOn = !trackChangesOn;
               onNotify(trackChangesOn ? 'Track Changes ON — edits are marked inline.' : 'Track Changes OFF.');
             }}
+            onMarkupViewChange={(v) => (markupView = v)}
+            onAcceptOneChange={acceptOneTrackedChange}
+            onRejectOneChange={rejectOneTrackedChange}
             onAcceptAllChanges={acceptAllTrackedChanges}
             onRejectAllChanges={rejectAllTrackedChanges}
             onOpenComment={() => {
@@ -3671,12 +5838,28 @@
             <HeaderFooterRibbon
               activeZone={hfEditZone}
               activeVariantLabel={getHfBandLabel(hfEditZone, hfActivePageIdx)}
-              config={hfConfig}
-              onChange={updateHfConfig}
+              sectionNumber={activeHfSectionIdx + 1}
+              totalSections={docSections.length}
+              linkToPrevious={hfEditZone === 'header' ? Boolean(activeHfSection?.link_header_prev) : Boolean(activeHfSection?.link_footer_prev)}
+              sectionPageNumFormat={activeHfSection?.page_num_format ?? hfConfig.page_num_format}
+              sectionPageNumStart={activeHfSection?.page_num_start ?? (activeHfSectionIdx === 0 ? hfConfig.page_num_start : null)}
+              config={getEffectiveHfForPage(hfActivePageIdx, hfEditZone)}
+              onChange={(patch) => updateHfConfig(patch, hfActivePageIdx, hfEditZone ?? 'header')}
               onSwitchZone={(z) => void enterHeaderFooterMode(z, hfActivePageIdx, hfActiveSlot)}
+              onToggleLinkToPrevious={toggleLinkToPrevious}
+              onSectionNumberingChange={updateSectionNumbering}
+              onExecInline={execHfInline}
               onInsertField={insertHfQuickField}
-              onApplyHeaderPreset={applyHeaderPreset}
-              onApplyFooterPreset={applyFooterPreset}
+              onApplyTemplate={applyHfVisualTemplate}
+              onUploadLogo={() => hfLogoInputEl?.click()}
+              onPickGalleryLogo={() => {
+                galleryPickTarget = hfEditZone === 'footer' ? 'hf_footer' : 'hf_header';
+                void openGalleryModal();
+              }}
+              onClearLogo={() => {
+                if (hfEditZone === 'footer') updateHfConfig({ footer_logo_url: '' }, hfActivePageIdx, 'footer');
+                else updateHfConfig({ header_logo_url: '' }, hfActivePageIdx, 'header');
+              }}
               onClose={exitHeaderFooterMode}
             />
           {/if}
@@ -3951,7 +6134,7 @@
         />
 
         <!-- Paginated Paper Desk + Synchronized Horizontal & Vertical Rulers (kept mounted for live heading anchors) -->
-        <div class="desk-host" class:hidden-for-storyboard={wordMode === 'storyboard'}>
+        <div class="desk-host" class:hidden-for-storyboard={wordMode === 'storyboard' || outlineViewOpen}>
           {#if showRuler && !focusMode}
             <WordRulers
               {paperWidthPx}
@@ -3959,14 +6142,16 @@
               {zoom}
               screenDpi={SCREEN_DPI}
               marginPx={paperMarginPx}
-              {indents}
+              indents={activeParaIndents ?? indents}
+              tabStops={activeParaTabStops}
               {customMargins}
               {rulerInches}
               {usableWidthIn}
-              onUpdateIndents={(next) => {
-                indents = next;
-                scheduleSave();
-              }}
+              unit={rulerUnit}
+              hasParaSelection={activeParaEl !== null}
+              onUnitChange={(u) => (rulerUnit = u)}
+              onUpdateIndents={applyRulerIndents}
+              onUpdateTabStops={applyRulerTabStops}
               onUpdateMargins={(next) => {
                 customMargins = next;
                 margins = 'custom';
@@ -3998,9 +6183,12 @@
                 class:is-hf-editing={hfEditZone !== null}
                 style="width: {effectiveSpreadWidthPx}px; min-height: {effectiveSpreadHeightPx}px; transform: scale({zoom / 100}); transform-origin: top left;"
               >
-                <!-- Discrete Paginated Sheet Underlays (Visual Page Breaks, Shadows, Watermark) -->
+                <!-- Discrete Paginated Sheet Underlays (Mixed Portrait/Landscape, Shadows, Per-Section Header/Footer & Numbering) -->
                 <div class="page-sheets-backdrop" aria-hidden="true">
                   {#each Array.from({ length: pageCount }, (_, i) => i) as pIdx}
+                    {@const pDim = getPageDimensions(pIdx)}
+                    {@const pHdrCfg = getEffectiveHfForPage(pIdx, 'header')}
+                    {@const pFtrCfg = getEffectiveHfForPage(pIdx, 'footer')}
                     {@const hdrSlots = getRenderedHfSlots('header', pIdx, pageCount)}
                     {@const ftrSlots = getRenderedHfSlots('footer', pIdx, pageCount)}
                     <div
@@ -4008,31 +6196,80 @@
                       class:paper-white={paperStyle === 'print_white'}
                       class:paper-sepia={paperStyle === 'sepia'}
                       class:paper-dark={paperStyle === 'dark'}
-                      style="width: {paperWidthPx}px; height: {paperMinHeightPx}px; background: {resolvedPaperBg};"
+                      style="width: {pDim.widthPx}px; height: {pDim.heightPx}px; background: {resolvedPaperBg}; margin: 0 auto;"
                     >
+                      {#if (customMargins.gutter_in ?? 0) > 0}
+                        {@const gutterPx = Math.round((customMargins.gutter_in ?? 0) * SCREEN_DPI)}
+                        {@const isEvenMirrored = Boolean(customMargins.mirror_margins) && (pIdx + 1) % 2 === 0}
+                        <div
+                          class="page-gutter-band no-print"
+                          class:on-right={isEvenMirrored}
+                          style="width: {gutterPx}px;"
+                          title="Binding Gutter ({(customMargins.gutter_in ?? 0).toFixed(2)}&quot;{customMargins.mirror_margins ? (isEvenMirrored ? ' · Even Inside' : ' · Odd Inside') : ''})"
+                        ></div>
+                      {/if}
+                      {#if docSections.length > 1 && pDim.orientation !== orientation}
+                        <span class="page-orient-pill no-print">
+                          Section {getPageSectionIdx(pIdx) + 1} · {pDim.orientation === 'landscape' ? 'Landscape' : 'Portrait'}
+                        </span>
+                      {/if}
                       {#if watermarkText.trim()}
                         <div class="page-watermark">{watermarkText}</div>
                       {/if}
-                      {#if hfEditZone === null && (hdrSlots.left || hdrSlots.center || hdrSlots.right)}
+                      {#if hfEditZone === null && (hdrSlots.left || hdrSlots.center || hdrSlots.right || isSafeLocalImgSrc(pHdrCfg.header_logo_url))}
+                        {@const hLogoOk = isSafeLocalImgSrc(pHdrCfg.header_logo_url)}
                         <div
                           class="paper-header-band"
-                          class:has-rule={hfConfig.header_border}
-                          style="top: {Math.round(hfConfig.header_from_top_in * SCREEN_DPI)}px; padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px; font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};"
+                          class:has-rule={pHdrCfg.header_border}
+                          class:has-tint={Boolean(sanitizeCssColor(pHdrCfg.header_bg_tint, ''))}
+                          style="top: {Math.round(pHdrCfg.header_from_top_in * SCREEN_DPI)}px; padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px; {getHfBandInlineStyle('header', pHdrCfg)}"
                         >
-                          <span class="hf-col left">{hdrSlots.left}</span>
-                          <span class="hf-col center">{hdrSlots.center}</span>
-                          <span class="hf-col right">{hdrSlots.right}</span>
+                          <div class="hf-col left">
+                            {#if hLogoOk && pHdrCfg.header_logo_align === 'left'}
+                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                            {/if}
+                            {#if hdrSlots.left}<span class="hf-rich-out">{@html hdrSlots.left}</span>{/if}
+                          </div>
+                          <div class="hf-col center">
+                            {#if hLogoOk && pHdrCfg.header_logo_align === 'center'}
+                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                            {/if}
+                            {#if hdrSlots.center}<span class="hf-rich-out">{@html hdrSlots.center}</span>{/if}
+                          </div>
+                          <div class="hf-col right">
+                            {#if hdrSlots.right}<span class="hf-rich-out">{@html hdrSlots.right}</span>{/if}
+                            {#if hLogoOk && pHdrCfg.header_logo_align === 'right'}
+                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                            {/if}
+                          </div>
                         </div>
                       {/if}
-                      {#if hfEditZone === null && (ftrSlots.left || ftrSlots.center || ftrSlots.right)}
+                      {#if hfEditZone === null && (ftrSlots.left || ftrSlots.center || ftrSlots.right || isSafeLocalImgSrc(pFtrCfg.footer_logo_url))}
+                        {@const fLogoOk = isSafeLocalImgSrc(pFtrCfg.footer_logo_url)}
                         <div
                           class="paper-footer-band"
-                          class:has-rule={hfConfig.footer_border}
-                          style="bottom: {Math.round(hfConfig.footer_from_bottom_in * SCREEN_DPI)}px; padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px; font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};"
+                          class:has-rule={pFtrCfg.footer_border}
+                          class:has-tint={Boolean(sanitizeCssColor(pFtrCfg.footer_bg_tint, ''))}
+                          style="bottom: {Math.round(pFtrCfg.footer_from_bottom_in * SCREEN_DPI)}px; padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px; {getHfBandInlineStyle('footer', pFtrCfg)}"
                         >
-                          <span class="hf-col left">{ftrSlots.left}</span>
-                          <span class="hf-col center">{ftrSlots.center}</span>
-                          <span class="hf-col right">{ftrSlots.right}</span>
+                          <div class="hf-col left">
+                            {#if fLogoOk && pFtrCfg.footer_logo_align === 'left'}
+                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                            {/if}
+                            {#if ftrSlots.left}<span class="hf-rich-out">{@html ftrSlots.left}</span>{/if}
+                          </div>
+                          <div class="hf-col center">
+                            {#if fLogoOk && pFtrCfg.footer_logo_align === 'center'}
+                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                            {/if}
+                            {#if ftrSlots.center}<span class="hf-rich-out">{@html ftrSlots.center}</span>{/if}
+                          </div>
+                          <div class="hf-col right">
+                            {#if ftrSlots.right}<span class="hf-rich-out">{@html ftrSlots.right}</span>{/if}
+                            {#if fLogoOk && pFtrCfg.footer_logo_align === 'right'}
+                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                            {/if}
+                          </div>
                         </div>
                       {/if}
                     </div>
@@ -4042,7 +6279,14 @@
                 <!-- Interactive Per-Page Header & Footer Double-Click Zones + In-Place MS-Word Editors -->
                 <div class="page-hf-overlay no-print">
                   {#each Array.from({ length: pageCount }, (_, i) => i) as pIdx}
-                    {@const variant = getHfVariantForPage(pIdx)}
+                    {@const pDim = getPageDimensions(pIdx)}
+                    {@const pHdrCfg = getEffectiveHfForPage(pIdx, 'header')}
+                    {@const pFtrCfg = getEffectiveHfForPage(pIdx, 'footer')}
+                    {@const pSecIdx = getPageSectionIdx(pIdx)}
+                    {@const pSecFirst = sectionStartPages[pSecIdx] ?? 0}
+                    {@const hdrVariant = pHdrCfg.different_first_page && pIdx === pSecFirst ? 'first' : (pHdrCfg.different_odd_even && (pIdx + 1) % 2 === 0 ? 'even' : 'default')}
+                    {@const ftrVariant = pFtrCfg.different_first_page && pIdx === pSecFirst ? 'first' : (pFtrCfg.different_odd_even && (pIdx + 1) % 2 === 0 ? 'even' : 'default')}
+                    {@const pnMeta = computePageNumberMeta(pIdx, pageCount)}
                     {@const topBandH = Math.max(46, paperMarginPx.top - 4)}
                     {@const botBandH = Math.max(46, paperMarginPx.bottom - 4)}
                     <div
@@ -4050,7 +6294,7 @@
                       class:paper-white={paperStyle === 'print_white'}
                       class:paper-sepia={paperStyle === 'sepia'}
                       class:paper-dark={paperStyle === 'dark'}
-                      style="width: {paperWidthPx}px; height: {paperMinHeightPx}px;"
+                      style="width: {pDim.widthPx}px; height: {pDim.heightPx}px; margin: 0 auto;"
                     >
                       {#if hfEditZone === null}
                         <!-- Subtle double-click margin triggers: full margin on outer edges, slim 28px header/footer band on inner pages so body text clicks are never blocked -->
@@ -4085,83 +6329,102 @@
                           }}
                         ></div>
                       {:else}
-                        <!-- Active Header In-Place Editor -->
+                        {@const hBandH = getHfEditBandHeightPx('header', pHdrCfg)}
+                        {@const fBandH = getHfEditBandHeightPx('footer', pFtrCfg)}
+                        {@const hLogoOk = isSafeLocalImgSrc(pHdrCfg.header_logo_url)}
+                        {@const fLogoOk = isSafeLocalImgSrc(pFtrCfg.footer_logo_url)}
+                        <!-- Active Header In-Place Rich Editor -->
                         <div
                           class="hf-edit-band is-header"
                           class:is-focused={hfEditZone === 'header' && hfActivePageIdx === pIdx}
-                          class:has-rule={hfConfig.header_border}
-                          style="height: {Math.max(56, paperMarginPx.top)}px; padding: {Math.round(hfConfig.header_from_top_in * SCREEN_DPI)}px {paperMarginPx.right}px 6px {paperMarginPx.left}px;"
+                          class:has-rule={pHdrCfg.header_border}
+                          style="min-height: {hBandH}px; padding: {Math.round(pHdrCfg.header_from_top_in * SCREEN_DPI)}px {paperMarginPx.right}px 8px {paperMarginPx.left}px;"
                         >
-                          <div class="hf-slots-row" style="font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};">
-                            <input
-                              type="text"
-                              class="hf-slot-inp left"
-                              data-hf-input="{pIdx}-header-left"
-                              placeholder="Type header…"
-                              aria-label="{getHfBandLabel('header', pIdx)} left"
-                              value={hfConfig[getHfKey('header', variant, 'left')]}
-                              onfocus={() => {
-                                hfEditZone = 'header';
-                                hfActivePageIdx = pIdx;
-                                hfActiveSlot = 'left';
-                              }}
-                              oninput={(e) => updateHfSlotText('header', pIdx, 'left', (e.currentTarget as HTMLInputElement).value)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  exitHeaderFooterMode();
-                                }
-                              }}
-                            />
-                            <input
-                              type="text"
-                              class="hf-slot-inp center"
-                              data-hf-input="{pIdx}-header-center"
-                              placeholder="Center"
-                              aria-label="{getHfBandLabel('header', pIdx)} center"
-                              value={hfConfig[getHfKey('header', variant, 'center')]}
-                              onfocus={() => {
-                                hfEditZone = 'header';
-                                hfActivePageIdx = pIdx;
-                                hfActiveSlot = 'center';
-                              }}
-                              oninput={(e) => updateHfSlotText('header', pIdx, 'center', (e.currentTarget as HTMLInputElement).value)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  exitHeaderFooterMode();
-                                }
-                              }}
-                            />
-                            <input
-                              type="text"
-                              class="hf-slot-inp right"
-                              data-hf-input="{pIdx}-header-right"
-                              placeholder={hfConfig.show_page_numbers && hfConfig.page_num_position === 'header' && hfConfig.page_num_align === 'right' && !(hfConfig.different_first_page && pIdx === 0) ? formatPageNumberValue(hfConfig.page_num_start + pIdx) : 'Right'}
-                              aria-label="{getHfBandLabel('header', pIdx)} right"
-                              value={hfConfig[getHfKey('header', variant, 'right')]}
-                              onfocus={() => {
-                                hfEditZone = 'header';
-                                hfActivePageIdx = pIdx;
-                                hfActiveSlot = 'right';
-                              }}
-                              oninput={(e) => updateHfSlotText('header', pIdx, 'right', (e.currentTarget as HTMLInputElement).value)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  exitHeaderFooterMode();
-                                }
-                              }}
-                            />
+                          <div
+                            class="hf-slots-row"
+                            class:has-tint={Boolean(sanitizeCssColor(pHdrCfg.header_bg_tint, ''))}
+                            style={getHfBandInlineStyle('header', pHdrCfg)}
+                          >
+                            <div class="hf-slot-cell left">
+                              {#if hLogoOk && pHdrCfg.header_logo_align === 'left'}
+                                <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                              {/if}
+                              <HfRichSlot
+                                value={pHdrCfg[getHfKey('header', hdrVariant, 'left')]}
+                                align="left"
+                                placeholder="Type header… (multi-line)"
+                                ariaLabel="{getHfBandLabel('header', pIdx)} left"
+                                dataKey="{pIdx}-header-left"
+                                onFocus={() => {
+                                  hfEditZone = 'header';
+                                  hfActivePageIdx = pIdx;
+                                  hfActiveSlot = 'left';
+                                }}
+                                onChange={(html) => updateHfSlotText('header', pIdx, 'left', html)}
+                                onEscape={exitHeaderFooterMode}
+                              />
+                            </div>
+                            <div class="hf-slot-cell center">
+                              {#if hLogoOk && pHdrCfg.header_logo_align === 'center'}
+                                <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                              {/if}
+                              <HfRichSlot
+                                value={pHdrCfg[getHfKey('header', hdrVariant, 'center')]}
+                                align="center"
+                                placeholder="Center"
+                                ariaLabel="{getHfBandLabel('header', pIdx)} center"
+                                dataKey="{pIdx}-header-center"
+                                onFocus={() => {
+                                  hfEditZone = 'header';
+                                  hfActivePageIdx = pIdx;
+                                  hfActiveSlot = 'center';
+                                }}
+                                onChange={(html) => updateHfSlotText('header', pIdx, 'center', html)}
+                                onEscape={exitHeaderFooterMode}
+                              />
+                            </div>
+                            <div class="hf-slot-cell right">
+                              <HfRichSlot
+                                value={pHdrCfg[getHfKey('header', hdrVariant, 'right')]}
+                                align="right"
+                                placeholder={pHdrCfg.show_page_numbers && pHdrCfg.page_num_position === 'header' && pHdrCfg.page_num_align === 'right' && !(pHdrCfg.different_first_page && pIdx === pSecFirst) ? pnMeta.formatted : 'Right'}
+                                ariaLabel="{getHfBandLabel('header', pIdx)} right"
+                                dataKey="{pIdx}-header-right"
+                                onFocus={() => {
+                                  hfEditZone = 'header';
+                                  hfActivePageIdx = pIdx;
+                                  hfActiveSlot = 'right';
+                                }}
+                                onChange={(html) => updateHfSlotText('header', pIdx, 'right', html)}
+                                onEscape={exitHeaderFooterMode}
+                              />
+                              {#if hLogoOk && pHdrCfg.header_logo_align === 'right'}
+                                <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                              {/if}
+                            </div>
+                          </div>
+                          <!-- Interactive Vertical Margin Drag Handle -->
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <div
+                            class="hf-drag-edge is-header"
+                            title="Drag vertically to adjust Header distance from top ({pHdrCfg.header_from_top_in.toFixed(2)}&Prime;)"
+                            onpointerdown={(e) => startHfEdgeDrag(e, 'header')}
+                          >
+                            {#if hfDragReadout?.zone === 'header'}
+                              <span class="hf-drag-pill">{hfDragReadout.inches.toFixed(2)}&Prime;</span>
+                            {/if}
                           </div>
                           <span class="hf-zone-tag is-header">{getHfBandLabel('header', pIdx)}</span>
+                          {#if isPageBandLinkedToPrev(pIdx, 'header')}
+                            <span class="hf-same-prev-tag is-header">Same as Previous</span>
+                          {/if}
                         </div>
 
                         <!-- Dimmed Body Exit Shield: double-click anywhere in body to exit Header & Footer mode -->
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
                         <div
                           class="hf-body-exit-shield"
-                          style="top: {Math.max(56, paperMarginPx.top)}px; bottom: {Math.max(56, paperMarginPx.bottom)}px;"
+                          style="top: {hBandH}px; bottom: {fBandH}px;"
                           title="Double-click document body to close Header & Footer"
                           ondblclick={(e) => {
                             e.stopPropagation();
@@ -4169,75 +6432,90 @@
                           }}
                         ></div>
 
-                        <!-- Active Footer In-Place Editor -->
+                        <!-- Active Footer In-Place Rich Editor -->
                         <div
                           class="hf-edit-band is-footer"
                           class:is-focused={hfEditZone === 'footer' && hfActivePageIdx === pIdx}
-                          class:has-rule={hfConfig.footer_border}
-                          style="height: {Math.max(56, paperMarginPx.bottom)}px; padding: 6px {paperMarginPx.right}px {Math.round(hfConfig.footer_from_bottom_in * SCREEN_DPI)}px {paperMarginPx.left}px;"
+                          class:has-rule={pFtrCfg.footer_border}
+                          style="min-height: {fBandH}px; padding: 8px {paperMarginPx.right}px {Math.round(pFtrCfg.footer_from_bottom_in * SCREEN_DPI)}px {paperMarginPx.left}px;"
                         >
+                          <!-- Interactive Vertical Margin Drag Handle -->
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <div
+                            class="hf-drag-edge is-footer"
+                            title="Drag vertically to adjust Footer distance from bottom ({pFtrCfg.footer_from_bottom_in.toFixed(2)}&Prime;)"
+                            onpointerdown={(e) => startHfEdgeDrag(e, 'footer')}
+                          >
+                            {#if hfDragReadout?.zone === 'footer'}
+                              <span class="hf-drag-pill">{hfDragReadout.inches.toFixed(2)}&Prime;</span>
+                            {/if}
+                          </div>
                           <span class="hf-zone-tag is-footer">{getHfBandLabel('footer', pIdx)}</span>
-                          <div class="hf-slots-row" style="font-size:{hfConfig.font_size_pt}pt; font-weight:{hfConfig.bold ? 700 : 400}; font-style:{hfConfig.italic ? 'italic' : 'normal'};">
-                            <input
-                              type="text"
-                              class="hf-slot-inp left"
-                              data-hf-input="{pIdx}-footer-left"
-                              placeholder="Type footer…"
-                              aria-label="{getHfBandLabel('footer', pIdx)} left"
-                              value={hfConfig[getHfKey('footer', variant, 'left')]}
-                              onfocus={() => {
-                                hfEditZone = 'footer';
-                                hfActivePageIdx = pIdx;
-                                hfActiveSlot = 'left';
-                              }}
-                              oninput={(e) => updateHfSlotText('footer', pIdx, 'left', (e.currentTarget as HTMLInputElement).value)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  exitHeaderFooterMode();
-                                }
-                              }}
-                            />
-                            <input
-                              type="text"
-                              class="hf-slot-inp center"
-                              data-hf-input="{pIdx}-footer-center"
-                              placeholder="Center"
-                              aria-label="{getHfBandLabel('footer', pIdx)} center"
-                              value={hfConfig[getHfKey('footer', variant, 'center')]}
-                              onfocus={() => {
-                                hfEditZone = 'footer';
-                                hfActivePageIdx = pIdx;
-                                hfActiveSlot = 'center';
-                              }}
-                              oninput={(e) => updateHfSlotText('footer', pIdx, 'center', (e.currentTarget as HTMLInputElement).value)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  exitHeaderFooterMode();
-                                }
-                              }}
-                            />
-                            <input
-                              type="text"
-                              class="hf-slot-inp right"
-                              data-hf-input="{pIdx}-footer-right"
-                              placeholder={hfConfig.show_page_numbers && hfConfig.page_num_position === 'footer' && hfConfig.page_num_align === 'right' && !(hfConfig.different_first_page && pIdx === 0) ? (hfConfig.page_num_format === 'page_x_of_y' ? `Page ${formatPageNumberValue(hfConfig.page_num_start + pIdx)} of ${formatPageNumberValue(hfConfig.page_num_start + pageCount - 1)}` : formatPageNumberValue(hfConfig.page_num_start + pIdx)) : 'Right'}
-                              aria-label="{getHfBandLabel('footer', pIdx)} right"
-                              value={hfConfig[getHfKey('footer', variant, 'right')]}
-                              onfocus={() => {
-                                hfEditZone = 'footer';
-                                hfActivePageIdx = pIdx;
-                                hfActiveSlot = 'right';
-                              }}
-                              oninput={(e) => updateHfSlotText('footer', pIdx, 'right', (e.currentTarget as HTMLInputElement).value)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  exitHeaderFooterMode();
-                                }
-                              }}
-                            />
+                          {#if isPageBandLinkedToPrev(pIdx, 'footer')}
+                            <span class="hf-same-prev-tag is-footer">Same as Previous</span>
+                          {/if}
+                          <div
+                            class="hf-slots-row"
+                            class:has-tint={Boolean(sanitizeCssColor(pFtrCfg.footer_bg_tint, ''))}
+                            style={getHfBandInlineStyle('footer', pFtrCfg)}
+                          >
+                            <div class="hf-slot-cell left">
+                              {#if fLogoOk && pFtrCfg.footer_logo_align === 'left'}
+                                <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                              {/if}
+                              <HfRichSlot
+                                value={pFtrCfg[getHfKey('footer', ftrVariant, 'left')]}
+                                align="left"
+                                placeholder="Type footer… (multi-line)"
+                                ariaLabel="{getHfBandLabel('footer', pIdx)} left"
+                                dataKey="{pIdx}-footer-left"
+                                onFocus={() => {
+                                  hfEditZone = 'footer';
+                                  hfActivePageIdx = pIdx;
+                                  hfActiveSlot = 'left';
+                                }}
+                                onChange={(html) => updateHfSlotText('footer', pIdx, 'left', html)}
+                                onEscape={exitHeaderFooterMode}
+                              />
+                            </div>
+                            <div class="hf-slot-cell center">
+                              {#if fLogoOk && pFtrCfg.footer_logo_align === 'center'}
+                                <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                              {/if}
+                              <HfRichSlot
+                                value={pFtrCfg[getHfKey('footer', ftrVariant, 'center')]}
+                                align="center"
+                                placeholder="Center"
+                                ariaLabel="{getHfBandLabel('footer', pIdx)} center"
+                                dataKey="{pIdx}-footer-center"
+                                onFocus={() => {
+                                  hfEditZone = 'footer';
+                                  hfActivePageIdx = pIdx;
+                                  hfActiveSlot = 'center';
+                                }}
+                                onChange={(html) => updateHfSlotText('footer', pIdx, 'center', html)}
+                                onEscape={exitHeaderFooterMode}
+                              />
+                            </div>
+                            <div class="hf-slot-cell right">
+                              <HfRichSlot
+                                value={pFtrCfg[getHfKey('footer', ftrVariant, 'right')]}
+                                align="right"
+                                placeholder={pFtrCfg.show_page_numbers && pFtrCfg.page_num_position === 'footer' && pFtrCfg.page_num_align === 'right' && !(pFtrCfg.different_first_page && pIdx === pSecFirst) ? (pnMeta.format === 'page_x_of_y' ? `Page ${pnMeta.formatted} of ${pnMeta.totalFormatted}` : pnMeta.formatted) : 'Right'}
+                                ariaLabel="{getHfBandLabel('footer', pIdx)} right"
+                                dataKey="{pIdx}-footer-right"
+                                onFocus={() => {
+                                  hfEditZone = 'footer';
+                                  hfActivePageIdx = pIdx;
+                                  hfActiveSlot = 'right';
+                                }}
+                                onChange={(html) => updateHfSlotText('footer', pIdx, 'right', html)}
+                                onEscape={exitHeaderFooterMode}
+                              />
+                              {#if fLogoOk && pFtrCfg.footer_logo_align === 'right'}
+                                <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                              {/if}
+                            </div>
                           </div>
                         </div>
                       {/if}
@@ -4254,7 +6532,7 @@
                   class:tbl-minimal={tableStyle === 'minimal'}
                   class:tbl-striped={tableStyle === 'striped'}
                   class:tbl-executive={tableStyle === 'executive'}
-                  style="width: {paperWidthPx}px; min-height: {totalSheetsHeightPx}px;"
+                  style="width: {paperWidthPx}px; min-height: {totalSheetsHeightPx}px; margin: 0 auto;"
                 >
                   {#if showLineNumbers}
                     <div
@@ -4269,7 +6547,7 @@
                   {/if}
                   <div
                     bind:this={editorEl}
-                    class="word-paper"
+                    class="word-paper markup-{markupView}"
                     class:auto-hyphen={autoHyphenation}
                     class:show-marks={showFormattingMarks}
                     lang={dialect === 'en-GB' ? 'en-GB' : 'en-US'}
@@ -4290,6 +6568,29 @@
                     onmouseleave={handleEditorMouseLeave}
                     oncontextmenu={handleWordContextMenu}
                   ></div>
+
+                  <!-- Clickable Storyboard Back-Link Badges next to Linked Headings -->
+                  {#if headingSbBadges.length > 0 && wordMode === 'document'}
+                    <div class="paper-sb-badges no-print" aria-label="Storyboard linked heading badges">
+                      {#each headingSbBadges as hb (hb.anchorId)}
+                        {@const primary = hb.nodes[0]}
+                        {@const bCol = primary.color || (NODE_TYPE_META[primary.node_type]?.color ?? '#2E75B6')}
+                        <button
+                          type="button"
+                          class="paper-sb-badge"
+                          style="top: {hb.topPx}px; --psb-col: {bCol};"
+                          title="Linked Storyboard {NODE_TYPE_META[primary.node_type]?.label}: {primary.title} — click to peek or jump"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                            openSbPeekCard(primary, r.left, r.bottom);
+                          }}
+                        >
+                          ◈ {primary.title.slice(0, 18)}{hb.nodes.length > 1 ? ` +${hb.nodes.length - 1}` : ''}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
 
                   {#if footnotesList.length > 0}
                     <div class="paper-footnotes" style="padding-left:{paperMarginPx.left}px; padding-right:{paperMarginPx.right}px;">
@@ -4314,12 +6615,28 @@
           </div>
         </div>
 
+        <!-- Outline View (Collapse/Expand H1–H3 & Drag-Reorder Whole Chapters) -->
+        {#if outlineViewOpen && wordMode === 'document'}
+          <WordOutlineView
+            blocks={outlineChapters}
+            onReorder={commitOutlineReorder}
+            onChangeLevel={changeOutlineHeadingLevel}
+            onJumpHeading={(txt) => {
+              const found = outlineItems.find((h) => h.text.trim() === txt.trim());
+              if (found) jumpToHeading(found.id, true);
+            }}
+            onClose={() => (outlineViewOpen = false)}
+          />
+        {/if}
+
         <!-- Full-Viewport Storyboard Workflow Node Canvas -->
         {#if wordMode === 'storyboard'}
           <WordStoryboardPanel
             graph={storyboardGraph}
             headingOptions={outlineItems}
             documentPlainText={docPlainSnapshot}
+            focusNodeId={storyboardFocusNodeId}
+            onClearFocusNode={() => (storyboardFocusNodeId = null)}
             onChange={(next) => {
               storyboardGraph = next;
               scheduleSave();
@@ -4330,6 +6647,64 @@
             {onNotify}
             onClose={() => (wordMode = 'document')}
           />
+        {/if}
+
+        <!-- Portaled Word -> Storyboard Peek Card (from Linked Heading Badge or @Mention chip) -->
+        {#if peekedSbNode && wordMode === 'document'}
+          {@const pn = peekedSbNode.node}
+          {@const ptm = NODE_TYPE_META[pn.node_type] ?? NODE_TYPE_META.scene}
+          <div use:portal class="word-sb-portal no-print">
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="word-sb-backdrop" onclick={() => (peekedSbNode = null)}></div>
+            <div
+              class="word-sb-peek aerogel-rain"
+              style="left: {peekedSbNode.x}px; top: {peekedSbNode.y}px; --peek-col: {pn.color || ptm.color};"
+            >
+              <div class="wsp-head">
+                <span class="wsp-type" style="color: {pn.color || ptm.color};">{ptm.label}</span>
+                <strong class="wsp-title">{pn.title}</strong>
+                <button type="button" class="wsp-x" onclick={() => (peekedSbNode = null)}>×</button>
+              </div>
+              <p class="wsp-sum">{pn.summary?.trim() || 'No notes written yet for this Storyboard node.'}</p>
+              <div class="wsp-foot">
+                <button
+                  type="button"
+                  class="orange-pop-cta wsp-go"
+                  onclick={() => openStoryboardForNode(pn.id)}
+                >
+                  Open in Storyboard →
+                </button>
+              </div>
+            </div>
+          </div>
+        {/if}
+
+        <!-- Portaled Word Editor @Mention Autocomplete Picker -->
+        {#if wordMentionMenu && wordMentionCandidates.length > 0 && wordMode === 'document'}
+          <div use:portal class="word-sb-portal no-print">
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class="word-mention-menu aerogel-rain"
+              style="left: {wordMentionMenu.x}px; top: {wordMentionMenu.y}px;"
+              onmousedown={(e) => e.preventDefault()}
+            >
+              <div class="wmm-head">Storyboard @Mention (↑↓ Enter)</div>
+              {#each wordMentionCandidates as cand, idx (cand.id)}
+                {@const tm = NODE_TYPE_META[cand.node_type] ?? NODE_TYPE_META.scene}
+                <button
+                  type="button"
+                  class="wmm-item"
+                  class:active={idx === wordMentionMenu.activeIdx}
+                  onclick={() => applyWordAtMention(cand)}
+                >
+                  <span class="wmm-dot" style="background: {cand.color || tm.color};"></span>
+                  <span class="wmm-title">{cand.title}</span>
+                  <span class="wmm-type">{tm.label}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
         {/if}
 
         <!-- Word-Style Bottom Status Bar -->
@@ -4348,6 +6723,24 @@
             <button type="button" class="sb-btn" onclick={() => (showStatsModal = true)} title="Document statistics">
               {liveWordCount} words · {liveCharCount} chars
             </button>
+            <span class="sep">·</span>
+            {#if wordGoal > 0}
+              {@const goalPct = Math.min(100, Math.round((liveWordCount / Math.max(1, wordGoal)) * 100))}
+              <button
+                type="button"
+                class="sb-goal-pill"
+                class:goal-met={goalPct >= 100}
+                onclick={() => (showStatsModal = true)}
+                title="Word-Count Goal: {liveWordCount} / {wordGoal} words ({goalPct}%) — click to adjust"
+              >
+                <span class="sb-goal-txt">🎯 {liveWordCount}/{wordGoal} ({goalPct}%)</span>
+                <span class="sb-goal-bar"><span class="sb-goal-fill" style="width:{goalPct}%;"></span></span>
+              </button>
+            {:else}
+              <button type="button" class="sb-btn" onclick={() => (showStatsModal = true)} title="Set an optional word-count target">
+                🎯 Goal
+              </button>
+            {/if}
             <span class="sep">·</span>
             <button
               type="button"
@@ -4487,20 +6880,107 @@
 <!-- Floating Track Changes Accept/Reject Popover -->
 {#if selectedTrackedEl}
   <div class="tc-float aerogel-rain no-print" style="left:{selectedTrackedEl.x}px; top:{selectedTrackedEl.y}px;">
-    <span class="tc-lbl">{selectedTrackedEl.kind === 'del' ? 'Deletion' : 'Insertion'}</span>
+    <span class="tc-lbl">
+      {selectedTrackedEl.kind === 'del' ? 'Deletion' : 'Insertion'} · {selectedTrackedEl.author}
+    </span>
     <button type="button" class="tc-act acc" onclick={() => selectedTrackedEl && acceptTrackedElement(selectedTrackedEl.el)}>✓ Accept</button>
     <button type="button" class="tc-act rej" onclick={() => selectedTrackedEl && rejectTrackedElement(selectedTrackedEl.el)}>× Reject</button>
   </div>
 {/if}
 
+<!-- Print-Exact Multi-Section PDF Sheet (Hidden on Screen, Exact Parity under @media print) -->
+<div class="word-print-sheet" aria-hidden="true">
+  {#each printSections as ps (ps.id)}
+    {@const hLogoOk = isSafeLocalImgSrc(ps.hdrCfg.header_logo_url)}
+    {@const fLogoOk = isSafeLocalImgSrc(ps.ftrCfg.footer_logo_url)}
+    <section
+      class="wps-section border-{pageBorder}"
+      class:is-landscape={ps.orientation === 'landscape'}
+      class:break-before={ps.breakBefore}
+      class:tbl-minimal={tableStyle === 'minimal'}
+      class:tbl-striped={tableStyle === 'striped'}
+      class:tbl-executive={tableStyle === 'executive'}
+      style="padding: {paperMarginPx.top}px {paperMarginPx.right}px {paperMarginPx.bottom}px {paperMarginPx.left}px; background: {resolvedPaperBg};"
+    >
+      {#if watermarkText.trim()}
+        <div class="wps-watermark">{watermarkText}</div>
+      {/if}
+      {#if ps.headerHtml.left || ps.headerHtml.center || ps.headerHtml.right || hLogoOk}
+        <header
+          class="wps-hf is-header"
+          class:has-rule={ps.hdrCfg.header_border}
+          class:has-tint={Boolean(sanitizeCssColor(ps.hdrCfg.header_bg_tint, ''))}
+          style="{getHfBandInlineStyle('header', ps.hdrCfg)}"
+        >
+          <div class="hf-col left">
+            {#if hLogoOk && ps.hdrCfg.header_logo_align === 'left'}
+              <img src={ps.hdrCfg.header_logo_url} alt="" class="hf-logo-img" style="height:{ps.hdrCfg.header_logo_height_px || 32}px;" />
+            {/if}
+            {#if ps.headerHtml.left}<span>{@html ps.headerHtml.left}</span>{/if}
+          </div>
+          <div class="hf-col center">
+            {#if hLogoOk && ps.hdrCfg.header_logo_align === 'center'}
+              <img src={ps.hdrCfg.header_logo_url} alt="" class="hf-logo-img" style="height:{ps.hdrCfg.header_logo_height_px || 32}px;" />
+            {/if}
+            {#if ps.headerHtml.center}<span>{@html ps.headerHtml.center}</span>{/if}
+          </div>
+          <div class="hf-col right">
+            {#if ps.headerHtml.right}<span>{@html ps.headerHtml.right}</span>{/if}
+            {#if hLogoOk && ps.hdrCfg.header_logo_align === 'right'}
+              <img src={ps.hdrCfg.header_logo_url} alt="" class="hf-logo-img" style="height:{ps.hdrCfg.header_logo_height_px || 32}px;" />
+            {/if}
+          </div>
+        </header>
+      {/if}
+
+      <div
+        class="word-paper markup-{markupView}"
+        class:auto-hyphen={autoHyphenation}
+        style="line-height: {lineSpacing}; column-count: {ps.columns}; column-gap: 32px; {paperIndentStyle}"
+      >
+        {@html ps.bodyHtml}
+      </div>
+
+      {#if ps.footerHtml.left || ps.footerHtml.center || ps.footerHtml.right || fLogoOk}
+        <footer
+          class="wps-hf is-footer"
+          class:has-rule={ps.ftrCfg.footer_border}
+          class:has-tint={Boolean(sanitizeCssColor(ps.ftrCfg.footer_bg_tint, ''))}
+          style="{getHfBandInlineStyle('footer', ps.ftrCfg)}"
+        >
+          <div class="hf-col left">
+            {#if fLogoOk && ps.ftrCfg.footer_logo_align === 'left'}
+              <img src={ps.ftrCfg.footer_logo_url} alt="" class="hf-logo-img" style="height:{ps.ftrCfg.footer_logo_height_px || 24}px;" />
+            {/if}
+            {#if ps.footerHtml.left}<span>{@html ps.footerHtml.left}</span>{/if}
+          </div>
+          <div class="hf-col center">
+            {#if fLogoOk && ps.ftrCfg.footer_logo_align === 'center'}
+              <img src={ps.ftrCfg.footer_logo_url} alt="" class="hf-logo-img" style="height:{ps.ftrCfg.footer_logo_height_px || 24}px;" />
+            {/if}
+            {#if ps.footerHtml.center}<span>{@html ps.footerHtml.center}</span>{/if}
+          </div>
+          <div class="hf-col right">
+            {#if ps.footerHtml.right}<span>{@html ps.footerHtml.right}</span>{/if}
+            {#if fLogoOk && ps.ftrCfg.footer_logo_align === 'right'}
+              <img src={ps.ftrCfg.footer_logo_url} alt="" class="hf-logo-img" style="height:{ps.ftrCfg.footer_logo_height_px || 24}px;" />
+            {/if}
+          </div>
+        </footer>
+      {/if}
+    </section>
+  {/each}
+</div>
+
 <GalleryImagePickerModal
   open={showGalleryModal}
   items={galleryItems}
-  subtitle="Pull local artworks from Juno Gallery directly into your document"
+  subtitle={galleryPickTarget === 'body' ? 'Pull local artworks from Juno Gallery directly into your document' : 'Choose a local image from Juno Gallery for your Header / Footer logo'}
   onSelect={insertGalleryArtwork}
   onClose={() => {
     showGalleryModal = false;
     pendingReplaceImg = null;
+    galleryPickTarget = 'body';
   }}
 />
 
@@ -4513,15 +6993,20 @@
   onClose={() => (ctxMenu = { ...ctxMenu, open: false })}
 />
 
-<!-- Distraction-Free Full-Screen Read Mode Overlay -->
+<!-- Distraction-Free Full-Screen Read Mode Overlay (Light / Sepia / Dark) -->
 {#if readMode}
-  <div class="read-mode-overlay no-print">
+  <div class="read-mode-overlay read-theme-{readTheme} no-print">
     <div class="rm-hud hairline-b">
       <div class="rm-left">
         <strong class="font-juno-serif">{docTitle || 'Untitled Document'}</strong>
         <span class="rm-meta">{liveWordCount}w · ~{Math.max(1, Math.round(liveWordCount / 220))} min</span>
       </div>
       <div class="rm-right">
+        <div class="rm-theme-seg" role="group" aria-label="Read Mode theme">
+          <button type="button" class="mb-btn inner-fill" class:active={readTheme === 'light'} onclick={() => (readTheme = 'light')}>Light</button>
+          <button type="button" class="mb-btn inner-fill" class:active={readTheme === 'sepia'} onclick={() => (readTheme = 'sepia')}>Sepia</button>
+          <button type="button" class="mb-btn inner-fill" class:active={readTheme === 'dark'} onclick={() => (readTheme = 'dark')}>Dark</button>
+        </div>
         <button type="button" class="mb-btn inner-fill" onclick={() => (readFontPx = Math.max(13, readFontPx - 2))} title="Smaller text">A−</button>
         <span class="rm-meta">{readFontPx}px</span>
         <button type="button" class="mb-btn inner-fill" onclick={() => (readFontPx = Math.min(28, readFontPx + 2))} title="Larger text">A+</button>
@@ -4540,6 +7025,30 @@
     </div>
   </div>
 {/if}
+
+<!-- Offline CSV Mail Merge Modal -->
+<MailMergeModal
+  open={showMailMergeModal}
+  docId={activeDocId}
+  {docTitle}
+  templateHtml={editorEl ? sanitizeDocumentHtml(editorEl.innerHTML) : ''}
+  trackMode={markupView === 'all' && trackedChangeCount > 0 ? 'markup' : 'accept'}
+  onInsertPlaceholder={(tok) => insertHtmlAtCaret(escapeHtml(tok))}
+  {onNotify}
+  onClose={() => (showMailMergeModal = false)}
+/>
+
+<!-- Offline Side-by-Side Document / Version Compare Modal -->
+<DocumentCompareModal
+  open={showCompareModal}
+  {documents}
+  {activeDocId}
+  activeTitle={docTitle}
+  activePlainText={editorEl ? extractEditorSegments(editorEl).text : docPlainSnapshot}
+  {versions}
+  onCreateRedlinedCopy={handleCreateRedlinedCompareCopy}
+  onClose={() => (showCompareModal = false)}
+/>
 
 <!-- Document Statistics Modal -->
 {#if showStatsModal}
@@ -4633,17 +7142,45 @@
 {/if}
 
 {#if selectedImgToolbar}
+  <!-- Corner Drag-Resize Selection Frame -->
+  <div
+    use:portal
+    class="img-resize-frame no-print"
+    style="left: {selectedImgToolbar.rect.left}px; top: {selectedImgToolbar.rect.top}px; width: {selectedImgToolbar.rect.width}px; height: {selectedImgToolbar.rect.height}px;"
+  >
+    <button type="button" class="img-corner nw" onpointerdown={(e) => startImageCornerResize('nw', e)} title="Drag corner to resize" aria-label="Resize top-left"></button>
+    <button type="button" class="img-corner ne" onpointerdown={(e) => startImageCornerResize('ne', e)} title="Drag corner to resize" aria-label="Resize top-right"></button>
+    <button type="button" class="img-corner sw" onpointerdown={(e) => startImageCornerResize('sw', e)} title="Drag corner to resize" aria-label="Resize bottom-left"></button>
+    <button type="button" class="img-corner se" onpointerdown={(e) => startImageCornerResize('se', e)} title="Drag corner to resize" aria-label="Resize bottom-right"></button>
+    {#if imgResizePctBadge !== null}
+      <span class="img-resize-badge">{imgResizePctBadge}%</span>
+    {/if}
+  </div>
+
+  <!-- Compact Wrap, Resize, Crop & Caption Bar -->
   <div use:portal class="img-float-bar aerogel-rain no-print" style="left: {selectedImgToolbar.x}px; top: {selectedImgToolbar.y}px;">
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(25)}>25%</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(50)}>50%</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(75)}>75%</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(100)}>100%</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageAlign('left')}>L</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageAlign('center')}>C</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageAlign('right')}>R</button>
-    <button type="button" class="img-tb-btn del" onclick={deleteSelectedImage}>×</button>
+    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'inline'} onclick={() => updateSelectedImageWrap('inline')} title="Inline with text">Inline</button>
+    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'square_left'} onclick={() => updateSelectedImageWrap('square_left')} title="Square wrap left (text flows on right)">Square L</button>
+    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'square_right'} onclick={() => updateSelectedImageWrap('square_right')} title="Square wrap right (text flows on left)">Square R</button>
+    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'top_bottom'} onclick={() => updateSelectedImageWrap('top_bottom')} title="Top and Bottom (centered block)">Top &amp; Bot</button>
+    <span class="img-tb-sep"></span>
+    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(35)} title="35% width">35%</button>
+    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(55)} title="55% width">55%</button>
+    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(100)} title="100% width">100%</button>
+    <span class="img-tb-sep"></span>
+    <button type="button" class="img-tb-btn" onclick={() => (cropModalOpen = true)} title="Non-destructive crop">✂ Crop</button>
+    <button type="button" class="img-tb-btn accent" onclick={() => selectedImgToolbar && addCaptionToImage(selectedImgToolbar.img)} title="Insert auto-numbered Figure caption">+ Caption</button>
+    <button type="button" class="img-tb-btn del" onclick={deleteSelectedImage} title="Delete image">×</button>
   </div>
 {/if}
+
+<ImageCropModal
+  open={cropModalOpen && selectedImgToolbar !== null}
+  src={selectedImgToolbar?.img.getAttribute('src') || ''}
+  initialCrop={selectedImgToolbar?.crop ?? { top: 0, right: 0, bottom: 0, left: 0 }}
+  onApply={applyCropToSelectedImage}
+  onClose={() => (cropModalOpen = false)}
+/>
 
 {#if activePopover}
   <HoverDiffCard
@@ -5143,6 +7680,123 @@
     display: flex;
     flex-direction: column;
   }
+  .read-mode-overlay.read-theme-light {
+    background: #f8fafc;
+    color: #0f172a;
+  }
+  .read-mode-overlay.read-theme-light .rm-hud {
+    background: #ffffff;
+    color: #0f172a;
+  }
+  .read-mode-overlay.read-theme-light .rm-article {
+    color: #0f172a;
+  }
+  .read-mode-overlay.read-theme-sepia {
+    background: #f5eedc;
+    color: #2c241b;
+  }
+  .read-mode-overlay.read-theme-sepia .rm-hud {
+    background: #ece2ca;
+    color: #2c241b;
+  }
+  .read-mode-overlay.read-theme-sepia .rm-article {
+    color: #2c241b;
+  }
+  .read-mode-overlay.read-theme-dark {
+    background: #0b1120;
+    color: #e2e8f0;
+  }
+  .read-mode-overlay.read-theme-dark .rm-hud {
+    background: #111827;
+    color: #e2e8f0;
+  }
+  .read-mode-overlay.read-theme-dark .rm-article {
+    color: #e2e8f0;
+  }
+  .rm-theme-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .rm-theme-seg .mb-btn.active {
+    background: var(--brand);
+    color: var(--brand-ink);
+    font-weight: 700;
+  }
+  .sb-goal-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(var(--accent-rgb), 0.14);
+    color: var(--ink);
+    font-size: 11px;
+  }
+  .sb-goal-pill.goal-met {
+    background: rgba(16, 185, 129, 0.2);
+    color: #34d399;
+  }
+  .sb-goal-bar {
+    width: 44px;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(var(--ink-rgb, 180, 180, 200), 0.22);
+    overflow: hidden;
+    display: inline-block;
+  }
+  .sb-goal-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--brand, #f97316);
+    transition: width 0.2s ease;
+  }
+  .sb-goal-pill.goal-met .sb-goal-fill {
+    background: #10b981;
+  }
+  .page-gutter-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(59, 130, 246, 0.08),
+      rgba(59, 130, 246, 0.08) 4px,
+      transparent 4px,
+      transparent 8px
+    );
+    border-right: 1px dashed rgba(59, 130, 246, 0.35);
+    pointer-events: none;
+    z-index: 1;
+  }
+  .page-gutter-band.on-right {
+    left: auto;
+    right: 0;
+    border-right: none;
+    border-left: 1px dashed rgba(59, 130, 246, 0.35);
+  }
+  :global(.word-paper [data-keep-next='true']) {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  :global(.word-paper [data-keep-lines='true']) {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  :global(.word-paper [data-widow-ctrl='true']) {
+    orphans: 2;
+    widows: 2;
+  }
+  :global(.word-paper table[data-repeat-header='true'] thead) {
+    display: table-header-group;
+  }
+  :global(.word-paper td[data-formula]),
+  :global(.word-paper th[data-formula]) {
+    background: rgba(56, 189, 248, 0.1);
+    font-weight: 600;
+  }
   .rm-hud {
     padding: 10px 20px;
     display: flex;
@@ -5208,19 +7862,47 @@
     color: #2563eb;
     text-decoration: none;
   }
-  :global(.word-paper .tc-ins) {
+  :global(.word-paper.markup-all .doc-ins),
+  :global(.word-paper.markup-all .tc-ins) {
     background: rgba(16, 185, 129, 0.16);
+    color: #047857;
     text-decoration: underline;
     text-decoration-color: #10b981;
     border-radius: 3px;
     cursor: pointer;
   }
-  :global(.word-paper .tc-del) {
+  :global(.word-paper.markup-all .doc-del),
+  :global(.word-paper.markup-all .tc-del) {
     background: rgba(239, 68, 68, 0.14);
     color: #dc2626;
     text-decoration: line-through;
     border-radius: 3px;
     cursor: pointer;
+  }
+  :global(.word-paper.markup-simple .doc-ins),
+  :global(.word-paper.markup-simple .tc-ins),
+  :global(.word-paper.markup-none .doc-ins),
+  :global(.word-paper.markup-none .tc-ins) {
+    text-decoration: none;
+    background: transparent;
+    color: inherit;
+  }
+  :global(.word-paper.markup-simple .doc-del),
+  :global(.word-paper.markup-simple .tc-del),
+  :global(.word-paper.markup-none .doc-del),
+  :global(.word-paper.markup-none .tc-del) {
+    display: none;
+  }
+  :global(.word-paper.markup-simple p:has(.doc-ins, .doc-del, .tc-ins, .tc-del)),
+  :global(.word-paper.markup-simple h1:has(.doc-ins, .doc-del, .tc-ins, .tc-del)),
+  :global(.word-paper.markup-simple h2:has(.doc-ins, .doc-del, .tc-ins, .tc-del)),
+  :global(.word-paper.markup-simple h3:has(.doc-ins, .doc-del, .tc-ins, .tc-del)),
+  :global(.word-paper.markup-simple li:has(.doc-ins, .doc-del, .tc-ins, .tc-del)) {
+    border-left: 3px solid #ef4444;
+    padding-left: calc(var(--doc-ind-left, 0px) + 10px);
+  }
+  .word-print-sheet {
+    display: none;
   }
   :global(.word-paper .doc-bib-item) {
     padding-left: 28px;
@@ -5317,20 +7999,43 @@
     padding-top: 5px;
     border-top: 1px solid rgba(100, 116, 139, 0.35);
   }
+  .paper-header-band.has-tint,
+  .paper-footer-band.has-tint {
+    padding-top: 6px;
+    padding-bottom: 6px;
+    opacity: 0.94;
+  }
   .hf-col {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    line-height: 1.3;
   }
   .hf-col.left {
+    justify-content: flex-start;
     text-align: left;
   }
   .hf-col.center {
+    justify-content: center;
     text-align: center;
   }
   .hf-col.right {
+    justify-content: flex-end;
     text-align: right;
+  }
+  .hf-rich-out {
+    min-width: 0;
+    overflow-wrap: break-word;
+    white-space: pre-wrap;
+  }
+  .hf-logo-img {
+    width: auto;
+    max-width: 140px;
+    object-fit: contain;
+    flex-shrink: 0;
+    display: block;
+    border-radius: 2px;
   }
   .paper-scale-stage.is-hf-editing .editor-overlay {
     opacity: 0.38;
@@ -5448,42 +8153,124 @@
     grid-template-columns: 1fr 1fr 1fr;
     gap: 8px;
     align-items: center;
+    border-radius: 4px;
+  }
+  .hf-slots-row.has-tint {
+    padding: 5px 8px;
+  }
+  .hf-slot-cell {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .hf-slot-cell.center {
+    justify-content: center;
+  }
+  .hf-slot-cell.right {
+    justify-content: flex-end;
   }
   .hf-edit-band.is-header.has-rule .hf-slots-row {
-    padding-bottom: 4px;
+    padding-bottom: 5px;
     border-bottom: 1px solid rgba(100, 116, 139, 0.45);
   }
   .hf-edit-band.is-footer.has-rule .hf-slots-row {
-    padding-top: 4px;
+    padding-top: 5px;
     border-top: 1px solid rgba(100, 116, 139, 0.45);
   }
-  .hf-slot-inp {
-    width: 100%;
-    min-width: 0;
-    background: transparent;
-    border: 1px dashed rgba(59, 130, 246, 0.25);
-    border-radius: 4px;
-    padding: 2px 5px;
-    color: inherit;
-    font: inherit;
-    outline: none;
+  .hf-drag-edge {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 10px;
+    cursor: ns-resize;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
-  .hf-slot-inp:focus {
-    border-color: #2563eb;
-    background: rgba(59, 130, 246, 0.08);
+  .hf-drag-edge.is-header {
+    bottom: -5px;
   }
-  .hf-slot-inp::placeholder {
-    color: currentColor;
-    opacity: 0.35;
+  .hf-drag-edge.is-footer {
+    top: -5px;
   }
-  .hf-slot-inp.left {
-    text-align: left;
+  .hf-drag-edge:hover {
+    background: rgba(59, 130, 246, 0.22);
   }
-  .hf-slot-inp.center {
+  .hf-drag-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    background: #2563eb;
+    color: #ffffff;
+    box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+    pointer-events: none;
+  }
+  .hf-same-prev-tag {
+    position: absolute;
+    right: 14px;
+    padding: 1px 8px;
+    border-radius: 0 0 6px 6px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    background: #0f766e;
+    color: #ffffff;
+    pointer-events: none;
+    user-select: none;
+    box-shadow: 0 2px 6px rgba(15, 118, 110, 0.28);
+  }
+  .hf-same-prev-tag.is-header {
+    bottom: -19px;
+  }
+  .hf-same-prev-tag.is-footer {
+    top: -19px;
+    border-radius: 6px 6px 0 0;
+  }
+  .page-orient-pill {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 700;
+    background: rgba(37, 99, 235, 0.14);
+    color: #2563eb;
+    pointer-events: none;
+    user-select: none;
+  }
+  :global(.word-paper .doc-section-break) {
+    margin: 18px 0;
+    padding: 4px 10px;
+    border-top: 1.5px dashed rgba(37, 99, 235, 0.55);
+    border-bottom: 1.5px dashed rgba(37, 99, 235, 0.55);
+    background: rgba(37, 99, 235, 0.06);
+    color: #2563eb;
+    font-family: Consolas, ui-monospace, monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
     text-align: center;
+    border-radius: 4px;
+    user-select: none;
+    cursor: default;
   }
-  .hf-slot-inp.right {
-    text-align: right;
+  @media print {
+    :global(.word-paper .doc-section-break) {
+      visibility: hidden !important;
+      height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border: 0 !important;
+      overflow: hidden !important;
+    }
+    :global(.word-paper .doc-section-break[data-break-type='next_page']) {
+      break-after: page;
+      page-break-after: always;
+    }
   }
   .word-paper {
     min-height: 100%;
@@ -5492,32 +8279,195 @@
     overflow-wrap: break-word;
   }
   .word-paper :global(p) {
-    margin: 0 0 var(--doc-para-gap, 10px);
+    margin: var(--st-normal-mt, 0px) 0 var(--st-normal-mb, var(--doc-para-gap, 10px));
     padding-left: var(--doc-ind-left, 0px);
     padding-right: var(--doc-ind-right, 0px);
     text-indent: var(--doc-ind-first, 0px);
+    font-family: var(--st-normal-ff, inherit);
+    font-size: var(--st-normal-sz, inherit);
+    color: var(--st-normal-col, inherit);
+    font-weight: var(--st-normal-fw, inherit);
+    font-style: var(--st-normal-fs, inherit);
+    text-decoration: var(--st-normal-td, inherit);
+    line-height: var(--st-normal-lh, inherit);
   }
   .word-paper :global(h1) {
-    font-size: 22pt;
-    margin: 0 0 12px;
-    font-weight: 700;
+    font-family: var(--st-h1-ff, inherit);
+    font-size: var(--st-h1-sz, 22pt);
+    color: var(--st-h1-col, inherit);
+    margin: var(--st-h1-mt, 0px) 0 var(--st-h1-mb, 12px);
+    font-weight: var(--st-h1-fw, 700);
+    font-style: var(--st-h1-fs, normal);
+    text-decoration: var(--st-h1-td, none);
+    line-height: var(--st-h1-lh, 1.25);
   }
   .word-paper :global(h2) {
-    font-size: 16pt;
-    margin: 14px 0 8px;
-    font-weight: 600;
+    font-family: var(--st-h2-ff, inherit);
+    font-size: var(--st-h2-sz, 16pt);
+    color: var(--st-h2-col, inherit);
+    margin: var(--st-h2-mt, 14px) 0 var(--st-h2-mb, 8px);
+    font-weight: var(--st-h2-fw, 600);
+    font-style: var(--st-h2-fs, normal);
+    text-decoration: var(--st-h2-td, none);
+    line-height: var(--st-h2-lh, 1.3);
   }
   .word-paper :global(h3) {
-    font-size: 13pt;
-    margin: 12px 0 6px;
-    font-weight: 600;
+    font-family: var(--st-h3-ff, inherit);
+    font-size: var(--st-h3-sz, 13pt);
+    color: var(--st-h3-col, inherit);
+    margin: var(--st-h3-mt, 12px) 0 var(--st-h3-mb, 6px);
+    font-weight: var(--st-h3-fw, 600);
+    font-style: var(--st-h3-fs, normal);
+    text-decoration: var(--st-h3-td, none);
+    line-height: var(--st-h3-lh, 1.35);
   }
   .word-paper :global(blockquote) {
-    margin: 10px 0;
+    margin: var(--st-quote-mt, 10px) 0 var(--st-quote-mb, 10px);
     padding: 6px 14px;
-    border-left: 3px solid currentColor;
-    opacity: 0.85;
+    border-left: 3px solid var(--st-quote-bcol, currentColor);
+    opacity: 0.88;
+    font-family: var(--st-quote-ff, inherit);
+    font-size: var(--st-quote-sz, inherit);
+    color: var(--st-quote-col, inherit);
+    font-weight: var(--st-quote-fw, inherit);
+    font-style: var(--st-quote-fs, italic);
+    text-decoration: var(--st-quote-td, none);
+    line-height: var(--st-quote-lh, inherit);
+  }
+  .word-paper :global(span.doc-tab) {
+    display: inline-block;
+    white-space: pre;
+    vertical-align: baseline;
+  }
+  .word-paper :global(figure) {
+    margin: 12px auto;
+    max-width: 100%;
+  }
+  .word-paper :global(figure[data-wrap='inline']) {
+    display: inline-block;
+    vertical-align: middle;
+    margin: 4px 10px;
+  }
+  .word-paper :global(figure[data-wrap='square_left']) {
+    float: left;
+    margin: 4px 18px 10px 0;
+    text-align: left;
+  }
+  .word-paper :global(figure[data-wrap='square_right']) {
+    float: right;
+    margin: 4px 0 10px 18px;
+    text-align: right;
+  }
+  .word-paper :global(figure[data-wrap='top_bottom']) {
+    display: block;
+    clear: both;
+    margin: 14px auto;
+  }
+  .word-paper :global(figure img) {
+    max-width: 100%;
+    height: auto;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .word-paper :global(figcaption),
+  .word-paper :global(p.doc-caption) {
+    font-size: 9.5pt;
     font-style: italic;
+    opacity: 0.82;
+    margin: 5px 0 10px;
+    text-align: center;
+    padding-left: 0;
+    padding-right: 0;
+    text-indent: 0;
+  }
+  .word-paper :global(.juno-lof-sub) {
+    margin: 8px 0 3px;
+    font-size: 10pt;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    opacity: 0.72;
+  }
+  .word-paper :global(.juno-lof-item) {
+    margin: 2px 0;
+    font-size: 10.5pt;
+  }
+  .word-paper :global(.juno-lof-link),
+  .word-paper :global(.juno-lof-refresh) {
+    color: inherit;
+    text-decoration: none;
+    border-bottom: 1px dotted rgba(100, 116, 139, 0.45);
+  }
+  .word-paper :global(.juno-lof-refresh) {
+    font-size: 10pt;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(100, 116, 139, 0.35);
+    opacity: 0.85;
+  }
+  .img-resize-frame {
+    position: fixed;
+    border: 1.5px solid var(--brand, #f97316);
+    pointer-events: none;
+    z-index: 8400;
+    box-sizing: border-box;
+  }
+  .img-corner {
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 2px solid var(--brand, #f97316);
+    pointer-events: auto;
+    padding: 0;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  }
+  .img-corner.nw {
+    top: -6px;
+    left: -6px;
+    cursor: nwse-resize;
+  }
+  .img-corner.ne {
+    top: -6px;
+    right: -6px;
+    cursor: nesw-resize;
+  }
+  .img-corner.sw {
+    bottom: -6px;
+    left: -6px;
+    cursor: nesw-resize;
+  }
+  .img-corner.se {
+    bottom: -6px;
+    right: -6px;
+    cursor: nwse-resize;
+  }
+  .img-resize-badge {
+    position: absolute;
+    bottom: 6px;
+    right: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    background: var(--brand, #f97316);
+    color: var(--brand-ink, #ffffff);
+  }
+  .img-tb-sep {
+    width: 1px;
+    height: 16px;
+    background: rgba(var(--accent-rgb), 0.25);
+    margin: 0 2px;
+  }
+  .img-tb-btn.active {
+    background: var(--brand, #f97316);
+    color: var(--brand-ink, #ffffff);
+    font-weight: 700;
+  }
+  .img-tb-btn.accent {
+    color: var(--accent);
+    font-weight: 600;
   }
   .word-paper :global(hr.juno-page-break) {
     border: none;
@@ -5823,28 +8773,282 @@
     color: var(--danger-soft, #fca5a5);
   }
 
+  @page juno-portrait {
+    size: portrait;
+    margin: 0;
+  }
+  @page juno-landscape {
+    size: landscape;
+    margin: 0;
+  }
   @media print {
-    .word-outer-wrap,
-    .word-body,
-    .word-canvas-shell,
-    .desk-host,
-    .paper-scroll,
-    .paper-zoom-frame,
-    .paper-scale-stage {
-      height: auto !important;
-      overflow: visible !important;
-      padding: 0 !important;
-      margin: 0 !important;
-      background: transparent !important;
-      transform: none !important;
-      width: 100% !important;
-    }
-    .page-sheets-backdrop {
+    .word-outer-wrap {
       display: none !important;
     }
-    .editor-overlay {
+    .word-print-sheet {
+      display: block !important;
       width: 100% !important;
       color: #000000 !important;
     }
+    .wps-section {
+      position: relative;
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      page: juno-portrait;
+      color: #111827;
+    }
+    .wps-section.is-landscape {
+      page: juno-landscape;
+    }
+    .wps-section.break-before {
+      break-before: page;
+      page-break-before: always;
+    }
+    .wps-section.border-box {
+      outline: 2px solid rgba(100, 116, 139, 0.65);
+      outline-offset: -24px;
+    }
+    .wps-section.border-shadow {
+      outline: 1.5px solid rgba(100, 116, 139, 0.7);
+      outline-offset: -24px;
+    }
+    .wps-section.border-hairline {
+      outline: 1px solid rgba(100, 116, 139, 0.45);
+      outline-offset: -20px;
+    }
+    .wps-watermark {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) rotate(-32deg);
+      font-size: 54pt;
+      font-weight: 700;
+      color: rgba(100, 116, 139, 0.12);
+      pointer-events: none;
+      z-index: 0;
+    }
+    .wps-hf {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      align-items: center;
+      gap: 10px;
+      position: relative;
+      z-index: 2;
+    }
+    .wps-hf.is-header {
+      margin-bottom: 18px;
+    }
+    .wps-hf.is-header.has-rule {
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(100, 116, 139, 0.45);
+    }
+    .wps-hf.is-footer {
+      margin-top: auto;
+      padding-top: 12px;
+    }
+    .wps-hf.is-footer.has-rule {
+      padding-top: 8px;
+      border-top: 1px solid rgba(100, 116, 139, 0.45);
+    }
+    .wps-hf.has-tint {
+      padding: 6px 10px;
+      border-radius: 4px;
+    }
+    .wps-section .word-paper {
+      flex: 1;
+      position: relative;
+      z-index: 1;
+    }
+  }
+
+  /* Phase 9: Word <-> Storyboard Linked Heading Badges, Peek Card & @Mention Autocomplete */
+  .outline-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .outline-row .outline-item {
+    flex: 1;
+    min-width: 0;
+  }
+  .outline-sb-pill {
+    padding: 3px 6px;
+    border-radius: 7px;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--accent);
+    background: rgba(var(--accent-rgb), 0.16);
+    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .outline-sb-pill:hover {
+    background: var(--brand);
+    color: var(--brand-ink);
+  }
+  .paper-sb-badges {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 6;
+  }
+  .paper-sb-badge {
+    position: absolute;
+    right: 10px;
+    pointer-events: auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #0f172a;
+    background: color-mix(in srgb, var(--psb-col, #2e75b6) 20%, #ffffff);
+    border: 1px solid color-mix(in srgb, var(--psb-col, #2e75b6) 55%, transparent);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .paper-sb-badge:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2);
+  }
+  .word-paper :global(span.word-sb-mention) {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: rgba(46, 117, 182, 0.16);
+    border: 1px solid rgba(46, 117, 182, 0.35);
+    color: #1d4ed8;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .paper-dark .word-paper :global(span.word-sb-mention) {
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.22);
+  }
+  .word-sb-portal {
+    position: fixed;
+    inset: 0;
+    z-index: 9700;
+    pointer-events: none;
+  }
+  .word-sb-backdrop {
+    position: fixed;
+    inset: 0;
+    pointer-events: auto;
+  }
+  .word-sb-peek {
+    position: fixed;
+    pointer-events: auto;
+    width: 292px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
+    border-top: 3px solid var(--peek-col, var(--brand));
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .wsp-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .wsp-type {
+    font-size: 9.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .wsp-title {
+    flex: 1;
+    font-size: 13px;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wsp-x {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-size: 15px;
+    cursor: pointer;
+  }
+  .wsp-sum {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--muted);
+    max-height: 86px;
+    overflow-y: auto;
+  }
+  .wsp-foot {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .wsp-go {
+    padding: 4px 11px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .word-mention-menu {
+    position: fixed;
+    pointer-events: auto;
+    width: 248px;
+    padding: 6px;
+    border-radius: 11px;
+    background: var(--modal-surface, rgba(var(--panel-rgb), 0.97));
+    border: 1px solid rgba(var(--accent-rgb), 0.36);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .wmm-head {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding: 2px 6px 4px;
+  }
+  .wmm-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+  }
+  .wmm-item:hover,
+  .wmm-item.active {
+    background: rgba(var(--brand-rgb), 0.24);
+  }
+  .wmm-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .wmm-title {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .wmm-type {
+    font-size: 10px;
+    color: var(--muted);
   }
 </style>

@@ -16,6 +16,13 @@ export interface DocCustomMargins {
   bottom_in: number;
   left_in: number;
   right_in: number;
+  mirror_margins?: boolean;
+  gutter_in?: number;
+}
+
+export interface DocTabStop {
+  pos_in: number;
+  align: 'left' | 'center' | 'right';
 }
 
 export interface DocIndents {
@@ -23,7 +30,25 @@ export interface DocIndents {
   hanging_in: number;
   left_in: number;
   right_in: number;
+  tab_stops?: DocTabStop[];
 }
+
+export type DocStyleKey = 'normal' | 'h1' | 'h2' | 'h3' | 'quote';
+
+export interface DocStyleDef {
+  font_family?: string;
+  font_size_pt?: number;
+  color?: string;
+  border_color?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  line_height?: number;
+  space_before_px?: number;
+  space_after_px?: number;
+}
+
+export type DocStyleSet = Partial<Record<DocStyleKey, DocStyleDef>>;
 
 export type DocPageNumFormat = 'plain' | 'page_x_of_y' | 'roman_lower' | 'roman_upper';
 export type DocPageNumAlign = 'left' | 'center' | 'right';
@@ -60,8 +85,33 @@ export interface DocHeaderFooter {
   header_border: boolean;
   footer_border: boolean;
   font_size_pt: number;
+  font_family: string;
+  text_color: string;
   bold: boolean;
   italic: boolean;
+  author: string;
+  header_bg_tint: string;
+  footer_bg_tint: string;
+  header_logo_url: string;
+  header_logo_height_px: number;
+  header_logo_align: DocPageNumAlign;
+  footer_logo_url: string;
+  footer_logo_height_px: number;
+  footer_logo_align: DocPageNumAlign;
+}
+
+export type DocSectionBreakType = 'next_page' | 'continuous';
+
+export interface DocSectionConfig {
+  id: string;
+  break_type: DocSectionBreakType;
+  orientation: DocOrientation;
+  columns: 1 | 2 | 3;
+  page_num_format: DocPageNumFormat;
+  page_num_start: number | null;
+  link_header_prev: boolean;
+  link_footer_prev: boolean;
+  header_footer: DocHeaderFooter;
 }
 
 export interface StoryboardScene {
@@ -108,6 +158,8 @@ export interface WordDocument {
   indents?: DocIndents;
   storyboard?: DocStoryboard;
   header_footer?: DocHeaderFooter;
+  sections?: DocSectionConfig[];
+  styles?: DocStyleSet;
   word_count: number;
   created_at: string;
   updated_at: string;
@@ -185,6 +237,8 @@ export const createDocument = (payload: {
   indents?: DocIndents;
   storyboard?: DocStoryboard;
   header_footer?: Partial<DocHeaderFooter>;
+  sections?: DocSectionConfig[];
+  styles?: DocStyleSet;
 }) =>
   apiFetch<{ document: WordDocument }>('/api/documents', {
     method: 'POST',
@@ -214,6 +268,8 @@ export const updateDocument = (
     indents?: DocIndents;
     storyboard?: DocStoryboard;
     header_footer?: Partial<DocHeaderFooter>;
+    sections?: DocSectionConfig[];
+    styles?: DocStyleSet;
   }
 ) =>
   apiFetch<{ document: WordDocument }>(`/api/documents/${id}`, {
@@ -267,6 +323,36 @@ export async function importDocxFile(
   return (await res.json()) as { document: WordDocument };
 }
 
-export function getDocumentExportUrl(id: number, format: DocExportFormat = 'docx'): string {
-  return `/api/documents/${id}/export?format=${encodeURIComponent(format)}`;
+export type DocTrackExportMode = 'accept' | 'reject' | 'markup';
+
+export function getDocumentExportUrl(
+  id: number,
+  format: DocExportFormat = 'docx',
+  trackMode: DocTrackExportMode = 'accept'
+): string {
+  return `/api/documents/${id}/export?format=${encodeURIComponent(format)}&track_mode=${encodeURIComponent(trackMode)}`;
+}
+
+export async function runDocumentMailMerge(
+  id: number,
+  payload: {
+    rows: Array<Record<string, string>>;
+    output_format: 'docx_zip' | 'html_pack';
+    filename_column?: string;
+    track_mode?: DocTrackExportMode;
+  }
+): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(`/api/documents/${id}/mail-merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => res.statusText);
+    throw new Error(detail || `HTTP ${res.status}`);
+  }
+  const cd = res.headers.get('Content-Disposition') || '';
+  const m = cd.match(/filename="([^"]+)"/i);
+  const filename = m?.[1] || (payload.output_format === 'html_pack' ? 'mail_merge.html' : 'mail_merge.zip');
+  return { blob: await res.blob(), filename };
 }

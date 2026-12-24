@@ -6,7 +6,14 @@
  * - Embedded Local Video / Audio frames (from `/media/<filename>` or offline IndexedDB blobs).
  */
 
-import type { ElementAnim, SlideElement } from '../../lib/bridge';
+import type {
+  ElementAnim,
+  SlideData,
+  SlideElement,
+  SlideHeaderFooterConfig,
+  SlideHfZone,
+  SlideMasterConfig
+} from '../../lib/bridge';
 import type { ThemeKey } from '../../lib/themes';
 
 export type AnimCategory = 'none' | 'entrance' | 'emphasis' | 'exit';
@@ -45,11 +52,22 @@ export const ANIM_PRESET_MAP: Record<ExtendedAnimPreset, AnimPresetMeta> = Objec
   ANIM_PRESETS.map((p) => [p.id, p])
 ) as Record<ExtendedAnimPreset, AnimPresetMeta>;
 
+export type AnimTrigger = 'on_click' | 'with_previous' | 'after_previous';
+export type MotionPathKind = 'none' | 'line' | 'arc' | 'loop';
+
+export interface MotionPathConfig {
+  kind: MotionPathKind;
+  dxPct: number;
+  dyPct: number;
+}
+
 export interface ElementAnimConfig {
   preset: ExtendedAnimPreset;
   order: number;
   delayMs: number;
   durationMs: number;
+  trigger?: AnimTrigger;
+  motionPath?: MotionPathConfig;
 }
 
 export interface ImageCropRect {
@@ -111,6 +129,178 @@ export interface DeckExtendedMeta {
   loopContinuously?: boolean;
   /** Click-to-jump slide action links keyed by element ID -> target slide ID */
   actionLinks?: Record<string, string>;
+  /** Deck-level Dynamic Header & Footer configuration */
+  headerFooter?: SlideHeaderFooterConfig;
+  /** Deck-level Live Slide Master configuration */
+  slideMaster?: SlideMasterConfig;
+  /** Named Custom Slide Shows (subsets of slide IDs) */
+  customShows?: Array<{ id: string; name: string; slideIds: string[] }>;
+  /** Slide ID of the Section Summary Zoom overview slide (if created) */
+  summaryZoomSlideId?: string;
+}
+
+export function defaultSlideHeaderFooter(): SlideHeaderFooterConfig {
+  return {
+    header_left: '',
+    header_center: '',
+    header_right: '',
+    footer_left: '',
+    footer_center: '',
+    footer_right: '',
+    show_date: false,
+    date_mode: 'auto',
+    fixed_date: '',
+    date_zone: 'footer_left',
+    show_slide_number: false,
+    slide_num_format: 'slash',
+    slide_num_start: 1,
+    slide_num_zone: 'footer_right',
+    dont_show_on_title: true,
+    font_family: '',
+    font_size: 11,
+    color: '',
+    opacity: 0.78,
+    header_divider: false,
+    footer_divider: false
+  };
+}
+
+export function defaultSlideMaster(): SlideMasterConfig {
+  return {
+    logo_url: '',
+    logo_position: 'top_right',
+    logo_height_px: 30,
+    accent_bar_position: 'none',
+    accent_bar_color: '',
+    accent_bar_thickness_px: 6,
+    title_font_family: '',
+    body_font_family: '',
+    title_color: '',
+    body_color: '',
+    header_y_pct: 2.5,
+    footer_y_pct: 92.5
+  };
+}
+
+export function resolveSlideSectionName(
+  slides: SlideData[],
+  slideId: string,
+  sections: SlideSectionDivider[] | undefined
+): string {
+  const secList = sections ?? [];
+  if (secList.length === 0) return '';
+  const startMap = new Map<string, string>();
+  for (const s of secList) {
+    if (s.startSlideId) startMap.set(s.startSlideId, s.title || 'Section');
+  }
+  let cur = '';
+  for (const sl of slides) {
+    if (startMap.has(sl.id)) cur = startMap.get(sl.id) || '';
+    if (sl.id === slideId) return sl.section_name || cur;
+  }
+  return '';
+}
+
+export function resolveEffectiveSlideHf(
+  deckHf: SlideHeaderFooterConfig | undefined,
+  slide: SlideData
+): SlideHeaderFooterConfig {
+  const base: SlideHeaderFooterConfig = { ...defaultSlideHeaderFooter(), ...(deckHf ?? {}) };
+  const merged: SlideHeaderFooterConfig = slide.header_footer_override
+    ? { ...base, ...slide.header_footer_override }
+    : base;
+
+  const hasModern = Boolean(
+    merged.header_left ||
+      merged.header_center ||
+      merged.header_right ||
+      merged.footer_left ||
+      merged.footer_center ||
+      merged.footer_right ||
+      merged.show_date ||
+      merged.show_slide_number
+  );
+  if (!hasModern && (slide.footer_text || slide.show_slide_number)) {
+    return {
+      ...merged,
+      footer_left: slide.footer_text || '',
+      show_slide_number: Boolean(slide.show_slide_number),
+      dont_show_on_title: false
+    };
+  }
+  return merged;
+}
+
+export function resolveSlideHfZones(params: {
+  hf: SlideHeaderFooterConfig;
+  slide: SlideData;
+  slideNumber: number;
+  totalSlides: number;
+  deckTitle: string;
+  sectionName: string;
+  locale?: string;
+}): { suppressed: boolean; zones: Record<SlideHfZone, string> } {
+  const { hf, slide, slideNumber, totalSlides, deckTitle, sectionName, locale = 'en-US' } = params;
+  const emptyZones: Record<SlideHfZone, string> = {
+    header_left: '',
+    header_center: '',
+    header_right: '',
+    footer_left: '',
+    footer_center: '',
+    footer_right: ''
+  };
+  const isTitleSlide = slideNumber === 1 || slide.layout === 'title';
+  if (hf.dont_show_on_title && isTitleSlide) {
+    return { suppressed: true, zones: emptyZones };
+  }
+
+  const startNum = Math.max(0, Math.min(999, Math.round(hf.slide_num_start ?? 1)));
+  const dispNum = startNum + (slideNumber - 1);
+  const dispTotal = Math.max(dispNum, startNum + totalSlides - 1);
+  const autoDate = new Date().toLocaleDateString(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric'
+  });
+  const dateVal = hf.date_mode === 'fixed' ? (hf.fixed_date || autoDate) : autoDate;
+
+  const expand = (raw: string): string => {
+    if (!raw) return '';
+    return raw
+      .replace(/\{title\}/gi, deckTitle || 'Untitled Deck')
+      .replace(/\{section\}/gi, sectionName || '')
+      .replace(/\{date\}/gi, dateVal)
+      .replace(/\{slide\}/gi, String(dispNum))
+      .replace(/\{slides\}/gi, String(dispTotal))
+      .trim();
+  };
+
+  const zones: Record<SlideHfZone, string> = {
+    header_left: expand(hf.header_left || ''),
+    header_center: expand(hf.header_center || ''),
+    header_right: expand(hf.header_right || ''),
+    footer_left: expand(hf.footer_left || ''),
+    footer_center: expand(hf.footer_center || ''),
+    footer_right: expand(hf.footer_right || '')
+  };
+
+  const rawAll = `${hf.header_left} ${hf.header_center} ${hf.header_right} ${hf.footer_left} ${hf.footer_center} ${hf.footer_right}`.toLowerCase();
+  if (hf.show_date && !rawAll.includes('{date}')) {
+    const dz = hf.date_zone || 'footer_left';
+    zones[dz] = zones[dz] ? `${zones[dz]}  ·  ${dateVal}` : dateVal;
+  }
+  if (hf.show_slide_number && !rawAll.includes('{slide}')) {
+    const pnStr =
+      hf.slide_num_format === 'plain'
+        ? String(dispNum)
+        : hf.slide_num_format === 'slide_x_of_y'
+          ? `Slide ${dispNum} of ${dispTotal}`
+          : `${dispNum} / ${dispTotal}`;
+    const sz = hf.slide_num_zone || 'footer_right';
+    zones[sz] = zones[sz] ? `${zones[sz]}  ·  ${pnStr}` : pnStr;
+  }
+
+  return { suppressed: false, zones };
 }
 
 export function emptyDeckMeta(): DeckExtendedMeta {
@@ -126,7 +316,9 @@ export function emptyDeckMeta(): DeckExtendedMeta {
     autoAdvanceBySlide: {},
     useRehearsedTimings: false,
     loopContinuously: false,
-    actionLinks: {}
+    actionLinks: {},
+    headerFooter: defaultSlideHeaderFooter(),
+    slideMaster: defaultSlideMaster()
   };
 }
 
@@ -156,7 +348,15 @@ export function loadDeckMeta(deckId: number | null): DeckExtendedMeta {
         parsed.autoAdvanceBySlide && typeof parsed.autoAdvanceBySlide === 'object' ? parsed.autoAdvanceBySlide : {},
       useRehearsedTimings: Boolean(parsed.useRehearsedTimings),
       loopContinuously: Boolean(parsed.loopContinuously),
-      actionLinks: parsed.actionLinks && typeof parsed.actionLinks === 'object' ? parsed.actionLinks : {}
+      actionLinks: parsed.actionLinks && typeof parsed.actionLinks === 'object' ? parsed.actionLinks : {},
+      headerFooter:
+        parsed.headerFooter && typeof parsed.headerFooter === 'object'
+          ? { ...defaultSlideHeaderFooter(), ...parsed.headerFooter }
+          : defaultSlideHeaderFooter(),
+      slideMaster:
+        parsed.slideMaster && typeof parsed.slideMaster === 'object'
+          ? { ...defaultSlideMaster(), ...parsed.slideMaster }
+          : defaultSlideMaster()
     };
   } catch {
     return emptyDeckMeta();

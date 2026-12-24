@@ -23,7 +23,9 @@ export type DeckThemePreset =
 
 export type SlideTransition = 'none' | 'fade' | 'slide' | 'zoom';
 export type ElementAnim = 'none' | 'fade_in' | 'fly_up' | 'zoom_in';
-export type SlideElementKind = 'text' | 'image' | 'shape' | 'table' | 'chart';
+export type SlideElementKind = 'text' | 'image' | 'shape' | 'table' | 'chart' | 'connector';
+export type ConnectorStyle = 'straight' | 'elbow' | 'curved';
+export type ConnectorPort = 'top' | 'right' | 'bottom' | 'left';
 export type ShapeKind =
   | 'rect'
   | 'rounded'
@@ -34,7 +36,15 @@ export type ShapeKind =
   | 'triangle'
   | 'star'
   | 'diamond'
-  | 'badge';
+  | 'badge'
+  | 'custom_svg';
+export type ImageCropShape = 'rect' | 'rounded' | 'circle' | 'diamond' | 'hexagon' | 'pill' | 'triangle';
+export type ImageColorFilter = 'none' | 'grayscale' | 'warm' | 'high_contrast' | 'soft_fade';
+export type ShapeMergeOp = 'combine' | 'union' | 'subtract' | 'intersect';
+export interface MergedSvgPath {
+  d: string;
+  op?: 'add' | 'sub' | 'int';
+}
 export type ChartKind = 'bar' | 'line' | 'pie' | 'donut';
 
 export interface DeckThemeSpec {
@@ -87,9 +97,14 @@ export interface SlideElement {
   filename?: string;
   fit?: 'contain' | 'cover';
   radius?: number;
+  crop_shape?: ImageCropShape;
+  color_filter?: ImageColorFilter;
+  alt_text?: string;
   // Shape properties
   shape_kind?: ShapeKind;
   icon_id?: string;
+  merge_op?: ShapeMergeOp;
+  svg_paths?: MergedSvgPath[];
   fill?: string;
   stroke?: string;
   stroke_width?: number;
@@ -103,6 +118,82 @@ export interface SlideElement {
   title?: string;
   labels?: string[];
   values?: number[];
+  // Smart Connector properties
+  connector_style?: ConnectorStyle;
+  start_el_id?: string;
+  start_port?: ConnectorPort;
+  end_el_id?: string;
+  end_port?: ConnectorPort;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  arrow_end?: boolean;
+  arrow_start?: boolean;
+  dashed?: boolean;
+}
+
+export type SlideHfZone =
+  | 'header_left'
+  | 'header_center'
+  | 'header_right'
+  | 'footer_left'
+  | 'footer_center'
+  | 'footer_right';
+
+export type SlideNumFormat = 'plain' | 'slash' | 'slide_x_of_y';
+
+export interface SlideHeaderFooterConfig {
+  header_left: string;
+  header_center: string;
+  header_right: string;
+  footer_left: string;
+  footer_center: string;
+  footer_right: string;
+  show_date: boolean;
+  date_mode: 'auto' | 'fixed';
+  fixed_date: string;
+  date_zone: SlideHfZone;
+  show_slide_number: boolean;
+  slide_num_format: SlideNumFormat;
+  slide_num_start: number;
+  slide_num_zone: SlideHfZone;
+  dont_show_on_title: boolean;
+  font_family: string;
+  font_size: number;
+  color: string;
+  opacity: number;
+  header_divider: boolean;
+  footer_divider: boolean;
+}
+
+export interface SlideMasterConfig {
+  logo_url: string;
+  logo_position: 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+  logo_height_px: number;
+  accent_bar_position: 'none' | 'top' | 'bottom' | 'left';
+  accent_bar_color: string;
+  accent_bar_thickness_px: number;
+  title_font_family: string;
+  body_font_family: string;
+  title_color: string;
+  body_color: string;
+  header_y_pct: number;
+  footer_y_pct: number;
+}
+
+export interface SlideCustomShow {
+  id: string;
+  name: string;
+  slideIds: string[];
+}
+
+export interface SlideDeckMeta {
+  headerFooter?: SlideHeaderFooterConfig;
+  slideMaster?: SlideMasterConfig;
+  sections?: Array<{ id: string; title: string; startSlideId: string; collapsed: boolean }>;
+  customShows?: SlideCustomShow[];
+  summaryZoomSlideId?: string;
 }
 
 export interface SlideData {
@@ -120,6 +211,9 @@ export interface SlideData {
   hidden?: boolean;
   show_slide_number?: boolean;
   footer_text?: string;
+  hide_master_graphics?: boolean;
+  section_name?: string;
+  header_footer_override?: Partial<SlideHeaderFooterConfig> | null;
   elements?: SlideElement[];
 }
 
@@ -130,6 +224,7 @@ export interface SlideDeck {
   theme_preset: DeckThemePreset;
   slides: SlideData[];
   slide_count: number;
+  deck_meta?: SlideDeckMeta;
   created_at: string;
   updated_at: string;
 }
@@ -144,6 +239,7 @@ export const createDeck = (payload: {
   dialect?: DialectCode;
   theme_preset?: DeckThemePreset;
   slides?: SlideData[];
+  deck_meta?: SlideDeckMeta;
 }) =>
   apiFetch<{ deck: SlideDeck }>('/api/decks', {
     method: 'POST',
@@ -177,6 +273,7 @@ export const updateDeck = (
     dialect?: DialectCode;
     theme_preset?: DeckThemePreset;
     slides?: SlideData[];
+    deck_meta?: SlideDeckMeta;
   }
 ) =>
   apiFetch<{ deck: SlideDeck }>(`/api/decks/${id}`, {

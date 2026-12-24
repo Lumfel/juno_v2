@@ -2,6 +2,7 @@
   import ColorPalettePicker from '../shared/ColorPalettePicker.svelte';
   import FontFamilyPicker from '../shared/FontFamilyPicker.svelte';
   import TemplateGalleryStrip, { type WordGalleryTemplate } from '../shared/TemplateGalleryStrip.svelte';
+  import { sanitizeCssColor, sanitizeHfFontFamily } from '../../lib/sanitizeHtml';
   import type {
     DialectCode,
     DocCustomMargins,
@@ -9,7 +10,9 @@
     DocMargins,
     DocOrientation,
     DocPageSize,
-    DocPaperStyle
+    DocPaperStyle,
+    DocStyleKey,
+    DocStyleSet
   } from '../../lib/bridge';
 
   export type WordRibbonTab =
@@ -49,15 +52,25 @@
     pageBorder: 'none' | 'box' | 'shadow' | 'hairline';
     showLineNumbers: boolean;
     readMode: boolean;
+    outlineViewOpen?: boolean;
     autoHyphenation: boolean;
+    keepWithNext?: boolean;
+    keepLinesTogether?: boolean;
+    widowOrphanControl?: boolean;
+    tableRepeatHeader?: boolean;
     trackChangesOn: boolean;
     trackedChangeCount: number;
+    markupView?: 'all' | 'simple' | 'none';
+    hasSelectedTrackedChange?: boolean;
     dialect: DialectCode;
     showRuler: boolean;
     viewLayout: 'single' | 'side_by_side';
     focusMode: boolean;
     leftSidebarOpen: boolean;
     rightInspectorOpen: boolean;
+    activeSectionNum?: number;
+    totalSections?: number;
+    styleSet?: DocStyleSet;
     onTabChange: (t: WordRibbonTab) => void;
     onNewDoc: () => void;
     onSelectGalleryTemplate: (tpl: WordGalleryTemplate) => void;
@@ -66,10 +79,14 @@
     onExport: (fmt: 'docx' | 'md' | 'html' | 'pdf') => void;
     onSaveNow: () => void;
     onOpenVersions: () => void;
+    onSendOutlineToSlides?: () => void;
+    onOpenMailMerge?: () => void;
+    onOpenCompare?: () => void;
     onExec: (cmd: string, val?: string) => void;
     onFontFamily: (f: string) => void;
     onFontSize: (s: string) => void;
-    onApplyStylePreset: (preset: 'normal' | 'no_spacing' | 'h1' | 'h2' | 'title' | 'quote') => void;
+    onApplyStylePreset: (preset: 'normal' | 'no_spacing' | 'h1' | 'h2' | 'h3' | 'title' | 'quote') => void;
+    onStyleChipContextMenu?: (key: DocStyleKey, e: MouseEvent) => void;
     onTextColor: (c: string) => void;
     onHighlightColor: (c: string) => void;
     onFormatPainter: () => void;
@@ -83,6 +100,10 @@
     onTableMergeRight: () => void;
     onTableSplitCell: () => void;
     onTableCellFill: (hex: string) => void;
+    onTableToggleRepeatHeader?: () => void;
+    onTableSort?: (mode: 'az' | 'za' | 'num_asc' | 'num_desc') => void;
+    onTableFormula?: (expr: '=SUM(ABOVE)' | '=AVG(ABOVE)' | '=COUNT(ABOVE)' | '=SUM(LEFT)') => void;
+    onTableRecalc?: () => void;
     onTableDelete: () => void;
     onUploadImage: () => void;
     onOpenGallery: () => void;
@@ -102,8 +123,13 @@
     onPageBorder: (b: 'none' | 'box' | 'shadow' | 'hairline') => void;
     onToggleLineNumbers: () => void;
     onToggleReadMode: () => void;
+    onToggleOutlineView?: () => void;
+    onToggleKeepWithNext?: () => void;
+    onToggleKeepLines?: () => void;
+    onToggleWidowControl?: () => void;
     onOpenLink: () => void;
     onInsertPageBreak: () => void;
+    onInsertSectionBreak?: (breakType: 'next_page' | 'continuous') => void;
     onInsertChecklist: () => void;
     onInsertCallout: () => void;
     onInsertRule: () => void;
@@ -126,12 +152,17 @@
     onEditFooter?: () => void;
     onInsertToc: () => void;
     onRefreshToc?: () => void;
+    onInsertCaption?: () => void;
+    onInsertListOfFigures?: () => void;
     onOpenFootnote: () => void;
     onOpenEndnote: () => void;
     onOpenCitations: () => void;
     onDialect: (d: DialectCode) => void;
     onRunProofread: () => void;
     onToggleTrackChanges: () => void;
+    onMarkupViewChange?: (view: 'all' | 'simple' | 'none') => void;
+    onAcceptOneChange?: () => void;
+    onRejectOneChange?: () => void;
     onAcceptAllChanges: () => void;
     onRejectAllChanges: () => void;
     onOpenComment: () => void;
@@ -174,15 +205,25 @@
     pageBorder,
     showLineNumbers,
     readMode,
+    outlineViewOpen = false,
     autoHyphenation,
+    keepWithNext = false,
+    keepLinesTogether = false,
+    widowOrphanControl = false,
+    tableRepeatHeader = false,
     trackChangesOn,
     trackedChangeCount,
+    markupView = 'all',
+    hasSelectedTrackedChange = false,
     dialect,
     showRuler,
     viewLayout,
     focusMode,
     leftSidebarOpen,
     rightInspectorOpen,
+    activeSectionNum = 1,
+    totalSections = 1,
+    styleSet = {},
     onTabChange,
     onNewDoc,
     onSelectGalleryTemplate,
@@ -191,10 +232,14 @@
     onExport,
     onSaveNow,
     onOpenVersions,
+    onSendOutlineToSlides,
+    onOpenMailMerge,
+    onOpenCompare,
     onExec,
     onFontFamily,
     onFontSize,
     onApplyStylePreset,
+    onStyleChipContextMenu,
     onTextColor,
     onHighlightColor,
     onFormatPainter,
@@ -208,6 +253,10 @@
     onTableMergeRight,
     onTableSplitCell,
     onTableCellFill,
+    onTableToggleRepeatHeader,
+    onTableSort,
+    onTableFormula,
+    onTableRecalc,
     onTableDelete,
     onUploadImage,
     onOpenGallery,
@@ -227,8 +276,13 @@
     onPageBorder,
     onToggleLineNumbers,
     onToggleReadMode,
+    onToggleOutlineView,
+    onToggleKeepWithNext,
+    onToggleKeepLines,
+    onToggleWidowControl,
     onOpenLink,
     onInsertPageBreak,
+    onInsertSectionBreak,
     onInsertChecklist,
     onInsertCallout,
     onInsertRule,
@@ -251,12 +305,17 @@
     onEditFooter,
     onInsertToc,
     onRefreshToc,
+    onInsertCaption,
+    onInsertListOfFigures,
     onOpenFootnote,
     onOpenEndnote,
     onOpenCitations,
     onDialect,
     onRunProofread,
     onToggleTrackChanges,
+    onMarkupViewChange,
+    onAcceptOneChange,
+    onRejectOneChange,
     onAcceptAllChanges,
     onRejectAllChanges,
     onOpenComment,
@@ -284,6 +343,22 @@
   ];
 
   let fileNewExpanded = $state(true);
+
+  function styleChipPreviewCss(key: DocStyleKey): string {
+    const def = styleSet?.[key];
+    if (!def) return '';
+    const bits: string[] = [];
+    const ff = sanitizeHfFontFamily(def.font_family);
+    if (ff) bits.push(`font-family:'${ff}', system-ui, sans-serif`);
+    const col = sanitizeCssColor(def.color, '');
+    if (col && col !== 'transparent') bits.push(`color:${col}`);
+    if (def.bold === true) bits.push('font-weight:700');
+    else if (def.bold === false) bits.push('font-weight:400');
+    if (def.italic === true) bits.push('font-style:italic');
+    else if (def.italic === false) bits.push('font-style:normal');
+    if (def.underline === true) bits.push('text-decoration:underline');
+    return bits.join('; ');
+  }
 </script>
 
 <div class="word-ribbon hairline-b no-print">
@@ -320,6 +395,31 @@
         <button type="button" class="rb inner-fill" onclick={() => onExport('md')} title="Export Markdown .md">.md</button>
         <button type="button" class="rb inner-fill" onclick={() => onExport('html')} title="Export standalone HTML">.html</button>
       </div>
+      {#if onSendOutlineToSlides || onOpenMailMerge}
+        <span class="rib-div"></span>
+        <div class="rib-grp">
+          {#if onSendOutlineToSlides}
+            <button
+              type="button"
+              class="rb inner-fill"
+              onclick={onSendOutlineToSlides}
+              title="Convert H1/H2/H3 headings and bullet points into a new Juno Slides deck in 1 click"
+            >
+              📽 Send Outline to Slides →
+            </button>
+          {/if}
+          {#if onOpenMailMerge}
+            <button
+              type="button"
+              class="rb inner-fill"
+              onclick={onOpenMailMerge}
+              title="Offline CSV Mail Merge — substitute placeholders into .docx pack or printable HTML/PDF"
+            >
+              ✉ Mail Merge
+            </button>
+          {/if}
+        </div>
+      {/if}
 
     {:else if ribbonTab === 'home'}
       <!-- Clipboard -->
@@ -409,25 +509,83 @@
       </div>
       <span class="rib-div"></span>
 
-      <!-- Visual Styles Gallery -->
+      <!-- Visual Styles Gallery (Right-click to Update Style to Match Selection) -->
       <div class="rib-grp styles-gal" role="group" aria-label="Styles Gallery">
-        <button type="button" class="style-chip inner-fill" class:active={blockStyle === 'P'} onclick={() => onApplyStylePreset('normal')} title="Normal paragraph style">
-          <span class="st-prev">AaBb</span><small>Normal</small>
+        <button
+          type="button"
+          class="style-chip inner-fill"
+          class:active={blockStyle === 'P'}
+          class:customized={Boolean(styleSet?.normal)}
+          onclick={() => onApplyStylePreset('normal')}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            onStyleChipContextMenu?.('normal', e);
+          }}
+          title="Normal paragraph style — right-click to Update to Match Selection"
+        >
+          <span class="st-prev" style={styleChipPreviewCss('normal')}>AaBb</span><small>Normal</small>
         </button>
         <button type="button" class="style-chip inner-fill" onclick={() => onApplyStylePreset('no_spacing')} title="No Spacing paragraph style">
           <span class="st-prev tight">AaBb</span><small>No Space</small>
         </button>
-        <button type="button" class="style-chip inner-fill" class:active={blockStyle === 'H1'} onclick={() => onApplyStylePreset('h1')} title="Heading 1">
-          <span class="st-prev h1">AaBb</span><small>Heading 1</small>
+        <button
+          type="button"
+          class="style-chip inner-fill"
+          class:active={blockStyle === 'H1'}
+          class:customized={Boolean(styleSet?.h1)}
+          onclick={() => onApplyStylePreset('h1')}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            onStyleChipContextMenu?.('h1', e);
+          }}
+          title="Heading 1 — right-click to Update to Match Selection"
+        >
+          <span class="st-prev h1" style={styleChipPreviewCss('h1')}>AaBb</span><small>Heading 1</small>
         </button>
-        <button type="button" class="style-chip inner-fill" class:active={blockStyle === 'H2'} onclick={() => onApplyStylePreset('h2')} title="Heading 2">
-          <span class="st-prev h2">AaBb</span><small>Heading 2</small>
+        <button
+          type="button"
+          class="style-chip inner-fill"
+          class:active={blockStyle === 'H2'}
+          class:customized={Boolean(styleSet?.h2)}
+          onclick={() => onApplyStylePreset('h2')}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            onStyleChipContextMenu?.('h2', e);
+          }}
+          title="Heading 2 — right-click to Update to Match Selection"
+        >
+          <span class="st-prev h2" style={styleChipPreviewCss('h2')}>AaBb</span><small>Heading 2</small>
+        </button>
+        <button
+          type="button"
+          class="style-chip inner-fill"
+          class:active={blockStyle === 'H3'}
+          class:customized={Boolean(styleSet?.h3)}
+          onclick={() => onApplyStylePreset('h3')}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            onStyleChipContextMenu?.('h3', e);
+          }}
+          title="Heading 3 — right-click to Update to Match Selection"
+        >
+          <span class="st-prev h3" style={styleChipPreviewCss('h3')}>AaBb</span><small>Heading 3</small>
         </button>
         <button type="button" class="style-chip inner-fill" onclick={() => onApplyStylePreset('title')} title="Document Title">
           <span class="st-prev ttl">Title</span><small>Title</small>
         </button>
-        <button type="button" class="style-chip inner-fill" class:active={blockStyle === 'BLOCKQUOTE'} onclick={() => onApplyStylePreset('quote')} title="Quote block">
-          <span class="st-prev qt">“Aa”</span><small>Quote</small>
+        <button
+          type="button"
+          class="style-chip inner-fill"
+          class:active={blockStyle === 'BLOCKQUOTE'}
+          class:customized={Boolean(styleSet?.quote)}
+          onclick={() => onApplyStylePreset('quote')}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            onStyleChipContextMenu?.('quote', e);
+          }}
+          title="Quote block — right-click to Update to Match Selection"
+        >
+          <span class="st-prev qt" style={styleChipPreviewCss('quote')}>“Aa”</span><small>Quote</small>
         </button>
       </div>
       <span class="rib-div"></span>
@@ -524,6 +682,56 @@
             onChange={(hex) => onTableCellFill(hex)}
             onClear={() => onTableCellFill('')}
           />
+          {#if onTableToggleRepeatHeader}
+            <button
+              type="button"
+              class="rb inner-fill"
+              class:active={tableRepeatHeader}
+              onclick={onTableToggleRepeatHeader}
+              title="Repeat Header Row across page breaks (thead + OOXML tblHeader)"
+            >Repeat Hdr</button>
+          {/if}
+          {#if onTableSort}
+            <select
+              class="rsel inner-fill"
+              aria-label="Sort table column"
+              title="Sort table rows by current column"
+              onchange={(e) => {
+                const s = e.currentTarget as HTMLSelectElement;
+                const v = s.value as '' | 'az' | 'za' | 'num_asc' | 'num_desc';
+                s.value = '';
+                if (v) onTableSort(v);
+              }}
+            >
+              <option value="">Sort ▾</option>
+              <option value="az">Sort A → Z</option>
+              <option value="za">Sort Z → A</option>
+              <option value="num_asc">Numeric ↑</option>
+              <option value="num_desc">Numeric ↓</option>
+            </select>
+          {/if}
+          {#if onTableFormula}
+            <select
+              class="rsel inner-fill"
+              aria-label="Insert table formula"
+              title="Insert formula into current table cell"
+              onchange={(e) => {
+                const s = e.currentTarget as HTMLSelectElement;
+                const v = s.value as '' | '=SUM(ABOVE)' | '=AVG(ABOVE)' | '=COUNT(ABOVE)' | '=SUM(LEFT)';
+                s.value = '';
+                if (v) onTableFormula(v);
+              }}
+            >
+              <option value="">ƒx Formula ▾</option>
+              <option value="=SUM(ABOVE)">=SUM(ABOVE)</option>
+              <option value="=AVG(ABOVE)">=AVG(ABOVE)</option>
+              <option value="=COUNT(ABOVE)">=COUNT(ABOVE)</option>
+              <option value="=SUM(LEFT)">=SUM(LEFT)</option>
+            </select>
+          {/if}
+          {#if onTableRecalc}
+            <button type="button" class="rb inner-fill" onclick={onTableRecalc} title="Recalculate all formula cells in active table">↻ Recalc</button>
+          {/if}
           <button type="button" class="rb inner-fill del" onclick={onTableDelete} title="Delete table">×Table</button>
         </div>
       {/if}
@@ -626,6 +834,55 @@
           <input type="number" step="0.1" min="0.25" max="2.5" class="rnum inner-fill" value={customMargins.top_in} oninput={(e) => onCustomMargins({ ...customMargins, top_in: Number((e.currentTarget as HTMLInputElement).value) })} title="Top margin (in)" aria-label="Top margin in inches" />
           <input type="number" step="0.1" min="0.25" max="2.5" class="rnum inner-fill" value={customMargins.left_in} oninput={(e) => onCustomMargins({ ...customMargins, left_in: Number((e.currentTarget as HTMLInputElement).value) })} title="Left margin (in)" aria-label="Left margin in inches" />
         {/if}
+        <button
+          type="button"
+          class="rb inner-fill"
+          class:active={Boolean(customMargins.mirror_margins)}
+          onclick={() => onCustomMargins({ ...customMargins, mirror_margins: !customMargins.mirror_margins })}
+          title="Mirror Margins — alternate inside/outside margins on odd vs. even pages for book/thesis binding"
+        >
+          Mirror
+        </button>
+        <label class="rib-num-lbl" title="Binding Gutter margin in inches (0.0 – 1.5 in)">
+          <span>Gutter</span>
+          <input
+            type="number"
+            step="0.1"
+            min="0"
+            max="1.5"
+            class="rnum inner-fill"
+            value={customMargins.gutter_in ?? 0}
+            oninput={(e) =>
+              onCustomMargins({
+                ...customMargins,
+                gutter_in: Math.max(0, Math.min(1.5, Number((e.currentTarget as HTMLInputElement).value) || 0))
+              })}
+            aria-label="Gutter margin in inches"
+          />
+        </label>
+        <select
+          class="rsel inner-fill"
+          aria-label="Insert Page or Section Break"
+          title="Insert Page Break or Section Break (Next Page / Continuous)"
+          onchange={(e) => {
+            const sel = e.currentTarget as HTMLSelectElement;
+            const v = sel.value;
+            sel.value = '';
+            if (v === 'page') onInsertPageBreak();
+            else if (v === 'next_page') onInsertSectionBreak?.('next_page');
+            else if (v === 'continuous') onInsertSectionBreak?.('continuous');
+          }}
+        >
+          <option value="">Breaks ▾</option>
+          <option value="page">Page Break</option>
+          <option value="next_page">Section Break (Next Page)</option>
+          <option value="continuous">Section Break (Continuous)</option>
+        </select>
+        {#if totalSections > 1}
+          <span class="sec-pill" title="Orientation &amp; Columns apply to this section">
+            Sec {activeSectionNum}/{totalSections}
+          </span>
+        {/if}
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
@@ -671,12 +928,50 @@
           Line #
         </button>
       </div>
+      {#if onToggleKeepWithNext || onToggleKeepLines || onToggleWidowControl}
+        <span class="rib-div"></span>
+        <div class="rib-grp">
+          {#if onToggleKeepWithNext}
+            <button
+              type="button"
+              class="rb inner-fill"
+              class:active={keepWithNext}
+              onclick={onToggleKeepWithNext}
+              title="Keep with Next — prevent page break between this paragraph/heading and the next paragraph"
+            >Keep Next</button>
+          {/if}
+          {#if onToggleKeepLines}
+            <button
+              type="button"
+              class="rb inner-fill"
+              class:active={keepLinesTogether}
+              onclick={onToggleKeepLines}
+              title="Keep Lines Together — prevent splitting this paragraph across a page break"
+            >Keep Lines</button>
+          {/if}
+          {#if onToggleWidowControl}
+            <button
+              type="button"
+              class="rb inner-fill"
+              class:active={widowOrphanControl}
+              onclick={onToggleWidowControl}
+              title="Widow/Orphan Control — prevent single orphan/widow lines at page boundaries"
+            >Widow/Orphan</button>
+          {/if}
+        </div>
+      {/if}
 
     {:else if ribbonTab === 'references'}
       <div class="rib-grp">
         <button type="button" class="rb inner-fill" onclick={onInsertToc} title="Insert Auto Table of Contents from H1/H2/H3 headings">TOC</button>
         {#if onRefreshToc}
           <button type="button" class="rb inner-fill" onclick={onRefreshToc} title="Refresh existing Table of Contents from current headings">↻ Refresh TOC</button>
+        {/if}
+        {#if onInsertCaption}
+          <button type="button" class="rb inner-fill" onclick={onInsertCaption} title="Insert auto-numbered Figure or Table caption (Figure 1, Table 1…)">+ Caption</button>
+        {/if}
+        {#if onInsertListOfFigures}
+          <button type="button" class="rb inner-fill" onclick={onInsertListOfFigures} title="Insert or refresh clickable List of Figures / Tables from all captions">List of Figures / Tables</button>
         {/if}
         <button type="button" class="rb inner-fill" onclick={onOpenFootnote} title="Insert footnote">Footnote</button>
         <button type="button" class="rb inner-fill" onclick={onOpenEndnote} title="Insert endnote (Roman numeral)">Endnote</button>
@@ -745,17 +1040,54 @@
           class="rb inner-fill"
           class:active={trackChangesOn}
           onclick={onToggleTrackChanges}
-          title="Track inline insertions and deletions with Accept/Reject"
+          title="Track inline insertions (<ins>) and deletions (<del>) with Accept/Reject"
         >
           Track Changes{trackedChangeCount > 0 ? ` (${trackedChangeCount})` : ''}
         </button>
+        {#if onMarkupViewChange}
+          <select
+            class="rsel inner-fill"
+            value={markupView}
+            onchange={(e) => onMarkupViewChange((e.currentTarget as HTMLSelectElement).value as 'all' | 'simple' | 'none')}
+            title="Markup display mode (All Markup, Simple Markup, No Markup)"
+            aria-label="Markup view"
+          >
+            <option value="all">All Markup</option>
+            <option value="simple">Simple Markup</option>
+            <option value="none">No Markup</option>
+          </select>
+        {/if}
         {#if trackedChangeCount > 0}
+          {#if onAcceptOneChange}
+            <button
+              type="button"
+              class="rb inner-fill"
+              disabled={!hasSelectedTrackedChange && trackedChangeCount === 0}
+              onclick={onAcceptOneChange}
+              title="Accept current or next tracked change"
+            >✓ Accept</button>
+          {/if}
+          {#if onRejectOneChange}
+            <button
+              type="button"
+              class="rb inner-fill del"
+              disabled={!hasSelectedTrackedChange && trackedChangeCount === 0}
+              onclick={onRejectOneChange}
+              title="Reject current or next tracked change"
+            >× Reject</button>
+          {/if}
           <button type="button" class="rb inner-fill" onclick={onAcceptAllChanges} title="Accept all tracked insertions and deletions">✓ Accept All</button>
           <button type="button" class="rb inner-fill del" onclick={onRejectAllChanges} title="Reject all tracked insertions and deletions">× Reject All</button>
         {/if}
       </div>
       <span class="rib-div"></span>
       <div class="rib-grp">
+        {#if onOpenCompare}
+          <button type="button" class="rb inner-fill" onclick={onOpenCompare} title="Compare two saved versions or documents side-by-side with inline redlines">⇄ Compare</button>
+        {/if}
+        {#if onOpenMailMerge}
+          <button type="button" class="rb inner-fill" onclick={onOpenMailMerge} title="Offline CSV Mail Merge into .docx zip or printable HTML/PDF">✉ Mail Merge</button>
+        {/if}
         <button type="button" class="rb ic inner-fill" onclick={onOpenComment} title="Add comment on selection" aria-label="Add comment">💬</button>
         <button type="button" class="rb ic inner-fill" onclick={onOpenFindReplace} title="Find & Replace (Ctrl+H)" aria-label="Find and Replace">⌕</button>
         <button type="button" class="rb inner-fill" onclick={onAskAi} title="Optional: send excerpt to Juno Chat">Ask AI →</button>
@@ -764,7 +1096,10 @@
     {:else}
       <!-- View -->
       <div class="rib-grp">
-        <button type="button" class="rb inner-fill" class:active={readMode} onclick={onToggleReadMode} title="Distraction-free full-screen Read Mode">📖 Read Mode</button>
+        {#if onToggleOutlineView}
+          <button type="button" class="rb inner-fill" class:active={outlineViewOpen} onclick={onToggleOutlineView} title="Outline View — collapse/expand H1–H3 sections &amp; drag-reorder whole chapters">≡ Outline View</button>
+        {/if}
+        <button type="button" class="rb inner-fill" class:active={readMode} onclick={onToggleReadMode} title="Distraction-free full-screen Read Mode (Light / Sepia / Dark)">📖 Read Mode</button>
         <button type="button" class="rb ic inner-fill" class:active={viewLayout === 'single'} onclick={() => onViewLayout('single')} title="Print Layout (Single Page)" aria-label="Single Page">▭</button>
         <button type="button" class="rb ic inner-fill" class:active={viewLayout === 'side_by_side'} onclick={() => onViewLayout('side_by_side')} title="Side-by-Side (2-Page Spread)" aria-label="Side by Side">▯▯</button>
         <button type="button" class="rb ic inner-fill" class:active={focusMode} onclick={onToggleFocus} title="Focus Mode" aria-label="Focus Mode">⛶</button>
@@ -869,10 +1204,19 @@
   .rnum {
     width: 54px;
   }
+  .rib-num-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
   .styles-gal {
     gap: 5px;
   }
   .style-chip {
+    position: relative;
     display: inline-flex;
     flex-direction: column;
     align-items: center;
@@ -885,6 +1229,16 @@
     line-height: 1.05;
     white-space: nowrap;
     flex-shrink: 0;
+  }
+  .style-chip.customized::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--brand);
   }
   .style-chip.active {
     box-shadow: inset 0 0 0 1.5px var(--brand);
@@ -905,6 +1259,11 @@
     font-weight: 600;
     font-size: 11.5px;
   }
+  .st-prev.h3 {
+    font-weight: 600;
+    font-size: 10.5px;
+    opacity: 0.9;
+  }
   .st-prev.ttl {
     font-weight: 700;
     letter-spacing: 0.04em;
@@ -912,5 +1271,16 @@
   .st-prev.qt {
     font-style: italic;
     color: var(--muted);
+  }
+  .sec-pill {
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: rgba(var(--brand-rgb, 255, 122, 61), 0.18);
+    color: var(--brand);
+    border: 1px solid rgba(var(--brand-rgb, 255, 122, 61), 0.36);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 </style>

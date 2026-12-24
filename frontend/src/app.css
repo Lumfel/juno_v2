@@ -775,12 +775,17 @@ input[type='range'].juno-slider::-webkit-slider-thumb {
 
 /* Clean Print / Save-as-PDF output for Juno Word Pro & Slides Pro */
 @media print {
+  * {
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
   html,
   body,
   #app {
     background: #ffffff !important;
     color: #000000 !important;
     overflow: visible !important;
+    height: auto !important;
   }
   .space-cosmos,
   .swiss-grid,
