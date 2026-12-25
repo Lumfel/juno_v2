@@ -159,37 +159,53 @@
   async function handleAddTask() {
     const title = newTaskTitle.trim();
     if (!title) return;
-    const res = await createTask({
-      title,
-      start_date: newTaskDate,
-      days: Math.max(1, Number(newTaskDays) || 1),
-      workspace_id: activeWorkspaceId
-    });
-    newTaskTitle = '';
-    selectedTaskId = res.task.id;
-    await loadAll();
-    onNotify(`Added task #${res.task.id}: ${res.task.title}`, res.undo_id);
+    try {
+      const res = await createTask({
+        title,
+        start_date: newTaskDate,
+        days: Math.max(1, Number(newTaskDays) || 1),
+        workspace_id: activeWorkspaceId
+      });
+      newTaskTitle = '';
+      selectedTaskId = res.task.id;
+      await loadAll();
+      onNotify(`Added task #${res.task.id}: ${res.task.title}`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not add task.');
+    }
   }
 
   async function handleToggleTask(t: TaskItem) {
-    const res = await updateTask(t.id, { done: t.done ? 0 : 1 });
-    await loadAll();
-    onNotify(`Updated task #${t.id}`, res.undo_id);
+    try {
+      const res = await updateTask(t.id, { done: t.done ? 0 : 1 });
+      await loadAll();
+      onNotify(`Updated task #${t.id}`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update task.');
+    }
   }
 
   async function handleShiftTask(t: TaskItem, dayDelta: number, durationDelta = 0) {
-    const nextStart = addDaysIso(t.start_date, dayDelta);
-    const nextDays = Math.max(1, t.days + durationDelta);
-    const res = await updateTask(t.id, { start_date: nextStart, days: nextDays });
-    await loadAll();
-    onNotify(`Updated #${t.id} (${nextStart}, ${nextDays}d)`, res.undo_id);
+    try {
+      const nextStart = addDaysIso(t.start_date, dayDelta);
+      const nextDays = Math.max(1, t.days + durationDelta);
+      const res = await updateTask(t.id, { start_date: nextStart, days: nextDays });
+      await loadAll();
+      onNotify(`Updated #${t.id} (${nextStart}, ${nextDays}d)`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not reschedule task.');
+    }
   }
 
   async function handleDeleteTask(t: TaskItem) {
-    const res = await deleteTask(t.id);
-    if (selectedTaskId === t.id) selectedTaskId = null;
-    await loadAll();
-    onNotify(`Deleted task #${t.id}`, res.undo_id);
+    try {
+      const res = await deleteTask(t.id);
+      if (selectedTaskId === t.id) selectedTaskId = null;
+      await loadAll();
+      onNotify(`Deleted task #${t.id}`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not delete task.');
+    }
   }
 
   function applyQuickReminderTime(preset: '1h' | 'tonight' | 'tomorrow') {
@@ -213,37 +229,53 @@
   async function handleAddReminder() {
     const title = newRemTitle.trim();
     if (!title || !newRemDue) return;
-    const res = await createReminder({ title, due_at: newRemDue, workspace_id: activeWorkspaceId });
-    newRemTitle = '';
-    await loadAll();
-    onNotify(`Reminder #${res.reminder.id} scheduled.`, res.undo_id);
+    try {
+      const res = await createReminder({ title, due_at: newRemDue, workspace_id: activeWorkspaceId });
+      newRemTitle = '';
+      await loadAll();
+      onNotify(`Reminder #${res.reminder.id} scheduled.`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not add reminder.');
+    }
   }
 
   async function handleToggleReminder(r: ReminderItem) {
-    const res = await updateReminder(r.id, { done: !r.done });
-    await loadAll();
-    onNotify(`Updated reminder #${r.id}`, res.undo_id);
+    try {
+      const res = await updateReminder(r.id, { done: !r.done });
+      await loadAll();
+      onNotify(`Updated reminder #${r.id}`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update reminder.');
+    }
   }
 
   async function handleDeleteReminder(r: ReminderItem) {
-    const res = await deleteReminder(r.id);
-    await loadAll();
-    onNotify(`Removed reminder #${r.id}`, res.undo_id);
+    try {
+      const res = await deleteReminder(r.id);
+      await loadAll();
+      onNotify(`Removed reminder #${r.id}`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not delete reminder.');
+    }
   }
 
   async function handleAddNode() {
     const title = newNodeTitle.trim();
     if (!title) return;
-    const offset = nodes.length * 36;
-    const res = await createWorkflowNode({
-      title,
-      x: 60 + (offset % 420),
-      y: 70 + ((offset * 2) % 220),
-      workspace_id: activeWorkspaceId
-    });
-    newNodeTitle = '';
-    await loadAll();
-    onNotify(`Added workflow node #${res.node.id}`, res.undo_id);
+    try {
+      const offset = nodes.length * 36;
+      const res = await createWorkflowNode({
+        title,
+        x: 60 + (offset % 420),
+        y: 70 + ((offset * 2) % 220),
+        workspace_id: activeWorkspaceId
+      });
+      newNodeTitle = '';
+      await loadAll();
+      onNotify(`Added workflow node #${res.node.id}`, res.undo_id);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not add workflow node.');
+    }
   }
 
   function startDragNode(e: PointerEvent, node: WorkflowNode) {
@@ -271,7 +303,11 @@
     const target = nodes.find((n) => n.id === draggingNodeId);
     draggingNodeId = null;
     if (target) {
-      await updateWorkflowNode(target.id, { x: target.x, y: target.y });
+      try {
+        await updateWorkflowNode(target.id, { x: target.x, y: target.y });
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'Could not save node position.');
+      }
     }
   }
 
@@ -282,27 +318,32 @@
     askBusy = true;
     askReply = '';
     let acc = '';
-    await streamChat(
-      { message: q, session_id: `workspace-${activeWorkspaceId}`, mode: 'workspace' },
-      {
-        onToken(delta) {
-          acc += delta;
-          askReply = acc;
-        },
-        onDone(done) {
-          askReply = done.content || acc || 'Done.';
-          if (done.undo_ids?.length) {
-            onNotify(`Juno updated workspace.`, done.undo_ids[done.undo_ids.length - 1]);
+    try {
+      await streamChat(
+        { message: q, session_id: `workspace-${activeWorkspaceId}`, mode: 'workspace' },
+        {
+          onToken(delta) {
+            acc += delta;
+            askReply = acc;
+          },
+          onDone(done) {
+            askReply = done.content || acc || 'Done.';
+            if (done.undo_ids?.length) {
+              onNotify(`Juno updated workspace.`, done.undo_ids[done.undo_ids.length - 1]);
+            }
+            localLedgerRefresh += 1;
+            void loadAll();
+          },
+          onError(msg) {
+            askReply = `Ollama unavailable (${msg}).`;
           }
-          localLedgerRefresh += 1;
-          void loadAll();
-        },
-        onError(msg) {
-          askReply = `Ollama unavailable (${msg}).`;
         }
-      }
-    );
-    askBusy = false;
+      );
+    } catch (err) {
+      askReply = `Ollama unavailable (${err instanceof Error ? err.message : 'stream error'}).`;
+    } finally {
+      askBusy = false;
+    }
   }
 
   // Calendar grid helper
@@ -357,10 +398,6 @@
   $effect(() => {
     void refreshSignal;
     void activeWorkspaceId;
-    void loadAll();
-  });
-
-  onMount(() => {
     void loadAll();
   });
 </script>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { isSafeLocalAssetUrl } from '../lib/sanitizeHtml';
   import {
     attachLedgerReceipt,
     closeLedgerPeriod,
@@ -979,7 +980,7 @@
 
             <div class="detail-sec">
               <span class="sec-lbl">Receipt</span>
-              {#if selectedEntry.receipt_url}
+              {#if selectedEntry.receipt_url && isSafeLocalAssetUrl(selectedEntry.receipt_url)}
                 <div class="receipt-box">
                   <img src={selectedEntry.receipt_url} alt="Receipt" class="receipt-img" />
                   <button type="button" class="text-link danger" onclick={() => selectedEntry && handleRemoveReceipt(selectedEntry)}>

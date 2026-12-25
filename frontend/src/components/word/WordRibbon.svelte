@@ -33,6 +33,16 @@
     textColor: string;
     highlightColor: string;
     formatPainterActive: boolean;
+    activeFormats?: {
+      bold: boolean;
+      italic: boolean;
+      underline: boolean;
+      strike: boolean;
+      sub: boolean;
+      sup: boolean;
+      ul: boolean;
+      ol: boolean;
+    };
     inTable: boolean;
     pageSize: DocPageSize;
     margins: DocMargins;
@@ -186,6 +196,16 @@
     textColor,
     highlightColor,
     formatPainterActive,
+    activeFormats = {
+      bold: false,
+      italic: false,
+      underline: false,
+      strike: false,
+      sub: false,
+      sup: false,
+      ul: false,
+      ol: false
+    },
     inTable,
     pageSize,
     margins,
@@ -455,12 +475,12 @@
             <option value={sz}>{sz}</option>
           {/each}
         </select>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('bold')} title="Bold (Ctrl+B)" aria-label="Bold"><strong>B</strong></button>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('italic')} title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('underline')} title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('strikeThrough')} title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('subscript')} title="Subscript" aria-label="Subscript">x<sub>2</sub></button>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('superscript')} title="Superscript" aria-label="Superscript">x<sup>2</sup></button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.bold} aria-pressed={activeFormats.bold} onclick={() => onExec('bold')} title="Bold (Ctrl+B)" aria-label="Bold"><strong>B</strong></button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.italic} aria-pressed={activeFormats.italic} onclick={() => onExec('italic')} title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.underline} aria-pressed={activeFormats.underline} onclick={() => onExec('underline')} title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.strike} aria-pressed={activeFormats.strike} onclick={() => onExec('strikeThrough')} title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.sub} aria-pressed={activeFormats.sub} onclick={() => onExec('subscript')} title="Subscript" aria-label="Subscript">x<sub>2</sub></button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.sup} aria-pressed={activeFormats.sup} onclick={() => onExec('superscript')} title="Superscript" aria-label="Superscript">x<sup>2</sup></button>
         <ColorPalettePicker
           value={textColor}
           variant="text"
@@ -485,8 +505,8 @@
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('justifyCenter')} title="Center" aria-label="Align Center">≣</button>
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('justifyRight')} title="Align Right" aria-label="Align Right">⫤</button>
         <button type="button" class="rb ic inner-fill" onclick={() => onExec('justifyFull')} title="Justify" aria-label="Justify">▤</button>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('insertUnorderedList')} title="Bullets" aria-label="Bulleted list">•≡</button>
-        <button type="button" class="rb ic inner-fill" onclick={() => onExec('insertOrderedList')} title="Numbering" aria-label="Numbered list">1.</button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.ul} aria-pressed={activeFormats.ul} onclick={() => onExec('insertUnorderedList')} title="Bullets" aria-label="Bulleted list">•≡</button>
+        <button type="button" class="rb ic inner-fill" class:active={activeFormats.ol} aria-pressed={activeFormats.ol} onclick={() => onExec('insertOrderedList')} title="Numbering" aria-label="Numbered list">1.</button>
         <select
           class="rsel inner-fill"
           value={lineSpacing}

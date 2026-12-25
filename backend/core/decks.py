@@ -1939,6 +1939,10 @@ class DecksService:
         if not raw_bytes:
             raise ValueError("Uploaded .pptx file is empty.")
 
+        from backend.api._uploads import validate_zip_bomb
+
+        validate_zip_bomb(raw_bytes, label="Uploaded .pptx")
+
         try:
             from pptx import Presentation
             from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -1954,6 +1958,10 @@ class DecksService:
         slide_h = float(prs.slide_height or 1)
         imported_slides: list[dict[str, Any]] = []
         bg_lums: list[float] = []
+        extracted_images = 0
+        max_pptx_images = 100
+        max_pptx_image_bytes = 15 * 1024 * 1024
+        fmt_to_ext = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
 
         for s_idx, ppt_slide in enumerate(prs.slides):
             elements: list[dict[str, Any]] = []
@@ -1980,13 +1988,27 @@ class DecksService:
                     continue
 
                 if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                    if extracted_images >= max_pptx_images:
+                        continue
                     try:
                         img_blob = shape.image.blob
-                        ext = f".{(shape.image.ext or 'png').lower().lstrip('.')}"
-                        if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-                            ext = ".png"
+                        if not img_blob or len(img_blob) > max_pptx_image_bytes:
+                            continue
+                        from PIL import Image, UnidentifiedImageError
+
+                        try:
+                            with Image.open(io.BytesIO(img_blob)) as im_v:
+                                im_v.verify()
+                            with Image.open(io.BytesIO(img_blob)) as im_f:
+                                fmt = (im_f.format or "").upper()
+                        except (UnidentifiedImageError, Image.DecompressionBombError, OSError):
+                            continue
+                        ext = fmt_to_ext.get(fmt)
+                        if not ext:
+                            continue
                         saved_name = f"slide_{uuid.uuid4().hex[:10]}{ext}"
                         (self.media_dir / saved_name).write_bytes(img_blob)
+                        extracted_images += 1
                         elements.append(
                             normalize_element(
                                 {

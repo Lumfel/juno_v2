@@ -3,6 +3,7 @@
   import CommandPanel from './CommandPanel.svelte';
   import PoemBox from './PoemBox.svelte';
   import type { CommandPanelSettings } from '../lib/commandPanelSettings';
+  import type { JunoMusicPlayer, MusicSnapshot } from '../lib/musicPlayer';
   import type { PageId } from '../lib/particleEngine';
   import type { ThemeKey } from '../lib/themes';
 
@@ -12,6 +13,16 @@
     commandPanelSettings: CommandPanelSettings;
     desktopMode?: boolean;
     poemLoop?: boolean;
+    musicSnap?: MusicSnapshot;
+    musicPlayer?: JunoMusicPlayer | null;
+    voiceOrbOpen?: boolean;
+    onToggleMusic?: () => void;
+    onSetMusicShuffle?: (on: boolean) => void;
+    onSetMusicVolume?: (vol: number) => void;
+    onRescanMusic?: () => void;
+    onOpenVoiceOrb?: () => void;
+    onCycleTheme?: () => void;
+    onNotify?: (msg: string) => void;
     settingsContent?: Snippet;
     onOpenSettings?: () => void;
     onNavigate: (page: PageId) => void;
@@ -23,6 +34,16 @@
     commandPanelSettings,
     desktopMode = false,
     poemLoop = true,
+    musicSnap,
+    musicPlayer = null,
+    voiceOrbOpen = false,
+    onToggleMusic,
+    onSetMusicShuffle,
+    onSetMusicVolume,
+    onRescanMusic,
+    onOpenVoiceOrb,
+    onCycleTheme,
+    onNotify,
     settingsContent,
     onOpenSettings,
     onNavigate
@@ -92,13 +113,26 @@
       {/if}
 
       {#if commandPanelSettings.enabled}
-        <CommandPanel
-          {themeKey}
-          {assistantName}
-          settings={commandPanelSettings}
-          {settingsContent}
-          {onOpenSettings}
-        />
+        <div class="cmd-panel-anchor">
+          <CommandPanel
+            {themeKey}
+            {assistantName}
+            settings={commandPanelSettings}
+            {musicSnap}
+            {musicPlayer}
+            {voiceOrbOpen}
+            {onToggleMusic}
+            {onSetMusicShuffle}
+            {onSetMusicVolume}
+            {onRescanMusic}
+            {onOpenVoiceOrb}
+            {onCycleTheme}
+            {onNotify}
+            {onNavigate}
+            {settingsContent}
+            {onOpenSettings}
+          />
+        </div>
       {:else}
         <aside class="specimen-wrap">
           <div class="aerogel-rain specimen-card">
@@ -150,13 +184,13 @@
   }
   .home-inner {
     width: 100%;
-    max-width: 1152px;
+    max-width: 1260px;
     margin: 0 auto;
-    padding: 48px 32px 40px;
+    padding: 48px 24px 40px 36px;
     display: flex;
     flex-direction: row;
     justify-content: space-between;
-    gap: 40px;
+    gap: 56px;
   }
   .hero-left {
     align-self: stretch;
@@ -211,7 +245,13 @@
     gap: 20px;
   }
   .hero-right.has-cmd {
+    max-width: 500px;
+    padding-left: 16px;
+  }
+  .cmd-panel-anchor {
+    width: 100%;
     max-width: 472px;
+    margin-left: auto;
   }
   .hero-copy {
     display: flex;
@@ -314,13 +354,22 @@
     color: var(--accent);
     margin-right: 6px;
   }
-  @media (max-width: 767px) {
+  @media (max-width: 1024px) {
     .home-inner {
       flex-direction: column;
       padding: 28px 18px 36px;
+      gap: 28px;
     }
-    .hero-right {
+    .hero-right,
+    .hero-right.has-cmd {
       max-width: 100%;
+      padding-left: 0;
+      margin-left: 0;
+      align-self: stretch;
+    }
+    .cmd-panel-anchor {
+      margin-left: auto;
+      margin-right: auto;
     }
   }
 </style>

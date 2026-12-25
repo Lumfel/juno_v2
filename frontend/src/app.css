@@ -40,15 +40,24 @@ html[data-scheme='light'] {
   --glass-alpha: 0.16;
   --glass-border-alpha: 0.44;
   --glass-highlight: rgba(255, 255, 255, 0.78);
-  --warn: #b45309;
-  --danger: #b91c1c;
-  --danger-soft: #991b1b;
-  --ok: #047857;
-  --transfer: #1d4ed8;
-  --info: #0369a1;
+  --warn: #9a3412;
+  --danger: #991b1b;
+  --danger-soft: #7f1d1d;
+  --ok: #046c4e;
+  --transfer: #1e40af;
+  --info: #075985;
+  --pop-orange: #c2410c;
   --modal-backdrop: rgba(16, 32, 51, 0.34);
   --modal-surface: rgba(236, 243, 250, 0.96);
   color-scheme: light;
+}
+
+html[data-scheme='light'] .inner-fill {
+  border-color: rgba(16, 32, 51, 0.24);
+}
+
+html[data-scheme='light'] .juno-slider {
+  border: 1px solid rgba(16, 32, 51, 0.24);
 }
 
 *,
@@ -163,6 +172,21 @@ html[data-scheme='light'] .space-cosmos {
   50% { transform: translate(-2%, -3%); }
   67% { transform: translate(4%, 2%); }
   83% { transform: translate(-3%, 4%); }
+}
+
+body[data-bg-mode='off'] #auroraLayer,
+body[data-bg-mode='off'] #wavesLayer,
+body[data-bg-mode='off'] #grainLayer {
+  display: none !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #grainLayer,
+  #auroraLayer *,
+  #wavesLayer * {
+    animation: none !important;
+  }
 }
 
 /* Theme Aurora Ribbons */

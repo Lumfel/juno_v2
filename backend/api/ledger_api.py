@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.core.decks import DecksService
 from backend.core.documents import DocumentsService
+from backend.api._uploads import MAX_DEFAULT_UPLOAD_BYTES, MAX_MEDIA_UPLOAD_BYTES, read_upload_limited
 from backend.core.ledger import LedgerService, UndoManager
 from backend.core.ledger_advanced import LedgerAdvancedService
 from backend.core.ledger_automation import LedgerAutomationService
@@ -278,7 +279,7 @@ def build_ledger_advanced_router(
     @router.get("/budgets")
     def get_budgets(
         workspace_id: int = Query(default=1),
-        month_ym: str = Query(default=""),
+        month_ym: str = Query(default="", pattern=r"^(\d{4}-\d{2})?$"),
     ) -> dict[str, Any]:
         ym = month_ym.strip() or datetime.now().strftime("%Y-%m")
         return ledger.get_budget_progress(workspace_id=workspace_id, month_ym=ym)
@@ -309,7 +310,7 @@ def build_ledger_advanced_router(
     # ------------------------------------------------------------------
     @router.post("/entries/{id}/receipt")
     async def attach_receipt(id: int, file: UploadFile = File(...)) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await read_upload_limited(file, MAX_MEDIA_UPLOAD_BYTES, "Uploaded receipt")
         try:
             updated = ledger.attach_receipt(id, raw, file.filename or "receipt.png")
         except LookupError as exc:
@@ -405,7 +406,7 @@ def build_ledger_advanced_router(
         workspace_id: int = Form(default=1),
         default_account: str = Form(default="Bank"),
     ) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await read_upload_limited(file, MAX_DEFAULT_UPLOAD_BYTES, "Bank statement")
         try:
             return automation.preview_import(
                 workspace_id=workspace_id,

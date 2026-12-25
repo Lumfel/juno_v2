@@ -108,6 +108,11 @@ class VoiceTranscriptionResult:
         return asdict(self)
 
 
+MAX_AUDIO_SAMPLES_16K = 16000 * 600  # 10 minutes max at 16 kHz
+MIN_AUDIO_SAMPLE_RATE = 8000
+MAX_AUDIO_SAMPLE_RATE = 192000
+
+
 def _decode_audio_bytes_to_float32_16k(audio_bytes: bytes, suffix: str = ".wav") -> Any:
     """Decode WAV (or general audio) bytes to 16 kHz mono float32 numpy array.
 
@@ -123,7 +128,20 @@ def _decode_audio_bytes_to_float32_16k(audio_bytes: bytes, suffix: str = ".wav")
                 n_channels = wf.getnchannels()
                 sampwidth = wf.getsampwidth()
                 rate = wf.getframerate()
-                raw_frames = wf.readframes(wf.getnframes())
+                n_frames = wf.getnframes()
+
+                if rate < MIN_AUDIO_SAMPLE_RATE or rate > MAX_AUDIO_SAMPLE_RATE:
+                    raise ValueError(
+                        f"Unsupported WAV sample rate: {rate} Hz "
+                        f"(must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz)."
+                    )
+                if n_channels < 1 or n_channels > 8:
+                    raise ValueError(f"Unsupported WAV channel count: {n_channels}.")
+                est_16k_samples = int(round(n_frames * (16000.0 / float(rate))))
+                if est_16k_samples > MAX_AUDIO_SAMPLES_16K:
+                    raise ValueError("Audio clip exceeds maximum allowed duration (10 minutes).")
+                max_raw_frames = int(round(MAX_AUDIO_SAMPLES_16K * (float(rate) / 16000.0))) + rate
+                raw_frames = wf.readframes(min(n_frames, max_raw_frames + 1))
 
             if sampwidth == 2:
                 arr = np.frombuffer(raw_frames, dtype=np.int16).astype(np.float32) / 32768.0
@@ -138,11 +156,16 @@ def _decode_audio_bytes_to_float32_16k(audio_bytes: bytes, suffix: str = ".wav")
                 usable = (arr.size // n_channels) * n_channels
                 arr = arr[:usable].reshape(-1, n_channels).mean(axis=1).astype(np.float32)
 
-            if rate > 0 and rate != 16000 and arr.size > 1:
+            if rate != 16000 and arr.size > 1:
                 target_len = max(1, int(round(arr.size * (16000.0 / float(rate)))))
+                if target_len > MAX_AUDIO_SAMPLES_16K:
+                    raise ValueError("Audio clip exceeds maximum allowed duration (10 minutes).")
                 x_old = np.linspace(0.0, 1.0, num=arr.size, endpoint=False)
                 x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
                 arr = np.interp(x_new, x_old, arr).astype(np.float32)
+
+            if arr.size > MAX_AUDIO_SAMPLES_16K:
+                raise ValueError("Audio clip exceeds maximum allowed duration (10 minutes).")
 
             return np.ascontiguousarray(arr, dtype=np.float32)
         except wave.Error:
@@ -154,14 +177,21 @@ def _decode_audio_bytes_to_float32_16k(audio_bytes: bytes, suffix: str = ".wav")
 
     resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
     chunks: list[Any] = []
-    with av.open(io.BytesIO(audio_bytes), mode="r") as container:
-        audio_streams = [s for s in container.streams if s.type == "audio"]
-        if not audio_streams:
-            raise ValueError("Uploaded media contains no audio stream.")
-        for frame in container.decode(audio_streams[0]):
-            for resampled in resampler.resample(frame):
-                plane = resampled.to_ndarray()
-                chunks.append(plane.reshape(-1).astype(np.float32))
+    total_samples = 0
+    try:
+        with av.open(io.BytesIO(audio_bytes), mode="r") as container:
+            audio_streams = [s for s in container.streams if s.type == "audio"]
+            if not audio_streams:
+                raise ValueError("Uploaded media contains no audio stream.")
+            for frame in container.decode(audio_streams[0]):
+                for resampled in resampler.resample(frame):
+                    plane = resampled.to_ndarray().reshape(-1).astype(np.float32)
+                    total_samples += int(plane.size)
+                    if total_samples > MAX_AUDIO_SAMPLES_16K:
+                        raise ValueError("Audio clip exceeds maximum allowed duration (10 minutes).")
+                    chunks.append(plane)
+    except av.AVError as exc:
+        raise ValueError("Malformed or unsupported audio payload.") from exc
     if not chunks:
         return np.zeros((0,), dtype=np.float32)
     return np.ascontiguousarray(np.concatenate(chunks), dtype=np.float32)
@@ -246,6 +276,9 @@ class LocalVoiceTranscriber:
         was_warm = self._model is not None
         self._model = None
         self._model_key = None
+        self.active_device = "cpu"
+        self.device = "cpu"
+        self.compute_type = "int8"
         if was_warm:
             gc.collect()
         return was_warm

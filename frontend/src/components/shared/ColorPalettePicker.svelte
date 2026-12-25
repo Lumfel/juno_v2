@@ -68,6 +68,7 @@
 
 <script lang="ts">
   import { portal } from '../../lib/portal';
+  import { sanitizeCssColor } from '../../lib/sanitizeHtml';
 
   interface Props {
     value: string;
@@ -152,11 +153,11 @@
   aria-expanded={open}
 >
   {#if variant === 'text'}
-    <span class="cp-glyph" style="border-bottom: 2.5px solid {value || '#111827'};">A</span>
+    <span class="cp-glyph" style="border-bottom: 2.5px solid {sanitizeCssColor(value, '#111827')};">A</span>
   {:else if variant === 'highlight'}
-    <span class="cp-hi" style="background:{value || '#FEF08A'};">ab</span>
+    <span class="cp-hi" style="background:{sanitizeCssColor(value, '#FEF08A')};">ab</span>
   {:else}
-    <span class="cp-dot" style="background:{value || 'transparent'};"></span>
+    <span class="cp-dot" style="background:{sanitizeCssColor(value, 'transparent')};"></span>
     {#if label}
       <span class="cp-lbl">{label}</span>
     {/if}
@@ -183,7 +184,7 @@
                 type="button"
                 class="cp-sw"
                 class:selected={value?.toUpperCase() === hex.toUpperCase()}
-                style="background:{hex};"
+                style="background:{sanitizeCssColor(hex, 'transparent')};"
                 title="{pal.name}: {hex}"
                 aria-label="{pal.name} {hex}"
                 onclick={() => pickColor(hex, true)}
@@ -203,7 +204,7 @@
               type="button"
               class="cp-sw"
               class:selected={value?.toUpperCase() === hex.toUpperCase()}
-              style="background:{hex};"
+              style="background:{sanitizeCssColor(hex, 'transparent')};"
               title="Recent: {hex}"
               aria-label="Recent color {hex}"
               onclick={() => pickColor(hex, true)}
@@ -215,7 +216,7 @@
 
     <div class="cp-custom hairline-t">
       <label class="cp-native inner-fill" title="Custom color wheel">
-        <span class="cp-native-dot" style="background:{value || '#1F4E79'};"></span>
+        <span class="cp-native-dot" style="background:{sanitizeCssColor(value, '#1F4E79')};"></span>
         <input
           type="color"
           value={/^#[0-9A-Fa-f]{6}$/.test(value || '') ? value : '#1F4E79'}

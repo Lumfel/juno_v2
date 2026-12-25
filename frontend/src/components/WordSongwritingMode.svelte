@@ -8,11 +8,13 @@
     endRhymeKey,
     formatChordPro,
     KEY_PROGRESSIONS,
+    parseChordPro,
     parseChordsOverLyrics,
     transposeChordSymbol,
     transposeLineChords
   } from '../lib/audio/ChordSynth';
   import { engineScheduler } from '../lib/engineScheduler';
+  import { isSafeLocalAssetUrl } from '../lib/sanitizeHtml';
   import {
     createSong,
     deleteSong,
@@ -53,9 +55,8 @@
   let unregScheduler: (() => void) | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let autoScrollTimer: ReturnType<typeof setInterval> | null = null;
-  let metroTimer: ReturnType<typeof setInterval> | null = null;
-  let chordLoopTimer: ReturnType<typeof setInterval> | null = null;
   let rehearsalScrollEl = $state<HTMLDivElement | null>(null);
+  let choImportInputEl = $state<HTMLInputElement | null>(null);
 
   // Songs state
   let songs = $state<SongProject[]>([]);
@@ -68,6 +69,91 @@
   let sections = $state<SongSection[]>([]);
   let memos = $state<SongMemo[]>([]);
   let saveState = $state<'saved' | 'saving' | 'dirty'>('saved');
+  let confirmDeleteSongId = $state<number | null>(null);
+
+  // Undo / Redo history (up to 50 snapshots covering lyrics, chords, metadata & section order)
+  interface SongSnapshot {
+    title: string;
+    artist: string;
+    keySig: string;
+    bpm: number;
+    capo: number;
+    sections: SongSection[];
+  }
+  const MAX_SONG_UNDO = 50;
+  let undoStack = $state<SongSnapshot[]>([]);
+  let redoStack = $state<SongSnapshot[]>([]);
+  let lastTextUndoPushAt = 0;
+
+  // Memoized per-line syllable count + rhyme key (keyed by line string, bounded to 2,000 entries)
+  const lineMetricsCache = new Map<string, { syllables: number; rhymeKey: string }>();
+  function getLineMetrics(lineText: string): { syllables: number; rhymeKey: string } {
+    const hit = lineMetricsCache.get(lineText);
+    if (hit) return hit;
+    const computed = {
+      syllables: countSyllablesInLine(lineText),
+      rhymeKey: endRhymeKey(lineText)
+    };
+    if (lineMetricsCache.size >= 2000) {
+      const oldest = lineMetricsCache.keys().next().value;
+      if (oldest !== undefined) lineMetricsCache.delete(oldest);
+    }
+    lineMetricsCache.set(lineText, computed);
+    return computed;
+  }
+
+  function captureSongSnapshot(): SongSnapshot {
+    return {
+      title,
+      artist,
+      keySig,
+      bpm,
+      capo,
+      sections: structuredClone(sections)
+    };
+  }
+
+  function pushUndoSnapshot(coalesceText = false) {
+    const now = Date.now();
+    if (coalesceText && undoStack.length > 0 && now - lastTextUndoPushAt < 450) {
+      return;
+    }
+    lastTextUndoPushAt = coalesceText ? now : 0;
+    const snap = captureSongSnapshot();
+    const next = [...undoStack, snap];
+    undoStack = next.length > MAX_SONG_UNDO ? next.slice(next.length - MAX_SONG_UNDO) : next;
+    redoStack = [];
+  }
+
+  function applySongSnapshot(snap: SongSnapshot) {
+    title = snap.title;
+    artist = snap.artist;
+    keySig = snap.keySig;
+    bpm = snap.bpm;
+    capo = snap.capo;
+    sections = structuredClone(snap.sections);
+    scheduleSave();
+  }
+
+  function undoSong() {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    undoStack = undoStack.slice(0, -1);
+    const nextRedo = [...redoStack, captureSongSnapshot()];
+    redoStack = nextRedo.length > MAX_SONG_UNDO ? nextRedo.slice(nextRedo.length - MAX_SONG_UNDO) : nextRedo;
+    lastTextUndoPushAt = 0;
+    applySongSnapshot(prev);
+  }
+
+  function redoSong() {
+    if (redoStack.length === 0) return;
+    const nextSnap = redoStack[redoStack.length - 1];
+    redoStack = redoStack.slice(0, -1);
+    const nextUndo = [...undoStack, captureSongSnapshot()];
+    undoStack = nextUndo.length > MAX_SONG_UNDO ? nextUndo.slice(nextUndo.length - MAX_SONG_UNDO) : nextUndo;
+    lastTextUndoPushAt = 0;
+    applySongSnapshot(nextSnap);
+  }
 
   // Calm collapsible layout drawers (collapsed by default so lyrics own the viewport)
   let showSongsDrawer = $state(false);
@@ -88,7 +174,6 @@
   let tapTimes: number[] = [];
   let loopingSectionId = $state<string | null>(null);
   let loopingChordSym = $state('');
-  let loopingChordStep = 0;
 
   // Section Drag-and-Drop Reorder
   let dragSecIdx = $state<number | null>(null);
@@ -139,7 +224,7 @@
   function rhymeMapForSection(sec: SongSection): Map<string, { letter: string; color: string }> {
     const counts = new Map<string, number>();
     for (const ln of sec.lines) {
-      const k = endRhymeKey(activeLineText(ln));
+      const k = getLineMetrics(activeLineText(ln)).rhymeKey;
       if (k) counts.set(k, (counts.get(k) || 0) + 1);
     }
     const map = new Map<string, { letter: string; color: string }>();
@@ -161,6 +246,10 @@
     }
     stopMetronome();
     stopChordLoop();
+    confirmDeleteSongId = null;
+    undoStack = [];
+    redoStack = [];
+    lastTextUndoPushAt = 0;
     activeSongId = song.id;
     title = song.title;
     artist = song.artist;
@@ -230,6 +319,7 @@
   }
 
   async function handleDeleteSong(id: number) {
+    confirmDeleteSongId = null;
     try {
       await deleteSong(id);
       songs = songs.filter((s) => s.id !== id);
@@ -245,6 +335,7 @@
 
   // Whole-song semitone transpose (`-1` / `+1`)
   function transposeSong(delta: number) {
+    pushUndoSnapshot();
     keySig = transposeChordSymbol(keySig, delta);
     sections = sections.map((sec) => ({
       ...sec,
@@ -258,33 +349,21 @@
     onNotify(`Transposed ${delta > 0 ? '+1' : '-1'} semitone (Key: ${keySig}).`);
   }
 
-  // Web Audio Metronome synced to `bpm` (downbeat accent on Beat 1)
+  // Drift-free Web Audio Metronome scheduled on AudioContext.currentTime
   function stopMetronome() {
     metroOn = false;
     metroBeat = 0;
-    if (metroTimer) {
-      clearInterval(metroTimer);
-      metroTimer = null;
-    }
+    chordSynth.stopMetronome();
   }
 
   function startMetronomeTimer() {
-    if (metroTimer) {
-      clearInterval(metroTimer);
-      metroTimer = null;
-    }
-    const safeBpm = Math.max(40, Math.min(240, Math.round(bpm || 92)));
-    const intervalMs = Math.round(60000 / safeBpm);
-    metroBeat = 1;
-    chordSynth.playMetronomeClick(true);
-    metroTimer = setInterval(() => {
-      if (unmounted || !metroOn) {
-        stopMetronome();
-        return;
+    chordSynth.startMetronome(
+      () => bpm,
+      (beat) => {
+        if (unmounted || !metroOn) return;
+        metroBeat = beat;
       }
-      metroBeat = (metroBeat % 4) + 1;
-      chordSynth.playMetronomeClick(metroBeat === 1);
-    }, intervalMs);
+    );
   }
 
   function toggleMetronome() {
@@ -297,13 +376,9 @@
   }
 
   function handleBpmChange() {
+    pushUndoSnapshot();
     bpm = Math.max(40, Math.min(240, Math.round(Number(bpm) || 92)));
     scheduleSave();
-    if (metroOn) startMetronomeTimer();
-    if (loopingSectionId) {
-      const sec = sections.find((s) => s.id === loopingSectionId);
-      if (sec) startChordLoopForSection(sec);
-    }
   }
 
   function handleTapTempo() {
@@ -325,46 +400,31 @@
     }
   }
 
-  // Per-Section Chord Loop using ChordSynth
+  // Drift-free Per-Section Chord Loop scheduled on AudioContext.currentTime
   function stopChordLoop() {
     loopingSectionId = null;
     loopingChordSym = '';
-    loopingChordStep = 0;
-    if (chordLoopTimer) {
-      clearInterval(chordLoopTimer);
-      chordLoopTimer = null;
-    }
+    chordSynth.stopChordLoop();
   }
 
   function startChordLoopForSection(sec: SongSection) {
-    if (chordLoopTimer) {
-      clearInterval(chordLoopTimer);
-      chordLoopTimer = null;
-    }
-    const chords = extractChordsFromSection(sec);
-    const seq = chords.length > 0 ? chords : buildProgressionForKey(keySig, ['I', 'V', 'vi', 'IV']);
+    const fallbackSeq = buildProgressionForKey(keySig, ['I', 'V', 'vi', 'IV']);
     loopingSectionId = sec.id;
-    loopingChordStep = 0;
-    const safeBpm = Math.max(40, Math.min(240, Math.round(bpm || 92)));
-    const beatPairMs = Math.round((60000 / safeBpm) * 2); // 2 beats per chord
-
-    const playStep = () => {
-      if (unmounted || loopingSectionId !== sec.id) {
-        stopChordLoop();
-        return;
+    chordSynth.startChordLoop(
+      () => bpm,
+      (step) => {
+        if (unmounted || loopingSectionId !== sec.id) return null;
+        const latestSec = sections.find((s) => s.id === sec.id);
+        const liveChords = latestSec ? extractChordsFromSection(latestSec) : [];
+        const activeSeq = liveChords.length > 0 ? liveChords : fallbackSeq;
+        return activeSeq[step % activeSeq.length] || null;
+      },
+      (sym) => {
+        if (unmounted || loopingSectionId !== sec.id) return;
+        loopingChordSym = sym;
+        lastPlayedChord = sym;
       }
-      const latestSec = sections.find((s) => s.id === sec.id);
-      const liveChords = latestSec ? extractChordsFromSection(latestSec) : seq;
-      const activeSeq = liveChords.length > 0 ? liveChords : seq;
-      const sym = activeSeq[loopingChordStep % activeSeq.length];
-      loopingChordSym = sym;
-      lastPlayedChord = sym;
-      chordSynth.playChord(sym);
-      loopingChordStep += 1;
-    };
-
-    playStep();
-    chordLoopTimer = setInterval(playStep, beatPairMs);
+    );
   }
 
   function toggleSectionChordLoop(sec: SongSection) {
@@ -378,8 +438,9 @@
   // Key-Aware Progression quick-insert
   function insertProgressionLine(chords: string[], label: string) {
     showProgressionMenu = false;
+    pushUndoSnapshot();
     if (sections.length === 0) {
-      addSection('Verse', SECTION_PRESETS[0].color);
+      addSection('Verse', SECTION_PRESETS[0].color, true);
     }
     const targetIdx = Math.max(0, Math.min(sections.length - 1, activeSecIdxForInsert));
     const lineStr = chords.map((c) => `[${c}]   `).join('').trim();
@@ -399,7 +460,8 @@
   }
 
   // Section card operations
-  function addSection(label: string, color: string) {
+  function addSection(label: string, color: string, skipUndo = false) {
+    if (!skipUndo) pushUndoSnapshot();
     const count = sections.filter((s) => s.label.toLowerCase().startsWith(label.toLowerCase())).length;
     const nextLabel = count === 0 ? (label === 'Verse' ? 'Verse 1' : label) : `${label} ${count + 1}`;
     const secId = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
@@ -420,6 +482,7 @@
   function moveSection(idx: number, dir: -1 | 1) {
     const nextIdx = idx + dir;
     if (nextIdx < 0 || nextIdx >= sections.length) return;
+    pushUndoSnapshot();
     const copy = [...sections];
     const tmp = copy[idx];
     copy[idx] = copy[nextIdx];
@@ -432,6 +495,7 @@
     if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= sections.length || toIdx >= sections.length) {
       return;
     }
+    pushUndoSnapshot();
     const copy = [...sections];
     const [moved] = copy.splice(fromIdx, 1);
     copy.splice(toIdx, 0, moved);
@@ -443,6 +507,7 @@
   function duplicateSection(idx: number) {
     const src = sections[idx];
     if (!src) return;
+    pushUndoSnapshot();
     const copyId = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const dup: SongSection = {
       ...structuredClone(src),
@@ -461,6 +526,7 @@
       onNotify('Keep at least one section in your song.');
       return;
     }
+    pushUndoSnapshot();
     if (loopingSectionId === sections[idx]?.id) stopChordLoop();
     sections = sections.filter((_, i) => i !== idx);
     scheduleSave();
@@ -472,12 +538,14 @@
   }
 
   function updateSectionMeta(idx: number, patch: Partial<SongSection>) {
+    pushUndoSnapshot(true);
     sections = sections.map((s, i) => (i === idx ? { ...s, ...patch } : s));
     scheduleSave();
   }
 
   // Line & Alternate Line Version operations
   function addLine(secIdx: number) {
+    pushUndoSnapshot();
     sections = sections.map((s, i) => {
       if (i !== secIdx) return s;
       return {
@@ -493,6 +561,8 @@
   }
 
   function removeLine(secIdx: number, lineIdx: number) {
+    if ((sections[secIdx]?.lines.length ?? 0) <= 1) return;
+    pushUndoSnapshot();
     sections = sections.map((s, i) => {
       if (i !== secIdx) return s;
       if (s.lines.length <= 1) return s;
@@ -502,6 +572,7 @@
   }
 
   function updateActiveLineText(secIdx: number, lineIdx: number, val: string) {
+    pushUndoSnapshot(true);
     activeSecIdxForInsert = secIdx;
     sections = sections.map((s, i) => {
       if (i !== secIdx) return s;
@@ -522,6 +593,7 @@
   }
 
   function saveAlternateTake(secIdx: number, lineIdx: number) {
+    pushUndoSnapshot();
     sections = sections.map((s, i) => {
       if (i !== secIdx) return s;
       return {
@@ -542,6 +614,7 @@
   }
 
   function selectAlternateTake(secIdx: number, lineIdx: number, altIdx: number) {
+    pushUndoSnapshot();
     sections = sections.map((s, i) => {
       if (i !== secIdx) return s;
       return {
@@ -701,6 +774,101 @@
     window.print();
   }
 
+  function triggerChordProImport() {
+    showExportMenu = false;
+    if (choImportInputEl) {
+      choImportInputEl.value = '';
+      choImportInputEl.click();
+    }
+  }
+
+  async function handleChordProFileChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) {
+      onNotify('ChordPro file is too large (1 MB max).');
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (unmounted) return;
+      const fallbackName = file.name.replace(/\.(cho|chordpro|chopro|txt)$/i, '').trim() || 'Imported Song';
+      const parsed = parseChordPro(text, fallbackName);
+      const res = await createSong({
+        title: parsed.title,
+        artist: parsed.artist,
+        key_sig: parsed.key_sig,
+        bpm: parsed.bpm,
+        capo: parsed.capo,
+        sections: parsed.sections
+      });
+      if (unmounted) return;
+      songs = [res.song, ...songs];
+      hydrateSong(res.song);
+      onNotify(`Imported "${res.song.title}" (${parsed.sections.length} section${parsed.sections.length === 1 ? '' : 's'}).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not import ChordPro file.');
+    }
+  }
+
+  function handleSongKeydown(e: KeyboardEvent) {
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName || '';
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
+    const mod = e.ctrlKey || e.metaKey;
+
+    if (mod && !e.altKey) {
+      const low = e.key.toLowerCase();
+      if (low === 's') {
+        e.preventDefault();
+        if (saveTimer) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+        }
+        void persistSong().then(() => {
+          if (!unmounted) onNotify('Song saved.');
+        });
+        return;
+      }
+      if (low === 'z' && !e.shiftKey) {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          undoSong();
+        }
+        return;
+      }
+      if (low === 'y' || (low === 'z' && e.shiftKey)) {
+        if (redoStack.length > 0) {
+          e.preventDefault();
+          redoSong();
+        }
+        return;
+      }
+    }
+
+    if (e.key === 'Escape') {
+      if (showSongsDrawer || showHelpDrawer || showExportMenu || showProgressionMenu || confirmDeleteSongId !== null) {
+        e.preventDefault();
+        showSongsDrawer = false;
+        showHelpDrawer = false;
+        showExportMenu = false;
+        showProgressionMenu = false;
+        confirmDeleteSongId = null;
+      }
+      return;
+    }
+
+    if (e.code === 'Space' && !isTyping && !mod && !e.altKey) {
+      e.preventDefault();
+      if (loopingSectionId) {
+        stopChordLoop();
+      } else {
+        toggleMetronome();
+      }
+    }
+  }
+
   onMount(() => {
     unregScheduler = engineScheduler.registerEngine({
       id: 'word-songwriting',
@@ -763,6 +931,17 @@
   });
 </script>
 
+<svelte:window onkeydown={handleSongKeydown} />
+
+<input
+  type="file"
+  accept=".cho,.chordpro,.chopro,.txt"
+  bind:this={choImportInputEl}
+  onchange={handleChordProFileChange}
+  style="display: none;"
+  aria-hidden="true"
+/>
+
 <div class="versh-shell">
   <!-- Slim Unified Studio Transport Bar -->
   <header class="versh-bar aerogel-rain no-print">
@@ -781,7 +960,10 @@
         type="text"
         class="v-title inner-fill font-juno-serif"
         bind:value={title}
-        oninput={scheduleSave}
+        oninput={() => {
+          pushUndoSnapshot(true);
+          scheduleSave();
+        }}
         placeholder="Song title"
         aria-label="Song title"
       />
@@ -789,7 +971,10 @@
         type="text"
         class="v-artist inner-fill"
         bind:value={artist}
-        oninput={scheduleSave}
+        oninput={() => {
+          pushUndoSnapshot(true);
+          scheduleSave();
+        }}
         placeholder="Artist"
         aria-label="Artist"
       />
@@ -841,6 +1026,26 @@
       <button
         type="button"
         class="v-btn hairline-all"
+        disabled={undoStack.length === 0}
+        onclick={undoSong}
+        title="Undo (Ctrl+Z)"
+        aria-label="Undo"
+      >
+        ↶
+      </button>
+      <button
+        type="button"
+        class="v-btn hairline-all"
+        disabled={redoStack.length === 0}
+        onclick={redoSong}
+        title="Redo (Ctrl+Y)"
+        aria-label="Redo"
+      >
+        ↷
+      </button>
+      <button
+        type="button"
+        class="v-btn hairline-all"
         class:active={showRhymesHighlight}
         onclick={() => (showRhymesHighlight = !showRhymesHighlight)}
         title="Highlight end-rhyme groups"
@@ -870,14 +1075,15 @@
             showExportMenu = !showExportMenu;
             showProgressionMenu = false;
           }}
-          title="Export ChordPro, Markdown, JSON, or Print Lyric Sheet"
+          title="Import or Export ChordPro, Markdown, JSON, or Print Lyric Sheet"
         >
-          Export ▾
+          File ▾
         </button>
         {#if showExportMenu}
           <div class="slim-pop aerogel-rain">
+            <button type="button" class="sp-item" onclick={triggerChordProImport}>📥 Import ChordPro (.cho)</button>
             <button type="button" class="sp-item" onclick={printLyricSheet}>🖨 Print Lyric/Chord Sheet</button>
-            <button type="button" class="sp-item" onclick={exportChordProFile}>🎸 ChordPro (.cho)</button>
+            <button type="button" class="sp-item" onclick={exportChordProFile}>🎸 Export ChordPro (.cho)</button>
             <button type="button" class="sp-item" onclick={() => exportSongFile('md')}>📄 Markdown (.md)</button>
             <button type="button" class="sp-item" onclick={() => exportSongFile('json')}>{'{}'} JSON (.json)</button>
           </div>
@@ -962,7 +1168,10 @@
           <div class="wh-head hairline-b">
             <div class="dr-head-row">
               <strong class="font-juno-serif">Songs</strong>
-              <button type="button" class="mini-btn hairline-all" onclick={handleNewSong}>+ New</button>
+              <div class="dr-head-acts">
+                <button type="button" class="mini-btn hairline-all" onclick={triggerChordProImport} title="Import ChordPro (.cho)">.cho</button>
+                <button type="button" class="mini-btn hairline-all" onclick={handleNewSong}>+ New</button>
+              </div>
             </div>
           </div>
           <div class="songs-list">
@@ -973,13 +1182,30 @@
                   <small class="song-meta">{s.key_sig} · {s.bpm} BPM</small>
                 </button>
                 {#if songs.length > 1}
-                  <button
-                    type="button"
-                    class="song-del"
-                    title="Delete song"
-                    aria-label="Delete song"
-                    onclick={() => handleDeleteSong(s.id)}
-                  >×</button>
+                  {#if confirmDeleteSongId === s.id}
+                    <div class="song-del-confirm">
+                      <button
+                        type="button"
+                        class="mini-btn del"
+                        onclick={() => void handleDeleteSong(s.id)}
+                        title="Confirm permanent delete"
+                      >Delete</button>
+                      <button
+                        type="button"
+                        class="mini-btn hairline-all"
+                        onclick={() => (confirmDeleteSongId = null)}
+                        title="Cancel"
+                      >Cancel</button>
+                    </div>
+                  {:else}
+                    <button
+                      type="button"
+                      class="song-del"
+                      title="Delete song"
+                      aria-label="Delete song"
+                      onclick={() => (confirmDeleteSongId = s.id)}
+                    >×</button>
+                  {/if}
                 {/if}
               </div>
             {/each}
@@ -1127,8 +1353,9 @@
               <div class="sec-lines">
                 {#each sec.lines as ln, lineIdx (ln.id)}
                   {@const txt = activeLineText(ln)}
-                  {@const syl = countSyllablesInLine(txt)}
-                  {@const rKey = endRhymeKey(txt)}
+                  {@const metrics = getLineMetrics(txt)}
+                  {@const syl = metrics.syllables}
+                  {@const rKey = metrics.rhymeKey}
                   {@const rInfo = rhymeMap.get(rKey)}
                   {@const tokens = parseChordsOverLyrics(txt)}
                   <div class="line-block">
@@ -1245,7 +1472,9 @@
                     {#each secMemos as m (m.id)}
                       <div class="memo-row">
                         <span class="memo-lbl">🎙 {m.label} ({m.duration_s.toFixed(1)}s)</span>
-                        <audio controls preload="none" src={m.url} class="memo-audio"></audio>
+                        {#if isSafeLocalAssetUrl(m.url)}
+                          <audio controls preload="none" src={m.url} class="memo-audio"></audio>
+                        {/if}
                         <button type="button" class="mini-btn del" onclick={() => removeMemo(m.id)}>×</button>
                       </div>
                     {/each}
@@ -1362,7 +1591,9 @@
                       <strong>🎙 {m.label}</strong>
                       <span class="dm-lang">{m.duration_s.toFixed(1)}s</span>
                     </div>
-                    <audio controls preload="none" src={m.url} class="memo-audio"></audio>
+                    {#if isSafeLocalAssetUrl(m.url)}
+                      <audio controls preload="none" src={m.url} class="memo-audio"></audio>
+                    {/if}
                   </div>
                 {/each}
               </div>
@@ -2235,5 +2466,15 @@
     .versh-workspace.has-left.has-right {
       grid-template-columns: 1fr;
     }
+  }
+  .dr-head-acts,
+  .song-del-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .v-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 </style>

@@ -26,6 +26,58 @@ from .ledger import LedgerService, validate_iso_date
 
 VALID_MATCH_FIELDS = ("description", "payee")
 VALID_MATCH_TYPES = ("contains", "starts_with", "regex")
+
+_MAX_RULE_REGEX_LEN = 128
+_BACKREF_RE = re.compile(r"\\(?:[1-9]|k<)|\(\?P=")
+_NESTED_QUANT_RE = re.compile(
+    r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d*,\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{\d*,\d*\})"
+)
+
+
+def _validate_safe_rule_regex(pat: str) -> None:
+    """Reject ReDoS-prone regex patterns (oversized, backreferences, or nested quantifiers)."""
+    if len(pat) > _MAX_RULE_REGEX_LEN:
+        raise ValueError(f"Regex pattern exceeds maximum length ({_MAX_RULE_REGEX_LEN} chars).")
+    if _BACKREF_RE.search(pat):
+        raise ValueError("Regex backreferences are not permitted in ledger rules.")
+    if _NESTED_QUANT_RE.search(pat):
+        raise ValueError("Nested quantifiers are not permitted in ledger rules (ReDoS guard).")
+    depth = 0
+    quant_at_depth: dict[int, bool] = {}
+    escaped = False
+    in_class = False
+    for idx, ch in enumerate(pat):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            continue
+        if ch == "]" and in_class:
+            in_class = False
+            continue
+        if in_class:
+            continue
+        if ch == "(":
+            depth += 1
+            quant_at_depth[depth] = False
+        elif ch == ")":
+            had_inner_quant = quant_at_depth.get(depth, False)
+            depth = max(0, depth - 1)
+            nxt = pat[idx + 1] if idx + 1 < len(pat) else ""
+            if had_inner_quant and nxt in ("+", "*", "{"):
+                raise ValueError("Nested quantifiers are not permitted in ledger rules (ReDoS guard).")
+            if depth > 0 and (had_inner_quant or nxt in ("+", "*", "{")):
+                quant_at_depth[depth] = True
+        elif ch in ("+", "*", "{") and depth > 0:
+            quant_at_depth[depth] = True
+    try:
+        re.compile(pat)
+    except re.error as exc:
+        raise ValueError(f"Invalid regex pattern: {exc}") from exc
 VALID_FREQUENCIES = ("weekly", "biweekly", "monthly", "quarterly", "yearly")
 
 AUTOMATION_SCHEMA_SQL = """
@@ -249,10 +301,7 @@ class LedgerAutomationService:
         mf = match_field if match_field in VALID_MATCH_FIELDS else "description"
         mt = match_type if match_type in VALID_MATCH_TYPES else "contains"
         if mt == "regex":
-            try:
-                re.compile(pat)
-            except re.error as exc:
-                raise ValueError(f"Invalid regex pattern: {exc}") from exc
+            _validate_safe_rule_regex(pat)
         now = utc_now_iso()
         with self.db.transaction() as conn:
             cur = conn.execute(
@@ -306,7 +355,7 @@ class LedgerAutomationService:
                 matched = target.lower().startswith(pat.lower())
             elif mt == "regex":
                 try:
-                    matched = bool(re.search(pat, target, re.IGNORECASE))
+                    matched = bool(re.search(pat, target[:256], re.IGNORECASE))
                 except re.error:
                     matched = False
             if matched:
@@ -336,6 +385,9 @@ class LedgerAutomationService:
             raise ValueError("Uploaded statement file is empty.")
         ext = Path(filename or "").suffix.lower()
         if ext == ".xlsx":
+            from backend.api._uploads import validate_zip_bomb
+
+            validate_zip_bomb(raw_bytes, label="Uploaded .xlsx")
             try:
                 matrix = _read_xlsx_rows(raw_bytes)
             except Exception as exc:

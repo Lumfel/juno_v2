@@ -7,6 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.api._uploads import MAX_DEFAULT_UPLOAD_BYTES, read_upload_limited
 from backend.core.decks import DecksService
 
 SlideLayoutSchema = Literal[
@@ -100,7 +101,7 @@ def build_decks_router(decks: DecksService) -> APIRouter:
         file: UploadFile = File(...),
         dialect: Literal["en-US", "en-GB"] = Form(default="en-US"),
     ) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await read_upload_limited(file, MAX_DEFAULT_UPLOAD_BYTES, "Imported presentation")
         try:
             deck = decks.import_pptx_bytes(
                 raw,

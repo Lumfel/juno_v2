@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import { getOfflineIcon } from '../lib/offlineIcons';
-  import { isSafeLocalImgSrc, sanitizeCssColor, sanitizeHfFontFamily } from '../lib/sanitizeHtml';
+  import { isSafeLocalImgSrc, sanitizeCssColor, sanitizeCssGradient, sanitizeHfFontFamily } from '../lib/sanitizeHtml';
   import {
     defaultSlideMaster,
     resolveEffectiveSlideHf,
@@ -482,8 +482,9 @@
 
   const stageBgStyle = $derived.by(() => {
     const bg = slide.background;
-    if (bg?.gradient && !/[;{}<>\\]|url\s*\(|expression\s*\(|javascript:/i.test(bg.gradient)) {
-      return `background: ${bg.gradient};`;
+    const safeGrad = sanitizeCssGradient(bg?.gradient);
+    if (safeGrad) {
+      return `background: ${safeGrad};`;
     }
     const safeBg = sanitizeCssColor(bg?.color, '');
     if (safeBg) return `background-color: ${safeBg};`;
@@ -2226,7 +2227,7 @@
     background: rgba(var(--accent-rgb, 185, 211, 238), 0.18);
   }
   .mtb-btn.del {
-    color: #fca5a5;
+    color: var(--danger-soft);
   }
   .slide-master-footer {
     position: absolute;

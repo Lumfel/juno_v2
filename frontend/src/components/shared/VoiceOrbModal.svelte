@@ -71,9 +71,14 @@
   let lastUndoRec: DictationUndoRecord | null = null;
   let canUndoInsert = $state(false);
   let micDevices = $state<Array<{ deviceId: string; label: string }>>([]);
-  let selectedMicId = $state(
-    typeof localStorage !== 'undefined' ? localStorage.getItem('juno_mic_device_id') || 'default' : 'default'
-  );
+  function loadSavedMicId(): string {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem('juno_mic_device_id') || 'default' : 'default';
+    } catch {
+      return 'default';
+    }
+  }
+  let selectedMicId = $state(loadSavedMicId());
   let liveMicMeter = $state(0);
 
   async function refreshMicDevices() {

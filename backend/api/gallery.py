@@ -15,6 +15,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from backend.api._uploads import MAX_MEDIA_UPLOAD_BYTES, read_upload_limited
 from backend.core.gallery import GalleryService
 
 
@@ -62,7 +63,7 @@ def build_gallery_router(gallery: GalleryService) -> APIRouter:
         year: str = Form(default=""),
         room: str = Form(default="01"),
     ) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await read_upload_limited(file, MAX_MEDIA_UPLOAD_BYTES, "Gallery artwork")
         try:
             item = gallery.upload_artwork(
                 raw,

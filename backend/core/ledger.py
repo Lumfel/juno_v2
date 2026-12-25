@@ -15,6 +15,7 @@ Follows rules.md & phase.md (Phases 1 & 8):
 from __future__ import annotations
 
 import calendar
+import io
 import json
 import uuid
 from datetime import date, datetime
@@ -163,6 +164,15 @@ def _prev_month_ym(month_ym: str) -> str:
     return f"{year:04d}-{month - 1:02d}"
 
 
+def _safe_json_loads(raw: Any, fallback: Any) -> Any:
+    if raw is None:
+        return fallback
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return fallback
+
+
 class UndoManager:
     """1-click Undo stack backed by SQLite `undo_log` snapshots."""
 
@@ -253,8 +263,8 @@ class UndoManager:
         action = str(entry["action"])
         entity_type = str(entry["entity_type"])
         entity_id = str(entry["entity_id"])
-        before = json.loads(entry["before_json"]) if entry["before_json"] else None
-        after = json.loads(entry["after_json"]) if entry["after_json"] else None
+        before = _safe_json_loads(entry["before_json"], None) if entry["before_json"] else None
+        after = _safe_json_loads(entry["after_json"], None) if entry["after_json"] else None
 
         if entity_type == "task":
             self._restore_task(conn, action, int(entity_id), before)
@@ -717,7 +727,7 @@ class LedgerService:
             resolved_currency = currency.strip().upper()
         else:
             srow = conn.execute("SELECT value FROM settings WHERE key = 'currency'").fetchone()
-            resolved_currency = str(json.loads(srow["value"]) if srow else "PHP").upper()
+            resolved_currency = str(_safe_json_loads(srow["value"], "PHP") if srow else "PHP").upper()
         now = utc_now_iso()
 
         cur = conn.execute(
@@ -1416,6 +1426,31 @@ class LedgerService:
         ext = Path(filename or "").suffix.lower()
         if ext not in ALLOWED_RECEIPT_EXTS:
             raise ValueError(f"Unsupported receipt file type '{ext}'. Allowed: {sorted(ALLOWED_RECEIPT_EXTS)}")
+
+        if ext == ".pdf":
+            if not raw_bytes[:5] == b"%PDF-":
+                raise ValueError("Uploaded PDF receipt has an invalid PDF header.")
+        else:
+            from PIL import Image, UnidentifiedImageError
+
+            allowed_img_formats = {
+                ".png": "PNG",
+                ".jpg": "JPEG",
+                ".jpeg": "JPEG",
+                ".webp": "WEBP",
+            }
+            expected_fmt = allowed_img_formats.get(ext)
+            try:
+                with Image.open(io.BytesIO(raw_bytes)) as im_v:
+                    im_v.verify()
+                with Image.open(io.BytesIO(raw_bytes)) as im_f:
+                    detected_fmt = (im_f.format or "").upper()
+            except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as exc:
+                raise ValueError("Uploaded receipt is not a valid image file.") from exc
+            if expected_fmt and detected_fmt != expected_fmt:
+                raise ValueError(
+                    f"Receipt image format '{detected_fmt or 'unknown'}' does not match extension '{ext}'."
+                )
 
         new_name = f"receipt_{entry_id}_{uuid.uuid4().hex[:10]}{ext}"
         dest = (self.receipts_dir / new_name).resolve()

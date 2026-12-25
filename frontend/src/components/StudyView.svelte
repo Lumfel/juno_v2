@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { isSafeLocalAssetUrl } from '../lib/sanitizeHtml';
   import {
     createStudyCard,
     createStudyDeck,
@@ -522,7 +523,7 @@
                 </div>
               {/if}
 
-              {#if currentReviewCard.image_url}
+              {#if currentReviewCard.image_url && isSafeLocalAssetUrl(currentReviewCard.image_url)}
                 <img src={currentReviewCard.image_url} alt="Card artwork" class="card-img" />
               {/if}
 
@@ -597,7 +598,7 @@
             </div>
 
             <div class="flashcard inner-fill">
-              {#if currentQuizCard.image_url}
+              {#if currentQuizCard.image_url && isSafeLocalAssetUrl(currentQuizCard.image_url)}
                 <img src={currentQuizCard.image_url} alt="Card artwork" class="card-img" />
               {/if}
               <div class="card-face front-face">
@@ -817,7 +818,9 @@
                 showGalleryPicker = false;
               }}
             >
-              <img src={item.url} alt={item.title} class="gal-thumb" />
+              {#if isSafeLocalAssetUrl(item.url)}
+                <img src={item.url} alt={item.title} class="gal-thumb" />
+              {/if}
               <span>{item.title || item.filename}</span>
             </button>
           {/each}

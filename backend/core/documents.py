@@ -2568,6 +2568,10 @@ class DocumentsService:
         if not raw_bytes:
             raise ValueError("Uploaded .docx file is empty.")
 
+        from backend.api._uploads import validate_zip_bomb
+
+        validate_zip_bomb(raw_bytes, label="Uploaded .docx")
+
         try:
             from docx import Document as DocxDocument
             from docx.oxml.table import CT_Tbl

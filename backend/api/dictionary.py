@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
@@ -86,12 +87,13 @@ def build_dictionary_router(dictionary: OfflineDictionary) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        safe_suffix = re.sub(r"[^A-Za-z0-9._-]", "_", orig_name)[-24:] or "pack.csv"
         tmp_path: str | None = None
         total_bytes = 0
         try:
             with tempfile.NamedTemporaryFile(
                 prefix="juno_dict_pack_",
-                suffix="_" + orig_name[-24:],
+                suffix="_" + safe_suffix,
                 delete=False,
             ) as tmp_fh:
                 tmp_path = tmp_fh.name

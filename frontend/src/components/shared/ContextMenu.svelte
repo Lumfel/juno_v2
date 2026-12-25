@@ -47,6 +47,7 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import { getSystemFonts, STARTER_FONTS } from '../../lib/bridge';
   import { portal } from '../../lib/portal';
+  import { sanitizeCssColor, sanitizeHfFontFamily } from '../../lib/sanitizeHtml';
 
   interface Props {
     open: boolean;
@@ -277,11 +278,11 @@
             class="mt-sel mt-font-sel inner-fill"
             aria-label="Font family"
             value={primaryFontName}
-            style="font-family: {primaryFontName}, sans-serif;"
+            style="font-family: {sanitizeHfFontFamily(primaryFontName) || 'Segoe UI'}, sans-serif;"
             onchange={(e) => mt.onFontFamily((e.currentTarget as HTMLSelectElement).value)}
           >
             {#each miniFontOptions as f (f)}
-              <option value={f} style="font-family: {f}, sans-serif;">{f}</option>
+              <option value={f} style="font-family: {sanitizeHfFontFamily(f) || 'Segoe UI'}, sans-serif;">{f}</option>
             {/each}
           </select>
 
@@ -363,7 +364,7 @@
 
           <label class="mt-color-btn" title={mt.mode === 'word' ? 'Text Highlight Color' : 'Fill / Background Color'}>
             <span class="mt-col-ic">🖍</span>
-            <span class="mt-col-bar" style="background: {mt.highlightColor || '#fde047'};"></span>
+            <span class="mt-col-bar" style="background: {sanitizeCssColor(mt.highlightColor, '#fde047')};"></span>
             <input
               type="color"
               class="mt-col-inp"
@@ -374,7 +375,7 @@
 
           <label class="mt-color-btn" title="Font Color">
             <span class="mt-col-ic"><strong>A</strong></span>
-            <span class="mt-col-bar" style="background: {mt.textColor || '#ef4444'};"></span>
+            <span class="mt-col-bar" style="background: {sanitizeCssColor(mt.textColor, '#ef4444')};"></span>
             <input
               type="color"
               class="mt-col-inp"

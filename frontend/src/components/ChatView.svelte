@@ -57,10 +57,32 @@
     workspace: 'Workspace mode · tasks, reminders & ledger actions'
   };
 
-  async function scrollToBottom() {
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function scrollToBottom(force = false) {
     await tick();
-    if (logEl) {
+    if (!logEl) return;
+    const distFromBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight;
+    if (force || distFromBottom <= 48) {
       logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  function stopStreaming() {
+    if (!streaming) return;
+    streamEpoch += 1;
+    activeStreamCtrl?.abort();
+    activeStreamCtrl = null;
+    streaming = false;
+    onNotify('Stopped response stream.');
+  }
+
+  async function copyMessageText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify('Copied message to clipboard.');
+    } catch {
+      onNotify('Unable to copy to clipboard.');
     }
   }
 
@@ -205,6 +227,14 @@
     onNotify('Started a fresh conversation.');
   }
 
+  function scheduleSearch() {
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      void runSearch();
+    }, 250);
+  }
+
   async function runSearch() {
     const q = searchQuery.trim();
     if (!q) {
@@ -259,6 +289,10 @@
 
   onDestroy(() => {
     streamEpoch += 1;
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     activeStreamCtrl?.abort();
     activeStreamCtrl = null;
     recorder?.dispose();
@@ -266,6 +300,11 @@
   });
 
   function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && streaming) {
+      e.preventDefault();
+      stopStreaming();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void sendMessage();
@@ -341,7 +380,7 @@
       <input
         type="search"
         bind:value={searchQuery}
-        oninput={runSearch}
+        oninput={scheduleSearch}
         placeholder="Search past conversations (SQLite FTS5)..."
         class="search-input"
       />
@@ -353,10 +392,20 @@
     {#if searchQuery.trim() && searchResults.length > 0}
       <div class="search-results hairline-b">
         {#each searchResults.slice(0, 5) as hit (hit.id)}
-          <div class="search-hit">
+          <button
+            type="button"
+            class="search-hit"
+            onclick={() => {
+              inputText = hit.content;
+              searchQuery = '';
+              searchResults = [];
+              void tick().then(() => inputEl?.focus());
+            }}
+            title="Insert matched message into composer"
+          >
             <span class="hit-role">{hit.role}</span>
             <span class="hit-text">{hit.content}</span>
-          </div>
+          </button>
         {/each}
       </div>
     {/if}
@@ -379,20 +428,31 @@
             <div class="msg ai">
               <span>{m.content || (streaming ? '…' : '')}</span>
               {#if m.content.trim() && !streaming}
-                <button
-                  type="button"
-                  class="msg-tts-btn"
-                  title="Read aloud offline (Juno Orb TTS)"
-                  aria-label="Read message aloud"
-                  onclick={() =>
-                    window.dispatchEvent(
-                      new CustomEvent('juno:open-voice-orb', {
-                        detail: { mode: 'tts', text: m.content, autoStartTts: true }
-                      })
-                    )}
-                >
-                  🔊
-                </button>
+                <div class="msg-actions">
+                  <button
+                    type="button"
+                    class="msg-tts-btn"
+                    title="Copy message"
+                    aria-label="Copy message"
+                    onclick={() => void copyMessageText(m.content)}
+                  >
+                    📋
+                  </button>
+                  <button
+                    type="button"
+                    class="msg-tts-btn"
+                    title="Read aloud offline (Juno Orb TTS)"
+                    aria-label="Read message aloud"
+                    onclick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent('juno:open-voice-orb', {
+                          detail: { mode: 'tts', text: m.content, autoStartTts: true }
+                        })
+                      )}
+                  >
+                    🔊
+                  </button>
+                </div>
               {/if}
             </div>
           {:else if m.role === 'act'}
@@ -439,9 +499,20 @@
         disabled={streaming}
       ></textarea>
 
-      <button type="submit" class="orange-pop-cta send-btn" disabled={streaming || !inputText.trim()}>
-        {streaming ? '…' : 'Send'}
-      </button>
+      {#if streaming}
+        <button
+          type="button"
+          class="orange-pop-cta send-btn stop-btn"
+          onclick={stopStreaming}
+          title="Stop streaming response (Esc)"
+        >
+          ■ Stop
+        </button>
+      {:else}
+        <button type="submit" class="orange-pop-cta send-btn" disabled={!inputText.trim()}>
+          Send
+        </button>
+      {/if}
     </form>
   </div>
 </section>
@@ -546,8 +617,23 @@
   }
   .search-hit {
     display: flex;
+    align-items: center;
     gap: 8px;
     font-size: 12px;
+    text-align: left;
+    padding: 3px 6px;
+    border-radius: 7px;
+    width: 100%;
+  }
+  .search-hit:hover {
+    background: rgba(var(--accent-rgb), 0.14);
+  }
+  .msg-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 6px;
+    vertical-align: middle;
   }
   .hit-role {
     text-transform: uppercase;

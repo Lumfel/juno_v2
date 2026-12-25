@@ -328,7 +328,7 @@
     padding: 8px 10px;
     border-radius: 8px;
     background: rgba(239, 68, 68, 0.16);
-    color: #fca5a5;
+    color: var(--danger-soft);
     font-size: 12px;
   }
   .mm-fields {

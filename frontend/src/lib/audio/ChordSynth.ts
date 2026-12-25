@@ -259,11 +259,155 @@ export function formatChordPro(song: {
   return out.join('\n').trimEnd() + '\n';
 }
 
+export interface ParsedChordProSong {
+  title: string;
+  artist: string;
+  key_sig: string;
+  bpm: number;
+  capo: number;
+  sections: Array<{
+    id: string;
+    label: string;
+    color: string;
+    collapsed: boolean;
+    lines: Array<{ id: string; text: string; alternates: string[]; active_alt: number }>;
+  }>;
+}
+
+function sectionColorForLabel(label: string): string {
+  const low = label.toLowerCase();
+  if (low.includes('pre-chorus') || low.includes('pre chorus')) return '#34d399';
+  if (low.includes('chorus')) return '#f59e0b';
+  if (low.includes('bridge')) return '#a78bfa';
+  if (low.includes('outro') || low.includes('ending')) return '#fb7185';
+  return '#38bdf8';
+}
+
+/** Parse a standard offline ChordPro (`.cho`) file into Juno Songwriting sections. */
+export function parseChordPro(raw: string, fallbackTitle = 'Imported Song'): ParsedChordProSong {
+  const lines = (raw || '').replace(/\r\n?/g, '\n').split('\n');
+  let title = fallbackTitle;
+  let artist = '';
+  let keySig = 'C';
+  let bpm = 92;
+  let capo = 0;
+
+  const stamp = Date.now().toString(36);
+  const sections: ParsedChordProSong['sections'] = [];
+  let current: ParsedChordProSong['sections'][number] | null = null;
+  let secCounter = 0;
+
+  const startSection = (label: string) => {
+    secCounter += 1;
+    const cleanLbl = label.trim() || `Section ${secCounter}`;
+    const secId = `sec_cho_${stamp}_${secCounter}`;
+    current = {
+      id: secId,
+      label: cleanLbl,
+      color: sectionColorForLabel(cleanLbl),
+      collapsed: false,
+      lines: []
+    };
+    sections.push(current);
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('#')) continue;
+
+    const dirMatch = /^\{([^}:]+?)(?::\s*(.*?))?\}$/.exec(trimmed);
+    if (dirMatch) {
+      const cmd = dirMatch[1].trim().toLowerCase();
+      const val = (dirMatch[2] || '').trim();
+      if (cmd === 'title' || cmd === 't') {
+        if (val) title = val;
+      } else if (cmd === 'artist' || cmd === 'subtitle' || cmd === 'st') {
+        if (val) artist = val;
+      } else if (cmd === 'key') {
+        if (val) keySig = val;
+      } else if (cmd === 'tempo' || cmd === 'bpm') {
+        const parsed = parseInt(val, 10);
+        if (Number.isFinite(parsed)) bpm = Math.max(40, Math.min(240, parsed));
+      } else if (cmd === 'capo') {
+        const parsed = parseInt(val, 10);
+        if (Number.isFinite(parsed)) capo = Math.max(0, Math.min(12, parsed));
+      } else if (cmd === 'start_of_verse' || cmd === 'sov') {
+        startSection(val || 'Verse');
+      } else if (cmd === 'start_of_chorus' || cmd === 'soc') {
+        startSection(val || 'Chorus');
+      } else if (cmd === 'start_of_bridge' || cmd === 'sob') {
+        startSection(val || 'Bridge');
+      } else if (cmd === 'comment' || cmd === 'c' || cmd === 'comment_italic' || cmd === 'ci') {
+        if (val) startSection(val);
+      } else if (
+        cmd === 'end_of_verse' ||
+        cmd === 'eov' ||
+        cmd === 'end_of_chorus' ||
+        cmd === 'eoc' ||
+        cmd === 'end_of_bridge' ||
+        cmd === 'eob'
+      ) {
+        current = null;
+      }
+      continue;
+    }
+
+    if (!trimmed) {
+      continue;
+    }
+
+    if (!current) {
+      startSection(sections.length === 0 ? 'Verse 1' : `Section ${sections.length + 1}`);
+    }
+    const target = current!;
+    target.lines.push({
+      id: `${target.id}_ln_${target.lines.length + 1}`,
+      text: rawLine.trimEnd(),
+      alternates: [],
+      active_alt: -1
+    });
+  }
+
+  const nonEmptySections = sections.filter((s) => s.lines.length > 0);
+  if (nonEmptySections.length === 0) {
+    nonEmptySections.push({
+      id: `sec_cho_${stamp}_1`,
+      label: 'Verse 1',
+      color: '#38bdf8',
+      collapsed: false,
+      lines: [{ id: `sec_cho_${stamp}_1_ln_1`, text: `[${keySig}]`, alternates: [], active_alt: -1 }]
+    });
+  }
+
+  return {
+    title,
+    artist,
+    key_sig: keySig,
+    bpm,
+    capo,
+    sections: nonEmptySections
+  };
+}
+
 export class ChordSynth {
   private ctx: AudioContext | null = null;
   private activeOscs = new Set<OscillatorNode>();
   private destroyed = false;
   private unregStopper: (() => void) | null = null;
+
+  // Drift-free Web Audio lookahead schedulers (AudioContext.currentTime)
+  private metroTimer: ReturnType<typeof setInterval> | null = null;
+  private metroNextTime = 0;
+  private metroBeatIdx = 0;
+  private metroUiTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  private loopTimer: ReturnType<typeof setInterval> | null = null;
+  private loopNextTime = 0;
+  private loopStepIdx = 0;
+  private loopUiTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  private readonly LOOKAHEAD_MS = 25;
+  private readonly SCHEDULE_AHEAD_SEC = 0.12;
 
   constructor() {
     this.unregStopper = engineScheduler.registerAudioStopper(() => this.stop());
@@ -285,10 +429,14 @@ export class ChordSynth {
   }
 
   playChord(symbol: string): void {
+    this.playChordAt(symbol);
+  }
+
+  playChordAt(symbol: string, when?: number): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const midis = parseChordVoicing(symbol);
-    const now = ctx.currentTime + 0.005;
+    const now = when !== undefined ? Math.max(ctx.currentTime + 0.002, when) : ctx.currentTime + 0.005;
 
     midis.forEach((midi, idx) => {
       const freq = 440 * Math.pow(2, (midi - 69) / 12);
@@ -347,9 +495,13 @@ export class ChordSynth {
 
   /** Crisp Web Audio metronome woodblock click (accented downbeat on Beat 1). */
   playMetronomeClick(accent: boolean): void {
+    this.playMetronomeClickAt(accent);
+  }
+
+  playMetronomeClickAt(accent: boolean, when?: number): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const now = ctx.currentTime + 0.004;
+    const now = when !== undefined ? Math.max(ctx.currentTime + 0.002, when) : ctx.currentTime + 0.004;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = accent ? 'triangle' : 'sine';
@@ -376,7 +528,105 @@ export class ChordSynth {
     osc.stop(now + 0.055);
   }
 
+  /** Drift-free Web Audio lookahead metronome scheduled directly on `AudioContext.currentTime`. */
+  startMetronome(getBpm: () => number, onBeat: (beat: number) => void): void {
+    this.stopMetronome();
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    this.metroBeatIdx = 0;
+    this.metroNextTime = ctx.currentTime + 0.02;
+
+    const tick = () => {
+      if (this.destroyed || !this.ctx || !this.metroTimer) return;
+      const safeBpm = Math.max(40, Math.min(240, Math.round(getBpm() || 92)));
+      const secPerBeat = 60 / safeBpm;
+
+      while (this.metroNextTime < this.ctx.currentTime + this.SCHEDULE_AHEAD_SEC) {
+        const beatNum = (this.metroBeatIdx % 4) + 1;
+        const scheduledAt = this.metroNextTime;
+        this.playMetronomeClickAt(beatNum === 1, scheduledAt);
+
+        const delayMs = Math.max(0, Math.round((scheduledAt - this.ctx.currentTime) * 1000));
+        const uiTimer = setTimeout(() => {
+          this.metroUiTimers.delete(uiTimer);
+          if (!this.destroyed && this.metroTimer) onBeat(beatNum);
+        }, delayMs);
+        this.metroUiTimers.add(uiTimer);
+
+        this.metroBeatIdx += 1;
+        this.metroNextTime += secPerBeat;
+      }
+    };
+
+    this.metroTimer = setInterval(tick, this.LOOKAHEAD_MS);
+    tick();
+  }
+
+  stopMetronome(): void {
+    if (this.metroTimer) {
+      clearInterval(this.metroTimer);
+      this.metroTimer = null;
+    }
+    for (const t of this.metroUiTimers) clearTimeout(t);
+    this.metroUiTimers.clear();
+  }
+
+  /** Drift-free Web Audio lookahead chord loop (2 beats per chord) scheduled on `AudioContext.currentTime`. */
+  startChordLoop(
+    getBpm: () => number,
+    getChordAtStep: (step: number) => string | null,
+    onChord: (sym: string) => void
+  ): void {
+    this.stopChordLoop();
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    this.loopStepIdx = 0;
+    this.loopNextTime = ctx.currentTime + 0.02;
+
+    const tick = () => {
+      if (this.destroyed || !this.ctx || !this.loopTimer) return;
+      const safeBpm = Math.max(40, Math.min(240, Math.round(getBpm() || 92)));
+      const secPerChord = (60 / safeBpm) * 2; // 2 beats per chord
+
+      while (this.loopNextTime < this.ctx.currentTime + this.SCHEDULE_AHEAD_SEC) {
+        const sym = getChordAtStep(this.loopStepIdx);
+        if (!sym) {
+          this.stopChordLoop();
+          return;
+        }
+        const scheduledAt = this.loopNextTime;
+        this.playChordAt(sym, scheduledAt);
+
+        const delayMs = Math.max(0, Math.round((scheduledAt - this.ctx.currentTime) * 1000));
+        const uiTimer = setTimeout(() => {
+          this.loopUiTimers.delete(uiTimer);
+          if (!this.destroyed && this.loopTimer) onChord(sym);
+        }, delayMs);
+        this.loopUiTimers.add(uiTimer);
+
+        this.loopStepIdx += 1;
+        this.loopNextTime += secPerChord;
+      }
+    };
+
+    this.loopTimer = setInterval(tick, this.LOOKAHEAD_MS);
+    tick();
+  }
+
+  stopChordLoop(): void {
+    if (this.loopTimer) {
+      clearInterval(this.loopTimer);
+      this.loopTimer = null;
+    }
+    for (const t of this.loopUiTimers) clearTimeout(t);
+    this.loopUiTimers.clear();
+  }
+
   stop(): void {
+    this.stopMetronome();
+    this.stopChordLoop();
     for (const osc of Array.from(this.activeOscs)) {
       try {
         osc.onended = null;

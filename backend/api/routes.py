@@ -21,6 +21,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.api._uploads import MAX_DEFAULT_UPLOAD_BYTES, read_upload_limited
 from backend.core import (
     OLLAMA_BASE_URL,
     VALID_THEMES,
@@ -487,7 +488,7 @@ def build_api_router(services: AppServices) -> APIRouter:
         audio: UploadFile = File(...),
         language: str | None = Form(default=None),
     ) -> dict[str, Any]:
-        raw = await audio.read()
+        raw = await read_upload_limited(audio, MAX_DEFAULT_UPLOAD_BYTES, "Audio upload")
         suffix = Path(audio.filename or "clip.wav").suffix or ".wav"
         try:
             result = await asyncio.to_thread(
@@ -782,7 +783,7 @@ def build_api_router(services: AppServices) -> APIRouter:
 
     @router.post("/lexicon/import")
     async def import_lexicon_pack(file: UploadFile = File(...)) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await read_upload_limited(file, MAX_DEFAULT_UPLOAD_BYTES, "Lexicon pack")
         if not raw:
             raise HTTPException(status_code=400, detail="Uploaded lexicon pack is empty.")
         try:

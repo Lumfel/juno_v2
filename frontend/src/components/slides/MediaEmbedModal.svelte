@@ -313,7 +313,7 @@
   }
   .err-box {
     font-size: 11.5px;
-    color: #fca5a5;
+    color: var(--danger-soft);
     background: rgba(239, 68, 68, 0.14);
     border: 1px solid rgba(239, 68, 68, 0.38);
     border-radius: 9px;

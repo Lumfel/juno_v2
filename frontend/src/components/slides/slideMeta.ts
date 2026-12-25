@@ -326,6 +326,38 @@ function storageKey(deckId: number): string {
   return `juno_slides_ext_v1_${deckId}`;
 }
 
+function isValidSlideMediaItem(x: unknown): x is SlideMediaItem {
+  if (!x || typeof x !== 'object') return false;
+  const r = x as Record<string, unknown>;
+  return (
+    typeof r.id === 'string' &&
+    (r.kind === 'video' || r.kind === 'audio') &&
+    typeof r.title === 'string' &&
+    (r.srcType === 'media_url' || r.srcType === 'idb') &&
+    typeof r.ref === 'string' &&
+    typeof r.mimeType === 'string' &&
+    typeof r.x === 'number' &&
+    Number.isFinite(r.x) &&
+    typeof r.y === 'number' &&
+    Number.isFinite(r.y) &&
+    typeof r.w === 'number' &&
+    Number.isFinite(r.w) &&
+    typeof r.h === 'number' &&
+    Number.isFinite(r.h)
+  );
+}
+
+function sanitizeMediaBySlide(raw: unknown): Record<string, SlideMediaItem[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, SlideMediaItem[]> = {};
+  for (const [sid, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    const clean = list.filter(isValidSlideMediaItem);
+    if (clean.length > 0) out[sid] = clean;
+  }
+  return out;
+}
+
 export function loadDeckMeta(deckId: number | null): DeckExtendedMeta {
   if (deckId === null || typeof localStorage === 'undefined') return emptyDeckMeta();
   try {
@@ -335,7 +367,7 @@ export function loadDeckMeta(deckId: number | null): DeckExtendedMeta {
     return {
       anims: parsed.anims && typeof parsed.anims === 'object' ? parsed.anims : {},
       crops: parsed.crops && typeof parsed.crops === 'object' ? parsed.crops : {},
-      mediaBySlide: parsed.mediaBySlide && typeof parsed.mediaBySlide === 'object' ? parsed.mediaBySlide : {},
+      mediaBySlide: sanitizeMediaBySlide(parsed.mediaBySlide),
       sections: Array.isArray(parsed.sections) ? parsed.sections : [],
       junoThemeOverride: parsed.junoThemeOverride ?? 'follow',
       hiddenElementIds: Array.isArray(parsed.hiddenElementIds) ? parsed.hiddenElementIds : [],

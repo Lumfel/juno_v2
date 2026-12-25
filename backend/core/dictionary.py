@@ -583,13 +583,22 @@ END;
 """
 
 
+def _safe_json_loads(raw: Any, fallback: Any) -> Any:
+    if raw is None:
+        return fallback
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return fallback
+
+
 def _merge_pack_tuples(existing: tuple[Any, ...], incoming: tuple[Any, ...]) -> tuple[Any, ...]:
     """Merge two normalized 12-tuples sharing the same `(word_lower, lang, part_of_speech)` key."""
-    defs = list(dict.fromkeys([*json.loads(existing[5]), *json.loads(incoming[5])]))[:8]
-    syns = list(dict.fromkeys([*json.loads(existing[7]), *json.loads(incoming[7])]))[:12]
-    ants = list(dict.fromkeys([*json.loads(existing[8]), *json.loads(incoming[8])]))[:12]
-    exs = list(dict.fromkeys([*json.loads(existing[9]), *json.loads(incoming[9])]))[:4]
-    cross = {**json.loads(existing[10]), **json.loads(incoming[10])}
+    defs = list(dict.fromkeys([*_safe_json_loads(existing[5], []), *_safe_json_loads(incoming[5], [])]))[:8]
+    syns = list(dict.fromkeys([*_safe_json_loads(existing[7], []), *_safe_json_loads(incoming[7], [])]))[:12]
+    ants = list(dict.fromkeys([*_safe_json_loads(existing[8], []), *_safe_json_loads(incoming[8], [])]))[:12]
+    exs = list(dict.fromkeys([*_safe_json_loads(existing[9], []), *_safe_json_loads(incoming[9], [])]))[:4]
+    cross = {**_safe_json_loads(existing[10], {}), **_safe_json_loads(incoming[10], {})}
     phonetic = existing[3] or incoming[3]
     return (
         existing[0],
@@ -951,9 +960,13 @@ class OfflineDictionary:
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-        defs = json.loads(row["definitions_json"] or "[]")
+        defs = _safe_json_loads(row["definitions_json"] or "[]", [])
         if not isinstance(defs, list):
             defs = [str(defs)] if defs else []
+        syns = _safe_json_loads(row["synonyms_json"] or "[]", [])
+        ants = _safe_json_loads(row["antonyms_json"] or "[]", [])
+        exs = _safe_json_loads(row["examples_json"] or "[]", [])
+        cross = _safe_json_loads(row["cross_links_json"] or "{}", {})
         return {
             "id": int(row["id"]),
             "word": str(row["word"]),
@@ -961,10 +974,10 @@ class OfflineDictionary:
             "phonetic": str(row["phonetic"] or ""),
             "part_of_speech": str(row["part_of_speech"] or "noun"),
             "definitions": [str(d) for d in defs if str(d).strip()],
-            "synonyms": json.loads(row["synonyms_json"] or "[]"),
-            "antonyms": json.loads(row["antonyms_json"] or "[]"),
-            "examples": json.loads(row["examples_json"] or "[]"),
-            "cross_links": json.loads(row["cross_links_json"] or "{}"),
+            "synonyms": syns if isinstance(syns, list) else [],
+            "antonyms": ants if isinstance(ants, list) else [],
+            "examples": exs if isinstance(exs, list) else [],
+            "cross_links": cross if isinstance(cross, dict) else {},
             "source": str(row["source"] or "seed"),
         }
 

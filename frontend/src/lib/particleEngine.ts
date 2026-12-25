@@ -630,6 +630,10 @@ export function createParticleStage(
 
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+    if (reducedMotion) {
+      rafId = 0;
+      return;
+    }
     rafId = requestAnimationFrame(frame);
   }
 

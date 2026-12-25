@@ -33,7 +33,7 @@ from backend.core import (
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _make_app(tmp_path: Path, *, allow_lan: bool = False):
+def _make_app(tmp_path: Path, *, allow_lan: bool = False, lan_auth_token: str | None = None):
     return create_app(
         mode="web",
         db_path=tmp_path / "v2.db",
@@ -43,6 +43,7 @@ def _make_app(tmp_path: Path, *, allow_lan: bool = False):
         media_dir=tmp_path / "media",
         receipts_dir=tmp_path / "receipts",
         allow_lan=allow_lan,
+        lan_auth_token=lan_auth_token,
     )
 
 
@@ -78,15 +79,17 @@ def test_v2_c01_musescore_path_rejects_arbitrary_executables(tmp_path: Path):
     fake_ms.write_bytes(b"MZ")
     assert Path(validate_musescore_exe_path(str(fake_ms))).name.lower() == "musescore4.exe"
 
-    # Settings API rejects cmd.exe / evil.exe with HTTP 400 (including in --allow-lan mode)
-    app_lan = _make_app(tmp_path / "lan", allow_lan=True)
+    # Settings API rejects cmd.exe / evil.exe with HTTP 400 (including in authenticated --allow-lan mode)
+    lan_tok = "juno_test_lan_token_0123456789abcdef"
+    app_lan = _make_app(tmp_path / "lan", allow_lan=True, lan_auth_token=lan_tok)
+    auth_hdr = {"Authorization": f"Bearer {lan_tok}"}
     with TestClient(app_lan) as client:
-        r_bad = client.put("/api/settings/musescore_exe_path", json={"value": str(fake_evil)})
+        r_bad = client.put("/api/settings/musescore_exe_path", headers=auth_hdr, json={"value": str(fake_evil)})
         assert r_bad.status_code == 400
-        r_bulk_bad = client.patch("/api/settings", json={"settings": {"musescore_exe_path": str(fake_evil)}})
+        r_bulk_bad = client.patch("/api/settings", headers=auth_hdr, json={"settings": {"musescore_exe_path": str(fake_evil)}})
         assert r_bulk_bad.status_code == 400
         if cmd_path.is_file():
-            r_cmd = client.put("/api/settings/musescore_exe_path", json={"value": str(cmd_path)})
+            r_cmd = client.put("/api/settings/musescore_exe_path", headers=auth_hdr, json={"value": str(cmd_path)})
             assert r_cmd.status_code == 400
 
 
@@ -126,16 +129,24 @@ def test_v2_h01_exact_origin_lan_csrf_and_shutdown_token(tmp_path: Path):
         assert r_ok.status_code == 200
 
     # --allow-lan mode: cross-site / wrong-origin mutations MUST STILL be blocked (HTTP 403)
-    app_lan = _make_app(tmp_path / "lan", allow_lan=True)
+    lan_tok = "juno_test_lan_token_0123456789abcdef"
+    app_lan = _make_app(tmp_path / "lan", allow_lan=True, lan_auth_token=lan_tok)
     with TestClient(app_lan, base_url="http://127.0.0.1:8000") as client:
         r_xsite = client.post(
             "/api/system/shutdown",
-            headers={"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
+            headers={
+                "Authorization": f"Bearer {lan_tok}",
+                "Sec-Fetch-Site": "cross-site",
+                "Origin": "https://evil.example",
+            },
         )
         assert r_xsite.status_code == 403
         r_wrong_lan_port = client.put(
             "/api/settings/name",
-            headers={"Origin": "http://127.0.0.1:5555"},
+            headers={
+                "Authorization": f"Bearer {lan_tok}",
+                "Origin": "http://127.0.0.1:5555",
+            },
             json={"value": "Nope"},
         )
         assert r_wrong_lan_port.status_code == 403

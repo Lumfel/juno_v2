@@ -57,7 +57,7 @@
     type SlideSectionDivider
   } from './slides/slideMeta';
   import { computeCardAnchor } from '../lib/grammarHighlight';
-  import { escapeHtml, isSafeLocalImgSrc, sanitizeCssColor } from '../lib/sanitizeHtml';
+  import { escapeHtml, isSafeLocalImgSrc, sanitizeCssColor, sanitizeCssGradient } from '../lib/sanitizeHtml';
   import { THEMES as JUNO_THEMES, type ThemeKey } from '../lib/themes';
   import {
     addPersonalDictionaryWord,
@@ -609,6 +609,7 @@
   let webDraftTitle = $state('');
   let webDraftZoom = $state(100);
   let webDraftErr = $state('');
+  let loadedWebEmbedIds = $state<Record<string, boolean>>({});
   let webReloadNonce = $state<Record<string, number>>({});
   let fullSizeWebElId = $state<string | null>(null);
   let presentStageRect = $state<{ left: number; top: number; width: number; height: number } | null>(null);
@@ -1750,8 +1751,9 @@
 
   function resolveSlideBgCss(s: SlideData): string {
     const bg = s.background;
-    if (bg?.gradient && !/[;{}<>\\]|url\s*\(|expression\s*\(|javascript:/i.test(bg.gradient)) {
-      return `background: ${bg.gradient};`;
+    const safeGrad = sanitizeCssGradient(bg?.gradient);
+    if (safeGrad) {
+      return `background: ${safeGrad};`;
     }
     const safeBg = sanitizeCssColor(bg?.color, '');
     if (safeBg) return `background-color: ${safeBg};`;
@@ -2057,10 +2059,28 @@
       const u = new URL(trimmed);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
       if (!u.hostname) return '';
+      if (typeof window !== 'undefined' && u.origin === window.location.origin) {
+        return '';
+      }
       return u.toString();
     } catch {
       return '';
     }
+  }
+
+  function isCrossOriginWebUrl(url: string): boolean {
+    if (!url || typeof window === 'undefined') return false;
+    try {
+      return new URL(url).origin !== window.location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  function webIframeSandbox(url: string): string {
+    return isCrossOriginWebUrl(url)
+      ? 'allow-scripts allow-same-origin allow-forms allow-popups allow-presentation'
+      : 'allow-scripts allow-forms allow-popups allow-presentation';
   }
 
   function insertWebEmbedFromModal() {
@@ -6260,19 +6280,33 @@
 
                     <div class="web-viewport">
                       {#if safeUrl}
-                        {#key `${wel.id}_${webReloadNonce[wel.id] ?? 0}`}
-                          <iframe
-                            src={safeUrl}
-                            title={wel.title || 'Live Website Embed'}
-                            class="web-iframe"
-                            style="width:{(100 / zScale).toFixed(2)}%; height:{(100 / zScale).toFixed(2)}%; transform: scale({zScale});"
-                            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
-                          ></iframe>
-                        {/key}
+                        {#if loadedWebEmbedIds[wel.id]}
+                          {#key `${wel.id}_${webReloadNonce[wel.id] ?? 0}`}
+                            <iframe
+                              src={safeUrl}
+                              title={wel.title || 'Live Website Embed'}
+                              class="web-iframe"
+                              style="width:{(100 / zScale).toFixed(2)}%; height:{(100 / zScale).toFixed(2)}%; transform: scale({zScale});"
+                              sandbox={webIframeSandbox(safeUrl)}
+                            ></iframe>
+                          {/key}
+                        {:else}
+                          <div class="web-consent-gate">
+                            <span class="web-consent-host">{safeUrl}</span>
+                            <button
+                              type="button"
+                              class="web-fallback-btn"
+                              onpointerdown={(e) => e.stopPropagation()}
+                              onclick={() => (loadedWebEmbedIds = { ...loadedWebEmbedIds, [wel.id]: true })}
+                            >
+                              Load Live Web Embed
+                            </button>
+                          </div>
+                        {/if}
                       {:else}
-                        <div class="web-invalid">Blocked or invalid URL. Only http:// and https:// URLs are permitted.</div>
+                        <div class="web-invalid">Blocked or invalid URL. Only cross-origin http:// and https:// URLs are permitted.</div>
                       {/if}
-                      {#if !wel.interactive}
+                      {#if !wel.interactive && loadedWebEmbedIds[wel.id]}
                         <div class="web-drag-shield" title="Drag to move · Click '✥ Drag' to interact live"></div>
                       {/if}
                     </div>
@@ -7773,17 +7807,30 @@
           <button type="button" class="pw-btn" title="Site blocked? Open Native Overlay Window" onclick={() => void openNativeWebOverlay(safeUrl, wel.title || 'Live Web')}>↗ Overlay</button>
         </div>
         {#if safeUrl}
-          {#key `pres_${wel.id}_${webReloadNonce[wel.id] ?? 0}`}
-            <iframe
-              src={safeUrl}
-              title={wel.title || 'Live Website'}
-              class="web-iframe"
-              style="width:{(100 / zScale).toFixed(2)}%; height:{(100 / zScale).toFixed(2)}%; transform: scale({zScale});"
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
-            ></iframe>
-          {/key}
+          {#if loadedWebEmbedIds[wel.id]}
+            {#key `pres_${wel.id}_${webReloadNonce[wel.id] ?? 0}`}
+              <iframe
+                src={safeUrl}
+                title={wel.title || 'Live Website'}
+                class="web-iframe"
+                style="width:{(100 / zScale).toFixed(2)}%; height:{(100 / zScale).toFixed(2)}%; transform: scale({zScale});"
+                sandbox={webIframeSandbox(safeUrl)}
+              ></iframe>
+            {/key}
+          {:else}
+            <div class="web-consent-gate">
+              <span class="web-consent-host">{safeUrl}</span>
+              <button
+                type="button"
+                class="pw-btn accent"
+                onclick={() => (loadedWebEmbedIds = { ...loadedWebEmbedIds, [wel.id]: true })}
+              >
+                Click to Load Live Website
+              </button>
+            </div>
+          {/if}
         {:else}
-          <div class="web-invalid">Invalid URL</div>
+          <div class="web-invalid">Blocked or invalid URL</div>
         {/if}
       </div>
     {/each}
@@ -7803,14 +7850,27 @@
       </div>
     </div>
     {#if safeUrl}
-      {#key `fs_${fullSizeWebEl.id}_${webReloadNonce[fullSizeWebEl.id] ?? 0}`}
-        <iframe
-          src={safeUrl}
-          title={fullSizeWebEl.title || 'Full-Size Live Demo'}
-          class="fullsize-iframe"
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
-        ></iframe>
-      {/key}
+      {#if loadedWebEmbedIds[fullSizeWebEl.id]}
+        {#key `fs_${fullSizeWebEl.id}_${webReloadNonce[fullSizeWebEl.id] ?? 0}`}
+          <iframe
+            src={safeUrl}
+            title={fullSizeWebEl.title || 'Full-Size Live Demo'}
+            class="fullsize-iframe"
+            sandbox={webIframeSandbox(safeUrl)}
+          ></iframe>
+        {/key}
+      {:else}
+        <div class="web-consent-gate is-full">
+          <span class="web-consent-host">{safeUrl}</span>
+          <button
+            type="button"
+            class="pw-btn accent"
+            onclick={() => (loadedWebEmbedIds = { ...loadedWebEmbedIds, [fullSizeWebEl.id]: true })}
+          >
+            Click to Load Full-Size Live Demo
+          </button>
+        </div>
+      {/if}
     {/if}
   </div>
 {/if}
@@ -8301,7 +8361,7 @@
     background: rgba(var(--accent-rgb), 0.24);
   }
   .mini-act.del:hover {
-    color: #ef4444;
+    color: var(--danger);
   }
   .thumb-preview-btn {
     width: 100%;
@@ -9015,7 +9075,7 @@
     font-weight: 600;
   }
   .web-act.del {
-    color: #ef4444;
+    color: var(--danger);
   }
   .web-viewport {
     position: relative;
@@ -9046,8 +9106,32 @@
     padding: 14px;
     text-align: center;
     font-size: 12px;
-    color: #ef4444;
+    color: var(--danger);
     background: var(--panel);
+  }
+  .web-consent-gate {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 16px;
+    text-align: center;
+    background: var(--panel);
+    color: var(--ink);
+  }
+  .web-consent-gate.is-full {
+    flex: 1;
+  }
+  .web-consent-host {
+    font-size: 11px;
+    color: var(--muted);
+    max-width: 90%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .web-fallback-bar {
     display: flex;
@@ -9129,7 +9213,7 @@
   }
   .web-err {
     font-size: 11.5px;
-    color: #fca5a5;
+    color: var(--danger-soft);
     background: rgba(239, 68, 68, 0.14);
     border: 1px solid rgba(239, 68, 68, 0.38);
     border-radius: 8px;

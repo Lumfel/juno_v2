@@ -78,8 +78,19 @@ def create_app(
     on_shutdown_request: Callable[[], None] | None = None,
     reminder_interval_s: float = 15.0,
     allow_lan: bool = False,
+    lan_auth_token: str | None = None,
 ) -> FastAPI:
     """Create the Juno v2 FastAPI instance for either 'desktop' or 'web' mode."""
+    effective_lan_token = ""
+    if allow_lan:
+        effective_lan_token = (
+            lan_auth_token if lan_auth_token is not None else os.environ.get("JUNO_LAN_AUTH_TOKEN", "")
+        ).strip()
+        if len(effective_lan_token) < 24:
+            raise ValueError(
+                "Refusing to start in allow_lan=True mode without a >= 24 character lan_auth_token "
+                "(or JUNO_LAN_AUTH_TOKEN). Juno enforces loopback-only mode when unauthenticated."
+            )
     db = JunoDatabase(db_path)
     resolved_dict_db = (
         Path(dictionary_db_path)
@@ -205,14 +216,56 @@ def create_app(
                 )
         return await call_next(request)
 
-    # Allow Vite dev server (localhost:5173) during local UI development
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # Enforce bearer/session auth on all /api/* and private mounts when allow_lan=True
+    if allow_lan:
+        @app.middleware("http")
+        async def enforce_lan_bearer_auth(request: Request, call_next: Any) -> Any:
+            path = request.url.path or ""
+            protected = (
+                path == "/api"
+                or path.startswith("/api/")
+                or path == "/receipts"
+                or path.startswith("/receipts/")
+                or path == "/media"
+                or path.startswith("/media/")
+                or path == "/gallery"
+                or path.startswith("/gallery/")
+            )
+            if protected:
+                auth_hdr = (request.headers.get("authorization") or "").strip()
+                provided = ""
+                if auth_hdr.lower().startswith("bearer "):
+                    provided = auth_hdr[7:].strip()
+                if not provided:
+                    provided = (request.headers.get("x-juno-auth-token") or "").strip()
+                if not provided or not secrets.compare_digest(provided, effective_lan_token):
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "LAN mode requires a valid Bearer auth token."},
+                    )
+            return await call_next(request)
+
+    # Set X-Content-Type-Options: nosniff on static media/receipt/gallery/music mounts (RT-H-04)
+    @app.middleware("http")
+    async def add_static_nosniff_header(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        path = request.url.path or ""
+        if any(
+            path == prefix or path.startswith(prefix + "/")
+            for prefix in ("/receipts", "/media", "/gallery", "/music")
+        ):
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    # Allow Vite dev server (localhost:5173) ONLY when explicitly opted in via JUNO_DEV_CORS=1 (RT-M-04)
+    if os.environ.get("JUNO_DEV_CORS") == "1":
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     app.include_router(build_api_router(services))
     app.include_router(build_dictionary_router(dictionary))

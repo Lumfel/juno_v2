@@ -899,6 +899,27 @@
               hoverCard = null;
               void runGrammarCheck();
             }}
+            onpaste={(e) => {
+              e.preventDefault();
+              const plain = e.clipboardData?.getData('text/plain') || '';
+              if (plain && grammarEditorEl) {
+                const sel = window.getSelection();
+                if (sel && sel.rangeCount > 0 && grammarEditorEl.contains(sel.anchorNode)) {
+                  const range = sel.getRangeAt(0);
+                  range.deleteContents();
+                  const tn = document.createTextNode(plain);
+                  range.insertNode(tn);
+                  range.setStartAfter(tn);
+                  range.collapse(true);
+                  sel.removeAllRanges();
+                  sel.addRange(range);
+                } else {
+                  grammarEditorEl.textContent = (grammarEditorEl.textContent || '') + plain;
+                }
+              }
+              hoverCard = null;
+              void runGrammarCheck();
+            }}
             onmousemove={handleLabMouseMove}
             onmouseleave={handleLabMouseLeave}
           ></div>

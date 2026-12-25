@@ -119,8 +119,13 @@ def test_c11_period_close_locks_reversals_undo_reconcile_receipts_and_strict_dat
         undo.undo_by_id(undo_id)
     with pytest.raises(ValueError, match="closed"):
         ledger.set_reconcile_status(e1["id"], "cleared")
+    from PIL import Image as PilImage
+
+    png_buf = io.BytesIO()
+    PilImage.new("RGB", (2, 2), (10, 20, 30)).save(png_buf, format="PNG")
+    valid_png = png_buf.getvalue()
     with pytest.raises(ValueError, match="closed"):
-        ledger.attach_receipt(e1["id"], b"\x89PNG\r\n\x1a\n1234", "bill.png")
+        ledger.attach_receipt(e1["id"], valid_png, "bill.png")
 
 
 def test_c12_monthly_trends_uses_true_calendar_month_end_for_february(tmp_path: Path):
@@ -188,8 +193,13 @@ def test_h10_h11_h12_fk_safe_undo_receipt_cleanup_and_atomic_import_recurring(tm
     assert ledger.get_entry(e1["id"]) is None
 
     # 2. Undoing a create with an attached receipt unlinks the receipt file from disk
+    from PIL import Image as PilImage
+
+    png_buf = io.BytesIO()
+    PilImage.new("RGB", (2, 2), (10, 20, 30)).save(png_buf, format="PNG")
+    valid_png = png_buf.getvalue()
     e2 = ledger.record_entry(kind="expense", amount_cents=500, description="Snack", entry_date="2026-05-02")
-    e2_with_rec = ledger.attach_receipt(e2["id"], b"\x89PNG\r\n\x1a\nabc", "snack.png")
+    e2_with_rec = ledger.attach_receipt(e2["id"], valid_png, "snack.png")
     rec_path = (tmp_path / "receipts") / e2_with_rec["receipt_filename"]
     assert rec_path.is_file()
     undo.undo_by_id(e2["undo_id"])

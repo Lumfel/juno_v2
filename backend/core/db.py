@@ -651,12 +651,21 @@ class JunoDatabase:
     # ------------------------------------------------------------------
     # Settings
     # ------------------------------------------------------------------
+    @staticmethod
+    def _safe_json_loads(raw: Any, fallback: Any) -> Any:
+        if raw is None:
+            return fallback
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            return fallback
+
     def get_setting(self, key: str, default: Any = None) -> Any:
         with self.transaction() as conn:
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
             if row is None:
                 return default
-            return json.loads(row["value"])
+            return self._safe_json_loads(row["value"], default)
 
     def set_setting(self, key: str, value: Any) -> dict[str, Any]:
         now = utc_now_iso()
@@ -675,7 +684,7 @@ class JunoDatabase:
     def get_all_settings(self) -> dict[str, Any]:
         with self.transaction() as conn:
             rows = conn.execute("SELECT key, value FROM settings ORDER BY key ASC").fetchall()
-            return {r["key"]: json.loads(r["value"]) for r in rows}
+            return {r["key"]: self._safe_json_loads(r["value"], None) for r in rows}
 
     # ------------------------------------------------------------------
     # Chats + FTS5 Search

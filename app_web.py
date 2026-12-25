@@ -33,12 +33,26 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
-def validate_web_host(host: str, *, allow_lan: bool = False) -> str:
-    """Reject non-loopback bindings unless `--allow-lan` is explicitly passed (H-01)."""
-    if not allow_lan and not is_loopback_host(host):
+def validate_web_host(
+    host: str,
+    *,
+    allow_lan: bool = False,
+    lan_auth_token: str | None = None,
+) -> str:
+    """Enforce loopback-only binding by default and fail closed on unauthenticated `--allow-lan`."""
+    if is_loopback_host(host):
+        return host
+    if not allow_lan:
         raise ValueError(
-            f"Refusing to bind unauthenticated local server to non-loopback host '{host}'. "
-            "Use --host 127.0.0.1 (default) or pass --allow-lan explicitly if you accept LAN exposure."
+            f"Refusing to bind local server to non-loopback host '{host}'. "
+            "Juno enforces loopback-only mode (127.0.0.1) by default."
+        )
+    token = (lan_auth_token if lan_auth_token is not None else os.environ.get("JUNO_LAN_AUTH_TOKEN", "")).strip()
+    if len(token) < 24:
+        raise ValueError(
+            f"Refusing unauthenticated --allow-lan binding to '{host}'. "
+            "Juno enforces loopback-only mode unless JUNO_LAN_AUTH_TOKEN (>= 24 chars) is configured "
+            "to authenticate /api/* and private mounts (/receipts, /media, /gallery)."
         )
     return host
 
@@ -61,8 +75,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
+    lan_auth_token = os.environ.get("JUNO_LAN_AUTH_TOKEN", "").strip()
     try:
-        validate_web_host(args.host, allow_lan=args.allow_lan)
+        validate_web_host(args.host, allow_lan=args.allow_lan, lan_auth_token=lan_auth_token)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
@@ -83,6 +98,7 @@ def main(argv: list[str] | None = None) -> None:
     active_app = create_app(
         mode="web",
         allow_lan=args.allow_lan,
+        lan_auth_token=lan_auth_token if args.allow_lan else None,
         on_shutdown_request=_trigger_web_shutdown,
     )
     print(f"Juno v2 (Web mode) listening on http://{args.host}:{args.port}")

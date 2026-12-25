@@ -221,7 +221,12 @@ def test_h01_h02_localhost_csrf_trusted_host_web_host_and_voice_offline(tmp_path
         app_web.validate_web_host("0.0.0.0")
     with pytest.raises(ValueError, match="non-loopback"):
         app_web.validate_web_host("192.168.1.25")
-    assert app_web.validate_web_host("0.0.0.0", allow_lan=True) == "0.0.0.0"
+    with pytest.raises(ValueError, match="unauthenticated"):
+        app_web.validate_web_host("0.0.0.0", allow_lan=True)
+    assert (
+        app_web.validate_web_host("0.0.0.0", allow_lan=True, lan_auth_token="x" * 32)
+        == "0.0.0.0"
+    )
 
     # H-02: LocalVoiceTranscriber defaults strictly to offline_only=True
     vt = LocalVoiceTranscriber(model_dir=tmp_path / "empty_whisper")

@@ -800,10 +800,43 @@
     if (selectedImgToolbar) refreshSelectedImgOverlay();
   }
 
+  let cachedSanitizedHtml = '';
+
+  function cssEscapeId(raw: string): string {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(raw);
+    }
+    return raw.replace(/[^A-Za-z0-9_-]/g, '\\$&');
+  }
+
+  async function switchWordMode(next: 'document' | 'storyboard' | 'songwriting') {
+    if (wordMode === next) return;
+    if (wordMode === 'document' && editorEl) {
+      cachedSanitizedHtml = sanitizeDocumentHtml(editorEl.innerHTML);
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      await persistActiveDocument();
+    }
+    if (next === 'storyboard') {
+      refreshOutlineAndCounts();
+    }
+    wordMode = next;
+    if (next === 'document') {
+      await tick();
+      if (editorEl && !editorEl.innerHTML.trim() && cachedSanitizedHtml) {
+        editorEl.innerHTML = cachedSanitizedHtml;
+        refreshOutlineAndCounts();
+      }
+    }
+  }
+
   function jumpToHeading(id: string, highlight = false) {
     if (!editorEl) return;
-    const target = (editorEl.querySelector(`[data-juno-anchor="${id}"]`) ||
-      editorEl.querySelector(`[data-juno-hid="${id}"]`)) as HTMLElement | null;
+    const escId = cssEscapeId(id);
+    const target = (editorEl.querySelector(`[data-juno-anchor="${escId}"]`) ||
+      editorEl.querySelector(`[data-juno-hid="${escId}"]`)) as HTMLElement | null;
     if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
       const sel = window.getSelection();
@@ -885,6 +918,25 @@
     }
   }
 
+  let activeFormats = $state({
+    bold: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    sub: false,
+    sup: false,
+    ul: false,
+    ol: false
+  });
+
+  function queryCmdBool(cmd: string): boolean {
+    try {
+      return Boolean(document.queryCommandState(cmd));
+    } catch {
+      return false;
+    }
+  }
+
   function updateContextualCaretState() {
     if (!editorEl) {
       inTable = false;
@@ -900,6 +952,16 @@
       inTable = false;
       return;
     }
+    activeFormats = {
+      bold: queryCmdBool('bold'),
+      italic: queryCmdBool('italic'),
+      underline: queryCmdBool('underline'),
+      strike: queryCmdBool('strikeThrough'),
+      sub: queryCmdBool('subscript'),
+      sup: queryCmdBool('superscript'),
+      ul: queryCmdBool('insertUnorderedList'),
+      ol: queryCmdBool('insertOrderedList')
+    };
     savedSelectionRange = sel.getRangeAt(0).cloneRange();
     const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
     const tbl = el?.closest('table') as HTMLTableElement | null;
@@ -954,6 +1016,7 @@
     saveState = 'saving';
     try {
       const htmlContent = sanitizeDocumentHtml(editorEl.innerHTML);
+      cachedSanitizedHtml = htmlContent;
       const { text } = extractEditorSegments(editorEl);
       const res = await updateDocument(activeDocId, {
         title: docTitle.trim() || 'Untitled Document',
@@ -1036,8 +1099,10 @@
     saveState = 'saved';
 
     await tick();
+    const safeInitial = sanitizeDocumentHtml(doc.content_html || '<p><br></p>');
+    cachedSanitizedHtml = safeInitial;
     if (editorEl) {
-      editorEl.innerHTML = sanitizeDocumentHtml(doc.content_html || '<p><br></p>');
+      editorEl.innerHTML = safeInitial;
       refreshOutlineAndCounts();
     }
     void runGrammarAnalysis();
@@ -1256,10 +1321,23 @@
     fontSize = pt;
     restoreSavedSelection();
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+    if (!sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
     const span = document.createElement('span');
     span.style.fontSize = pt;
+    if (sel.isCollapsed) {
+      const zwsp = document.createTextNode('\u200B');
+      span.appendChild(zwsp);
+      range.insertNode(span);
+      const nextRange = document.createRange();
+      nextRange.setStart(zwsp, 1);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      editorEl?.focus();
+      scheduleSave();
+      return;
+    }
     try {
       span.appendChild(range.extractContents());
       range.insertNode(span);
@@ -3307,9 +3385,10 @@
   function jumpToCrossRef(href: string) {
     if (!editorEl) return;
     const rawId = href.replace(/^#xref-/, '');
+    const escId = cssEscapeId(rawId);
     const target =
-      (editorEl.querySelector(`[data-juno-hid="${rawId}"]`) as HTMLElement | null) ||
-      (editorEl.querySelector(`[data-juno-fid="${rawId}"]`) as HTMLElement | null);
+      (editorEl.querySelector(`[data-juno-hid="${escId}"]`) as HTMLElement | null) ||
+      (editorEl.querySelector(`[data-juno-fid="${escId}"]`) as HTMLElement | null);
     if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
       target.classList.remove('juno-heading-flash');
@@ -3806,8 +3885,18 @@
     scheduleSave();
   }
 
+  let outlineRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function scheduleOutlineRefresh() {
+    if (outlineRefreshTimer) clearTimeout(outlineRefreshTimer);
+    outlineRefreshTimer = setTimeout(() => {
+      outlineRefreshTimer = null;
+      refreshOutlineAndCounts();
+    }, 250);
+  }
+
   function handleEditorInput() {
-    refreshOutlineAndCounts();
+    scheduleOutlineRefresh();
     detectWordAtMention();
     if (showFindBar) recomputeFindMatches();
     scheduleSave();
@@ -4842,7 +4931,7 @@
       readMode = false;
       return;
     }
-    if (wordMode === 'songwriting') return;
+    if (wordMode !== 'document') return;
     if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) {
       e.preventDefault();
       showFindBar = true;
@@ -5464,7 +5553,7 @@
         aria-selected={wordMode === 'document'}
         class="wm-tab"
         class:active={wordMode === 'document'}
-        onclick={() => (wordMode = 'document')}
+        onclick={() => void switchWordMode('document')}
       >Document</button>
       <button
         type="button"
@@ -5472,10 +5561,7 @@
         aria-selected={wordMode === 'storyboard'}
         class="wm-tab"
         class:active={wordMode === 'storyboard'}
-        onclick={() => {
-          refreshOutlineAndCounts();
-          wordMode = 'storyboard';
-        }}
+        onclick={() => void switchWordMode('storyboard')}
       >Storyboard{storyboardGraph.scenes.length > 0 ? ` (${storyboardGraph.scenes.length})` : ''}</button>
       <button
         type="button"
@@ -5484,7 +5570,7 @@
         class="wm-tab"
         class:active={wordMode === 'songwriting'}
         title="Songwriting (Versh Mode) — chords, rhymes, voice memos"
-        onclick={() => (wordMode = 'songwriting')}
+        onclick={() => void switchWordMode('songwriting')}
       >Songwriting</button>
     </div>
 
@@ -5524,8 +5610,8 @@
 
   {#if wordMode === 'songwriting'}
     <WordSongwritingMode {onNotify} />
-  {:else}
-    <div class="word-body">
+  {/if}
+  <div class="word-body" class:hidden-for-storyboard={wordMode === 'songwriting'}>
       <!-- Collapsible Left Documents & Outline Drawer (collapsed by default) -->
       {#if leftSidebarOpen && !focusMode}
         <aside class="aerogel-rain doc-drawer no-print" aria-label="Documents and Outline">
@@ -5607,6 +5693,7 @@
             {textColor}
             {highlightColor}
             {formatPainterActive}
+            {activeFormats}
             {inTable}
             {pageSize}
             {margins}
@@ -6853,7 +6940,6 @@
         onClose={() => (rightInspectorOpen = false)}
       />
     </div>
-  {/if}
 </div>
 
 <!-- Shared 3D Gallery Image Picker Modal -->
@@ -7559,7 +7645,7 @@
   }
   .tc-act.rej {
     background: rgba(239, 68, 68, 0.16);
-    color: #ef4444;
+    color: var(--danger);
   }
   .en-heading {
     font-size: 11px;
@@ -7735,7 +7821,7 @@
   }
   .sb-goal-pill.goal-met {
     background: rgba(16, 185, 129, 0.2);
-    color: #34d399;
+    color: var(--ok);
   }
   .sb-goal-bar {
     width: 44px;

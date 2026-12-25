@@ -439,11 +439,11 @@
   }
   .ap-badge.cat-entrance {
     background: rgba(16, 185, 129, 0.2);
-    color: #34d399;
+    color: var(--ok);
   }
   .ap-badge.cat-emphasis {
     background: rgba(245, 158, 11, 0.22);
-    color: #fbbf24;
+    color: var(--warn);
   }
   .ap-badge.cat-exit {
     background: rgba(244, 63, 94, 0.2);

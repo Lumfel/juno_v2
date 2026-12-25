@@ -368,6 +368,81 @@
   let pulsedNodeId = $state<string | null>(null);
   let pulseTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Debounced Word plain-text snapshot (~300ms) so typing in Word never stalls Storyboard regex scans
+  let debouncedDocPlainText = $state('');
+  let docPlainTextTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    const raw = documentPlainText || '';
+    if (docPlainTextTimer) clearTimeout(docPlainTextTimer);
+    if (!raw) {
+      debouncedDocPlainText = '';
+      return;
+    }
+    docPlainTextTimer = setTimeout(() => {
+      debouncedDocPlainText = raw;
+      docPlainTextTimer = null;
+    }, 300);
+  });
+
+  // In-memory Undo / Redo stack (up to 40 graph snapshots for accidental deletes / auto-layout)
+  interface StoryboardSnapshot {
+    scenes: StoryboardNode[];
+    edges: StoryboardEdge[];
+    groups: StoryboardGroup[];
+  }
+  const MAX_SB_UNDO = 40;
+  let sbUndoStack = $state<StoryboardSnapshot[]>([]);
+  let sbRedoStack = $state<StoryboardSnapshot[]>([]);
+  let lastSbUndoPushAt = 0;
+
+  function captureGraphSnapshot(): StoryboardSnapshot {
+    return {
+      scenes: structuredClone(graph.scenes),
+      edges: structuredClone(graph.edges),
+      groups: structuredClone(groupsList)
+    };
+  }
+
+  function pushGraphUndo(coalesce = false) {
+    const now = Date.now();
+    if (coalesce && sbUndoStack.length > 0 && now - lastSbUndoPushAt < 450) {
+      return;
+    }
+    lastSbUndoPushAt = coalesce ? now : 0;
+    const snap = captureGraphSnapshot();
+    const next = [...sbUndoStack, snap];
+    sbUndoStack = next.length > MAX_SB_UNDO ? next.slice(next.length - MAX_SB_UNDO) : next;
+    sbRedoStack = [];
+  }
+
+  function undoStoryboard() {
+    if (sbUndoStack.length === 0) return;
+    const prev = sbUndoStack[sbUndoStack.length - 1];
+    sbUndoStack = sbUndoStack.slice(0, -1);
+    const nextRedo = [...sbRedoStack, captureGraphSnapshot()];
+    sbRedoStack = nextRedo.length > MAX_SB_UNDO ? nextRedo.slice(nextRedo.length - MAX_SB_UNDO) : nextRedo;
+    lastSbUndoPushAt = 0;
+    commitGraph(
+      { scenes: structuredClone(prev.scenes), edges: structuredClone(prev.edges), groups: structuredClone(prev.groups) },
+      { recordUndo: false }
+    );
+    onNotify('Undid storyboard change.');
+  }
+
+  function redoStoryboard() {
+    if (sbRedoStack.length === 0) return;
+    const nextSnap = sbRedoStack[sbRedoStack.length - 1];
+    sbRedoStack = sbRedoStack.slice(0, -1);
+    const nextUndo = [...sbUndoStack, captureGraphSnapshot()];
+    sbUndoStack = nextUndo.length > MAX_SB_UNDO ? nextUndo.slice(nextUndo.length - MAX_SB_UNDO) : nextUndo;
+    lastSbUndoPushAt = 0;
+    commitGraph(
+      { scenes: structuredClone(nextSnap.scenes), edges: structuredClone(nextSnap.edges), groups: structuredClone(nextSnap.groups) },
+      { recordUndo: false }
+    );
+    onNotify('Redid storyboard change.');
+  }
+
   interface MentionAutocompleteState {
     nodeId: string;
     blockIdx: number | null;
@@ -407,34 +482,99 @@
     return [n.summary, ...(n.text_blocks ?? [])].filter(Boolean).join('\n');
   }
 
-  function extractMentionedNodes(sourceNode: StoryboardNode): StoryboardNode[] {
-    const txt = nodeFullSearchText(sourceNode);
-    if (!txt.includes('@')) return [];
-    const lower = txt.toLowerCase();
-    const hits: StoryboardNode[] = [];
-    for (const cand of graph.scenes) {
-      if (cand.id === sourceNode.id) continue;
-      const t = cand.title.trim();
-      if (t.length < 2) continue;
-      const needle = `@${t.toLowerCase()}`;
-      if (lower.includes(needle)) {
-        hits.push(cand);
+  function isWordChar(ch: string | undefined): boolean {
+    if (!ch) return false;
+    const code = ch.charCodeAt(0);
+    return (
+      (code >= 48 && code <= 57) || // 0-9
+      (code >= 65 && code <= 90) || // A-Z
+      (code >= 97 && code <= 122) || // a-z
+      code === 95 // _
+    );
+  }
+
+  /** Boundary-aware `@Title` check so `@Alice` never matches `@Al` and `@Act 10` never matches `@Act 1`. */
+  function hasBoundaryMention(textLower: string, titleLower: string): boolean {
+    const needle = `@${titleLower}`;
+    let idx = textLower.indexOf(needle);
+    while (idx !== -1) {
+      const prev = idx > 0 ? textLower[idx - 1] : undefined;
+      const next = textLower[idx + needle.length];
+      if (!isWordChar(prev) && !isWordChar(next)) {
+        return true;
+      }
+      idx = textLower.indexOf(needle, idx + 1);
+    }
+    return false;
+  }
+
+  // O(E) pre-indexed adjacency maps
+  const edgesByNode = $derived.by(() => {
+    const incomingByNodeId = new Map<string, StoryboardEdge[]>();
+    const outgoingByNodeId = new Map<string, StoryboardEdge[]>();
+    for (const e of graph.edges) {
+      const inc = incomingByNodeId.get(e.target_id);
+      if (inc) inc.push(e);
+      else incomingByNodeId.set(e.target_id, [e]);
+      const out = outgoingByNodeId.get(e.source_id);
+      if (out) out.push(e);
+      else outgoingByNodeId.set(e.source_id, [e]);
+    }
+    return { incomingByNodeId, outgoingByNodeId };
+  });
+
+  // Pre-computed per-node outgoing & incoming @mentions (replaces per-render O(N^2) calls in template)
+  const mentionGraph = $derived.by(() => {
+    const mentionsByNode = new Map<string, StoryboardNode[]>();
+    const mentionedByNode = new Map<string, StoryboardNode[]>();
+    const titledNodes: Array<{ node: StoryboardNode; titleLower: string }> = [];
+    for (const n of graph.scenes) {
+      const t = n.title.trim();
+      if (t.length >= 2) {
+        titledNodes.push({ node: n, titleLower: t.toLowerCase() });
       }
     }
-    return hits;
-  }
+    if (titledNodes.length === 0) return { mentionsByNode, mentionedByNode };
+
+    for (const src of graph.scenes) {
+      const txt = nodeFullSearchText(src);
+      if (!txt.includes('@')) continue;
+      const lower = txt.toLowerCase();
+      for (const cand of titledNodes) {
+        if (cand.node.id === src.id) continue;
+        if (hasBoundaryMention(lower, cand.titleLower)) {
+          const out = mentionsByNode.get(src.id);
+          if (out) out.push(cand.node);
+          else mentionsByNode.set(src.id, [cand.node]);
+
+          const inc = mentionedByNode.get(cand.node.id);
+          if (inc) inc.push(src);
+          else mentionedByNode.set(cand.node.id, [src]);
+        }
+      }
+    }
+    return { mentionsByNode, mentionedByNode };
+  });
 
   const backlinksByNode = $derived.by(() => {
     const map = new Map<string, BacklinkRef[]>();
     const byId = new Map(graph.scenes.map((n) => [n.id, n]));
-    const plain = documentPlainText || '';
+    const { incomingByNodeId, outgoingByNodeId } = edgesByNode;
+    const { mentionedByNode } = mentionGraph;
+    const plain = debouncedDocPlainText;
+    const hasPlain = plain.trim().length > 0;
+
+    // Pre-index heading options for O(1) lookup
+    const headingById = new Map(headingOptions.map((h) => [h.id, h]));
+    const headingByLowerText = new Map(headingOptions.map((h) => [h.text.trim().toLowerCase(), h]));
 
     for (const n of graph.scenes) {
       const refs: BacklinkRef[] = [];
 
-      // 1. Incoming strings
-      for (const e of graph.edges) {
-        if (e.target_id === n.id) {
+      // 1. Incoming strings (O(deg_in))
+      const incoming = incomingByNodeId.get(n.id);
+      if (incoming) {
+        for (const e of incoming) {
           const src = byId.get(e.source_id);
           if (src) {
             refs.push({
@@ -448,9 +588,10 @@
         }
       }
 
-      // 2. Outgoing strings
-      for (const e of graph.edges) {
-        if (e.source_id === n.id) {
+      // 2. Outgoing strings (O(deg_out))
+      const outgoing = outgoingByNodeId.get(n.id);
+      if (outgoing) {
+        for (const e of outgoing) {
           const dst = byId.get(e.target_id);
           if (dst) {
             refs.push({
@@ -464,29 +605,24 @@
         }
       }
 
-      // 3. @Title mentions inside other Storyboard cards
-      const tClean = n.title.trim();
-      if (tClean.length >= 2) {
-        const needle = `@${tClean.toLowerCase()}`;
-        for (const other of graph.scenes) {
-          if (other.id === n.id) continue;
-          if (nodeFullSearchText(other).toLowerCase().includes(needle)) {
-            refs.push({
-              id: `at_${other.id}`,
-              kind: 'mention',
-              badge: '@ Card',
-              label: other.title,
-              nodeId: other.id
-            });
-          }
+      // 3. @Title mentions inside other Storyboard cards (pre-computed boundary-aware)
+      const mentioners = mentionedByNode.get(n.id);
+      if (mentioners) {
+        for (const other of mentioners) {
+          refs.push({
+            id: `at_${other.id}`,
+            kind: 'mention',
+            badge: '@ Card',
+            label: other.title,
+            nodeId: other.id
+          });
         }
       }
 
       // 4. Linked Word heading
-      if (n.section_anchor.trim()) {
-        const matchedH =
-          headingOptions.find((h) => h.id === n.section_anchor) ||
-          headingOptions.find((h) => h.text.trim().toLowerCase() === n.section_anchor.trim().toLowerCase());
+      const anchor = n.section_anchor.trim();
+      if (anchor) {
+        const matchedH = headingById.get(anchor) || headingByLowerText.get(anchor.toLowerCase());
         if (matchedH) {
           refs.push({
             id: `wh_${matchedH.id}`,
@@ -498,8 +634,9 @@
         }
       }
 
-      // 5. Mentions in Word document body text
-      if (tClean.length >= 2 && plain.trim()) {
+      // 5. Mentions in debounced Word document body text
+      const tClean = n.title.trim();
+      if (tClean.length >= 2 && hasPlain) {
         const esc = tClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const re = new RegExp(`(?:@|\\b)${esc}\\b`, 'gi');
         let c = 0;
@@ -526,22 +663,21 @@
   const isolatedNeighborSet = $derived.by(() => {
     if (!isolatedNodeId) return null;
     const set = new Set<string>([isolatedNodeId]);
-    for (const e of graph.edges) {
-      if (e.source_id === isolatedNodeId) set.add(e.target_id);
-      if (e.target_id === isolatedNodeId) set.add(e.source_id);
+    const incoming = edgesByNode.incomingByNodeId.get(isolatedNodeId);
+    if (incoming) {
+      for (const e of incoming) set.add(e.source_id);
     }
-    const focus = graph.scenes.find((n) => n.id === isolatedNodeId);
-    if (focus) {
-      for (const m of extractMentionedNodes(focus)) set.add(m.id);
-      const tLow = focus.title.trim().toLowerCase();
-      if (tLow.length >= 2) {
-        const needle = `@${tLow}`;
-        for (const other of graph.scenes) {
-          if (nodeFullSearchText(other).toLowerCase().includes(needle)) {
-            set.add(other.id);
-          }
-        }
-      }
+    const outgoing = edgesByNode.outgoingByNodeId.get(isolatedNodeId);
+    if (outgoing) {
+      for (const e of outgoing) set.add(e.target_id);
+    }
+    const outMentions = mentionGraph.mentionsByNode.get(isolatedNodeId);
+    if (outMentions) {
+      for (const m of outMentions) set.add(m.id);
+    }
+    const inMentions = mentionGraph.mentionedByNode.get(isolatedNodeId);
+    if (inMentions) {
+      for (const other of inMentions) set.add(other.id);
     }
     return set;
   });
@@ -738,10 +874,10 @@
     graph.edges.filter((e) => visibleNodeIdSet.has(e.source_id) && visibleNodeIdSet.has(e.target_id))
   );
 
-  // Live Character mention counts against active Word document plain text
+  // Live Character mention counts against debounced Word document plain text
   const characterMentionMap = $derived.by(() => {
     const counts = new Map<string, number>();
-    const plain = documentPlainText || '';
+    const plain = debouncedDocPlainText;
     if (!plain.trim()) return counts;
     for (const n of graph.scenes) {
       if (n.node_type !== 'character') continue;
@@ -975,7 +1111,15 @@
     return node.image_src_kind === 'gallery' ? `/gallery/${enc}` : `/media/${enc}`;
   }
 
-  function commitGraph(next: Partial<StoryboardGraph>) {
+  function commitGraph(
+    next: Partial<StoryboardGraph>,
+    opts?: { recordUndo?: boolean; coalesce?: boolean }
+  ) {
+    const hasGraphMutation =
+      next.scenes !== undefined || next.edges !== undefined || next.groups !== undefined;
+    if (hasGraphMutation && opts?.recordUndo !== false) {
+      pushGraphUndo(Boolean(opts?.coalesce));
+    }
     const mergedVp = next.viewport ?? vp;
     lastGraphVpKey = `${mergedVp.x},${mergedVp.y},${mergedVp.zoom}`;
     onChange({
@@ -1386,6 +1530,18 @@
       }
     }
     selectedNodeIds = selectedNodeIds.filter((id) => !delSet.has(id));
+    if (isolatedNodeId && delSet.has(isolatedNodeId)) {
+      isolatedNodeId = null;
+    }
+    let prunedRefs = false;
+    const nextExpandedRefs: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(expandedRefsNodeIds)) {
+      if (delSet.has(k)) prunedRefs = true;
+      else nextExpandedRefs[k] = v;
+    }
+    if (prunedRefs) {
+      expandedRefsNodeIds = nextExpandedRefs;
+    }
     if (stringLink) {
       const rem = stringLink.sourceIds.filter((id) => !delSet.has(id));
       stringLink = rem.length > 0 ? { ...stringLink, sourceIds: rem } : null;
@@ -1642,9 +1798,15 @@
   }
 
   function updateNode(id: string, patch: Partial<StoryboardNode>) {
-    commitGraph({
-      scenes: graph.scenes.map((n) => (n.id === id ? { ...n, ...patch } : n))
-    });
+    const isTextPatch =
+      patch.title !== undefined ||
+      patch.summary !== undefined ||
+      patch.text_blocks !== undefined ||
+      patch.traits !== undefined;
+    commitGraph(
+      { scenes: graph.scenes.map((n) => (n.id === id ? { ...n, ...patch } : n)) },
+      { coalesce: isTextPatch }
+    );
   }
 
   function deleteNode(id: string) {
@@ -1681,10 +1843,25 @@
     });
   }
 
-  // Auto-Layout & Fit-to-View
+  // Cycle-Safe Auto-Layout + Enclosing Group Frame Sync
   function autoLayoutNodes() {
     if (graph.scenes.length === 0) return;
-    // Simple topological depth assignment so connected workflows flow left -> right
+
+    // Record which nodes are currently enclosed by each Act/Chapter Group Frame
+    const membersByGroupId = new Map<string, string[]>();
+    for (const g of groupsList) {
+      const members: string[] = [];
+      for (const n of graph.scenes) {
+        const cx = n.x + NODE_W / 2;
+        const cy = n.y + EST_NODE_H / 2;
+        if (cx >= g.x && cx <= g.x + g.w && cy >= g.y && cy <= g.y + g.h) {
+          members.push(n.id);
+        }
+      }
+      membersByGroupId.set(g.id, members);
+    }
+
+    // Topological depth assignment (no column-12 clamp)
     const inDeg = new Map<string, number>();
     const adj = new Map<string, string[]>();
     for (const n of graph.scenes) {
@@ -1692,6 +1869,7 @@
       adj.set(n.id, []);
     }
     for (const e of graph.edges) {
+      if (!inDeg.has(e.source_id) || !inDeg.has(e.target_id)) continue;
       adj.get(e.source_id)?.push(e.target_id);
       inDeg.set(e.target_id, (inDeg.get(e.target_id) || 0) + 1);
     }
@@ -1709,20 +1887,61 @@
       const curCol = colOf.get(cur) || 0;
       for (const nxt of adj.get(cur) || []) {
         const nextCol = Math.max(colOf.get(nxt) ?? 0, curCol + 1);
-        colOf.set(nxt, Math.min(nextCol, 12));
+        colOf.set(nxt, nextCol);
         const rem = (inDeg.get(nxt) || 1) - 1;
         inDeg.set(nxt, rem);
         if (rem === 0) queue.push(nxt);
       }
     }
-    // Fallback for cycles or disconnected nodes
+
+    // BFS-layered depth assignment for cyclic / remaining unvisited nodes (no idx % 4 pile-up)
+    const unvisited = graph.scenes.filter((n) => !colOf.has(n.id));
+    if (unvisited.length > 0) {
+      let baseCol = 0;
+      for (const c of colOf.values()) {
+        if (c + 1 > baseCol) baseCol = c + 1;
+      }
+      const unvisitedSet = new Set(unvisited.map((n) => n.id));
+      while (unvisitedSet.size > 0) {
+        // Pick the remaining cyclic node with the lowest remaining in-degree as the BFS root
+        let seedId = '';
+        let bestDeg = Infinity;
+        for (const id of unvisitedSet) {
+          const deg = inDeg.get(id) ?? 0;
+          if (deg < bestDeg) {
+            bestDeg = deg;
+            seedId = id;
+          }
+        }
+        if (!seedId) break;
+        const bfsQ: string[] = [seedId];
+        colOf.set(seedId, baseCol);
+        unvisitedSet.delete(seedId);
+        let maxComponentCol = baseCol;
+
+        while (bfsQ.length > 0) {
+          const cur = bfsQ.shift()!;
+          const curCol = colOf.get(cur) ?? baseCol;
+          for (const nxt of adj.get(cur) || []) {
+            if (!unvisitedSet.has(nxt)) continue;
+            const nextCol = curCol + 1;
+            colOf.set(nxt, nextCol);
+            if (nextCol > maxComponentCol) maxComponentCol = nextCol;
+            unvisitedSet.delete(nxt);
+            bfsQ.push(nxt);
+          }
+        }
+        baseCol = maxComponentCol + 1;
+      }
+    }
+
     const colBuckets = new Map<number, StoryboardNode[]>();
-    graph.scenes.forEach((n, idx) => {
-      const col = colOf.has(n.id) ? colOf.get(n.id)! : idx % 4;
+    for (const n of graph.scenes) {
+      const col = colOf.get(n.id) ?? 0;
       const arr = colBuckets.get(col) || [];
       arr.push(n);
       colBuckets.set(col, arr);
-    });
+    }
 
     const positioned = new Map<string, { x: number; y: number }>();
     const sortedCols = Array.from(colBuckets.keys()).sort((a, b) => a - b);
@@ -1740,7 +1959,38 @@
       const pos = positioned.get(n.id);
       return pos ? { ...n, x: pos.x, y: pos.y } : n;
     });
-    commitGraph({ scenes: nextScenes });
+
+    // Reposition & resize enclosing Act/Chapter Group Frames to wrap their moved member nodes
+    const nextPosById = new Map(nextScenes.map((n) => [n.id, n]));
+    const nextGroups = groupsList.map((g) => {
+      const members = membersByGroupId.get(g.id) || [];
+      if (members.length === 0) return g;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const mId of members) {
+        const mn = nextPosById.get(mId);
+        if (!mn) continue;
+        minX = Math.min(minX, mn.x);
+        minY = Math.min(minY, mn.y);
+        maxX = Math.max(maxX, mn.x + NODE_W);
+        maxY = Math.max(maxY, mn.y + EST_NODE_H);
+      }
+      if (!Number.isFinite(minX)) return g;
+      const padX = 36;
+      const padTop = 64;
+      const padBottom = 36;
+      return {
+        ...g,
+        x: Math.round(minX - padX),
+        y: Math.round(minY - padTop),
+        w: Math.max(MIN_GROUP_W, Math.round(maxX - minX + padX * 2)),
+        h: Math.max(MIN_GROUP_H, Math.round(maxY - minY + padTop + padBottom))
+      };
+    });
+
+    commitGraph({ scenes: nextScenes, groups: nextGroups });
     requestAnimationFrame(() => fitToView(nextScenes));
   }
 
@@ -2143,6 +2393,24 @@
   function handleKeyDown(e: KeyboardEvent) {
     const tag = (e.target as HTMLElement | null)?.tagName;
     const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && !isEditing) {
+      const low = e.key.toLowerCase();
+      if (low === 'z' && !e.shiftKey) {
+        if (sbUndoStack.length > 0) {
+          e.preventDefault();
+          undoStoryboard();
+        }
+        return;
+      }
+      if (low === 'y' || (low === 'z' && e.shiftKey)) {
+        if (sbRedoStack.length > 0) {
+          e.preventDefault();
+          redoStoryboard();
+        }
+        return;
+      }
+    }
     if (e.code === 'Space' && !isEditing) {
       spacePressed = true;
     } else if (e.key === 'Escape') {
@@ -2268,6 +2536,7 @@
   onDestroy(() => {
     if (wheelSaveTimer) clearTimeout(wheelSaveTimer);
     if (pulseTimer) clearTimeout(pulseTimer);
+    if (docPlainTextTimer) clearTimeout(docPlainTextTimer);
     if (dragRafId !== null) cancelAnimationFrame(dragRafId);
     window.removeEventListener('pointermove', handleWindowPointerMove);
     window.removeEventListener('pointerup', handleWindowPointerUp);
@@ -2298,6 +2567,26 @@
           🧵 Link ({selectedNodeIds.length})
         </button>
       {/if}
+      <button
+        type="button"
+        class="sb-tb-btn inner-fill"
+        disabled={sbUndoStack.length === 0}
+        onclick={undoStoryboard}
+        title="Undo storyboard change (Ctrl+Z)"
+        aria-label="Undo storyboard change"
+      >
+        ↶
+      </button>
+      <button
+        type="button"
+        class="sb-tb-btn inner-fill"
+        disabled={sbRedoStack.length === 0}
+        onclick={redoStoryboard}
+        title="Redo storyboard change (Ctrl+Y)"
+        aria-label="Redo storyboard change"
+      >
+        ↷
+      </button>
       <button
         type="button"
         class="sb-tb-btn inner-fill"
@@ -2797,7 +3086,7 @@
         {@const charMentions = node.node_type === 'character' ? (characterMentionMap.get(node.id) ?? 0) : 0}
         {@const nodeRefs = backlinksByNode.get(node.id) ?? []}
         {@const refsOpen = Boolean(expandedRefsNodeIds[node.id])}
-        {@const outgoingMentions = extractMentionedNodes(node)}
+        {@const outgoingMentions = mentionGraph.mentionsByNode.get(node.id) ?? []}
         {@const isBrokenLink = isLinked && !matchedHeading}
 
         <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -3900,7 +4189,7 @@
   }
 
   .node-del-btn:hover {
-    color: #ef4444;
+    color: var(--danger);
     background: rgba(239, 68, 68, 0.12);
   }
 
@@ -4151,7 +4440,7 @@
     border-radius: 7px;
     font-size: 11px;
     font-weight: 600;
-    color: #ef4444;
+    color: var(--danger);
     background: rgba(239, 68, 68, 0.12);
     border: 1px solid rgba(239, 68, 68, 0.25);
   }
@@ -4647,7 +4936,7 @@
   }
   .char-trait-rm:hover,
   .char-box-rm:hover {
-    color: #ef4444;
+    color: var(--danger);
   }
   .char-trait-add {
     display: flex;
@@ -4832,7 +5121,7 @@
     font-size: 10.5px;
   }
   .broken-chip {
-    color: #f59e0b;
+    color: var(--warn);
     font-weight: 700;
     margin-right: auto;
   }

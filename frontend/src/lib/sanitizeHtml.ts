@@ -120,10 +120,35 @@ export function isSafeHref(raw: string): boolean {
   );
 }
 
+const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c/i;
+
 export function isSafeLocalImgSrc(raw: string): boolean {
   const cleaned = String(raw ?? '').trim();
-  if (!cleaned || cleaned.includes('..') || cleaned.includes('\\')) return false;
+  if (!cleaned || cleaned.includes('..') || cleaned.includes('\\') || ENCODED_TRAVERSAL_RE.test(cleaned)) {
+    return false;
+  }
   return /^\/(?:gallery|media)\/[A-Za-z0-9._%-]+$/.test(cleaned);
+}
+
+export function isSafeLocalAssetUrl(raw: unknown): boolean {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned || cleaned.includes('..') || cleaned.includes('\\') || ENCODED_TRAVERSAL_RE.test(cleaned)) {
+    return false;
+  }
+  return /^\/(?:media|gallery|receipts)\/[A-Za-z0-9._%-]+$/.test(cleaned);
+}
+
+const SAFE_CSS_GRADIENT_RE =
+  /^(?:repeating-)?(?:linear|radial|conic)-gradient\(\s*[A-Za-z0-9#(),.%\s+-]+\)$/i;
+
+export function sanitizeCssGradient(raw: unknown): string {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned || cleaned.length > 320) return '';
+  const low = cleaned.toLowerCase();
+  if (low.includes('url(') || low.includes('expression(') || low.includes('image-set(') || cleaned.includes('\\')) {
+    return '';
+  }
+  return SAFE_CSS_GRADIENT_RE.test(cleaned) ? cleaned : '';
 }
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
@@ -139,6 +164,14 @@ export function sanitizeCssColor(raw: unknown, fallback = ''): string {
   return fallback;
 }
 
+const SAFE_LEN_RE = /^(?:0|-?\d+(?:\.\d+)?(?:px|pt|em|rem|%|in|cm|mm)|auto)$/i;
+const SAFE_FONT_FAMILY_VAL_RE = /^[A-Za-z0-9 _,'"-]{1,120}$/;
+const SAFE_FONT_WEIGHT_RE = /^(?:normal|bold|bolder|lighter|[1-9]00)$/i;
+const SAFE_FONT_STYLE_RE = /^(?:normal|italic|oblique)$/i;
+const SAFE_TEXT_DECOR_RE = /^(?:none|underline|line-through|overline)(?:\s+(?:underline|line-through|overline))*$/i;
+const SAFE_TEXT_ALIGN_RE = /^(?:left|right|center|justify|start|end)$/i;
+const SAFE_LINE_HEIGHT_RE = /^(?:normal|\d+(?:\.\d+)?(?:px|pt|em|rem|%)?)$/i;
+
 function sanitizeInlineStyle(styleText: string): string {
   const safeDecls: string[] = [];
   for (const part of styleText.split(';')) {
@@ -146,10 +179,12 @@ function sanitizeInlineStyle(styleText: string): string {
     if (idx === -1) continue;
     const prop = part.slice(0, idx).trim().toLowerCase();
     const val = part.slice(idx + 1).trim();
-    if (!SAFE_CSS_PROPS.has(prop) || !val) continue;
+    if (!SAFE_CSS_PROPS.has(prop) || !val || val.length > 160) continue;
     const lowVal = val.toLowerCase();
     if (
+      val.includes('\\') ||
       lowVal.includes('url(') ||
+      lowVal.includes('image-set(') ||
       lowVal.includes('expression(') ||
       lowVal.includes('javascript:') ||
       lowVal.includes('vbscript:') ||
@@ -157,8 +192,29 @@ function sanitizeInlineStyle(styleText: string): string {
     ) {
       continue;
     }
-    if (prop === 'clip-path' && !CLIP_PATH_INSET_RE.test(val)) {
+    if (prop === 'color' || prop === 'background-color') {
+      const safeCol = sanitizeCssColor(val, '');
+      if (!safeCol) continue;
+      safeDecls.push(`${prop}: ${safeCol}`);
       continue;
+    }
+    if (prop === 'font-family') {
+      if (!SAFE_FONT_FAMILY_VAL_RE.test(val)) continue;
+    } else if (prop === 'font-weight') {
+      if (!SAFE_FONT_WEIGHT_RE.test(val)) continue;
+    } else if (prop === 'font-style') {
+      if (!SAFE_FONT_STYLE_RE.test(val)) continue;
+    } else if (prop === 'text-decoration') {
+      if (!SAFE_TEXT_DECOR_RE.test(val)) continue;
+    } else if (prop === 'text-align') {
+      if (!SAFE_TEXT_ALIGN_RE.test(val)) continue;
+    } else if (prop === 'line-height') {
+      if (!SAFE_LINE_HEIGHT_RE.test(val)) continue;
+    } else if (prop === 'clip-path') {
+      if (!CLIP_PATH_INSET_RE.test(val)) continue;
+    } else {
+      // font-size, margin-*, padding-*, text-indent, width, min-width
+      if (!SAFE_LEN_RE.test(val)) continue;
     }
     safeDecls.push(`${prop}: ${val}`);
   }

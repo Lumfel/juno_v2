@@ -1,18 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import AboutView from './components/AboutView.svelte';
-  import ChatView from './components/ChatView.svelte';
-  import DocumentStudioView from './components/DocumentStudioView.svelte';
-  import GalleryView from './components/GalleryView.svelte';
   import HomeView from './components/HomeView.svelte';
   import JunoLogo from './components/JunoLogo.svelte';
   import MorphView from './components/MorphView.svelte';
-  import PianoStudioView from './components/PianoStudioView.svelte';
-  import SlidesStudioView from './components/SlidesStudioView.svelte';
-  import StudyView from './components/StudyView.svelte';
-  import TranslatorView from './components/TranslatorView.svelte';
-  import WorkspaceView from './components/WorkspaceView.svelte';
-  import VoiceOrbModal from './components/shared/VoiceOrbModal.svelte';
   import {
     createAmbientEngine,
     createJellyPhysics,
@@ -119,15 +110,21 @@
   let visualMountGen = 0;
   let musicSnap = $state<MusicSnapshot>({
     tracks: [],
+    activeTracks: [],
     currentTrack: null,
     on: false,
     playing: false,
     shuffle: false,
+    repeatMode: 'all',
     volume: 0.35,
+    progress: 0,
     waitingForTap: false,
-    statusNote: 'Scanning music folder...'
+    statusNote: 'Scanning music folder...',
+    upNext: [],
+    playlists: [],
+    activePlaylistId: null
   });
-  let musicPlayer: JunoMusicPlayer | null = null;
+  let musicPlayer = $state.raw<JunoMusicPlayer | null>(null);
   let unsubMusic: (() => void) | null = null;
 
   // Drawers & Toasts
@@ -154,8 +151,18 @@
   const settingSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function updateCommandPanelSettings(patch: Partial<CommandPanelSettings>) {
+    const wasEnabled = commandPanelSettings.enabled;
     commandPanelSettings = { ...commandPanelSettings, ...patch };
     saveCommandPanelSettings(commandPanelSettings);
+    if (wasEnabled && patch.enabled === false && page === 'landing') {
+      settingsDrawerOpen = true;
+    }
+  }
+
+  function cycleNextTheme() {
+    const idx = THEME_ORDER.indexOf(themeKey);
+    const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+    selectTheme(next, true);
   }
 
   function persistSettingDebounced(key: string, value: unknown, delayMs = 240) {
@@ -191,6 +198,9 @@
   };
 
   const activeTheme = $derived(THEMES[themeKey] ?? THEMES.paul);
+  const effectiveBgMode = $derived<AmbientBgMode>(
+    bgModePref === 'follow' ? (activeTheme.bgMode ?? 'off') : bgModePref
+  );
   const grainOpacity = $derived.by(() => {
     if (grainPref === 'off') return 0;
     if (grainPref === 'soft') return 0.14;
@@ -847,17 +857,21 @@
 <!-- 1. Persistent Deep Space Cosmos + Theme Motion + Dual-Layer Film Grain -->
 <div class="space-cosmos" aria-hidden="true"></div>
 <div class="swiss-grid" aria-hidden="true"></div>
-{#if particles3dEnabled}
-  <div id="auroraLayer" aria-hidden="true"><i></i><i></i><i></i></div>
-  <div id="wavesLayer" aria-hidden="true">
-    <div class="juno-wave w1"></div>
-    <div class="juno-wave w2"></div>
-    <div class="juno-wave w3"></div>
-    <div class="juno-wave w4"></div>
-  </div>
+{#if particles3dEnabled && page !== 'gallery'}
+  {#if effectiveBgMode === 'aurora'}
+    <div id="auroraLayer" aria-hidden="true"><i></i><i></i><i></i></div>
+  {/if}
+  {#if effectiveBgMode === 'waves'}
+    <div id="wavesLayer" aria-hidden="true">
+      <div class="juno-wave w1"></div>
+      <div class="juno-wave w2"></div>
+      <div class="juno-wave w3"></div>
+      <div class="juno-wave w4"></div>
+    </div>
+  {/if}
   <canvas id="ambientCanvas" bind:this={ambientCanvas} aria-hidden="true"></canvas>
 {/if}
-{#if grainOpacity > 0}
+{#if grainOpacity > 0 && page !== 'gallery'}
   <div id="grainLayer" style="opacity: {grainOpacity};" aria-hidden="true"></div>
 {/if}
 
@@ -1107,6 +1121,29 @@
         <option value="ease">Ease In-Out</option>
       </select>
     </label>
+    <div class="set-row">
+      <span>Time Format</span>
+      <div class="seg-toggle" role="group" aria-label="Time format">
+        <button
+          type="button"
+          class="seg-btn"
+          class:is-on={commandPanelSettings.timeFormat === '12h'}
+          disabled={!commandPanelSettings.enabled}
+          onclick={() => updateCommandPanelSettings({ timeFormat: '12h' })}
+        >
+          12-hour
+        </button>
+        <button
+          type="button"
+          class="seg-btn"
+          class:is-on={commandPanelSettings.timeFormat === '24h'}
+          disabled={!commandPanelSettings.enabled}
+          onclick={() => updateCommandPanelSettings({ timeFormat: '24h' })}
+        >
+          24-hour
+        </button>
+      </div>
+    </div>
     <label class="set-row">
       <span>Live Waves</span>
       <input
@@ -1452,7 +1489,7 @@
   {/each}
 </nav>
 
-<!-- 5. Main Active View -->
+<!-- 5. Main Active View (secondary studio views are code-split dynamically) -->
 <main class="pc-shell-main">
   {#if page === 'landing'}
     <HomeView
@@ -1461,6 +1498,16 @@
       {commandPanelSettings}
       {desktopMode}
       {poemLoop}
+      {musicSnap}
+      {musicPlayer}
+      {voiceOrbOpen}
+      onToggleMusic={toggleMusic}
+      onSetMusicShuffle={setMusicShuffle}
+      onSetMusicVolume={setMusicVolume}
+      onRescanMusic={rescanMusic}
+      onOpenVoiceOrb={() => (voiceOrbOpen ? (voiceOrbOpen = false) : openVoiceOrb({ mode: 'dictate' }))}
+      onCycleTheme={cycleNextTheme}
+      onNotify={showToast}
       settingsContent={allSettingsSections}
       onOpenSettings={() => {
         themeDrawerOpen = false;
@@ -1469,61 +1516,77 @@
       onNavigate={navigate}
     />
   {:else if page === 'chat'}
-    <ChatView
-      {assistantName}
-      {activeModel}
-      {handoffPrompt}
-      onNavigate={navigate}
-      onNotify={showToast}
-      onWorkspaceMutated={() => (workspaceRefresh += 1)}
-    />
+    {#await import('./components/ChatView.svelte') then { default: ChatView }}
+      <ChatView
+        {assistantName}
+        {activeModel}
+        {handoffPrompt}
+        onNavigate={navigate}
+        onNotify={showToast}
+        onWorkspaceMutated={() => (workspaceRefresh += 1)}
+      />
+    {/await}
   {:else if page === 'workspace'}
-    <WorkspaceView {themeKey} refreshSignal={workspaceRefresh} onNotify={showToast} />
+    {#await import('./components/WorkspaceView.svelte') then { default: WorkspaceView }}
+      <WorkspaceView {themeKey} refreshSignal={workspaceRefresh} onNotify={showToast} />
+    {/await}
   {:else if page === 'word'}
-    <DocumentStudioView
-      onAskAi={(text) => {
-        handoffPrompt = { text, mode: 'editor', id: Date.now() };
-        navigate('chat');
-      }}
-      onNotify={(msg) => showToast(msg)}
-    />
+    {#await import('./components/DocumentStudioView.svelte') then { default: DocumentStudioView }}
+      <DocumentStudioView
+        onAskAi={(text) => {
+          handoffPrompt = { text, mode: 'editor', id: Date.now() };
+          navigate('chat');
+        }}
+        onNotify={(msg) => showToast(msg)}
+      />
+    {/await}
   {:else if page === 'slides'}
-    <SlidesStudioView
-      {themeKey}
-      onAskAi={(text) => {
-        handoffPrompt = { text, mode: 'editor', id: Date.now() };
-        navigate('chat');
-      }}
-      onNotify={(msg) => showToast(msg)}
-    />
+    {#await import('./components/SlidesStudioView.svelte') then { default: SlidesStudioView }}
+      <SlidesStudioView
+        {themeKey}
+        onAskAi={(text) => {
+          handoffPrompt = { text, mode: 'editor', id: Date.now() };
+          navigate('chat');
+        }}
+        onNotify={(msg) => showToast(msg)}
+      />
+    {/await}
   {:else if page === 'study'}
-    <StudyView
-      onAskAi={(text) => {
-        handoffPrompt = { text, mode: 'friend', id: Date.now() };
-        navigate('chat');
-      }}
-      onNotify={(msg) => showToast(msg)}
-    />
+    {#await import('./components/StudyView.svelte') then { default: StudyView }}
+      <StudyView
+        onAskAi={(text) => {
+          handoffPrompt = { text, mode: 'friend', id: Date.now() };
+          navigate('chat');
+        }}
+        onNotify={(msg) => showToast(msg)}
+      />
+    {/await}
   {:else if page === 'piano'}
-    <PianoStudioView
-      {themeKey}
-      onNotify={(msg) => showToast(msg)}
-      onMusicSaved={() => void musicPlayer?.scan()}
-    />
+    {#await import('./components/PianoStudioView.svelte') then { default: PianoStudioView }}
+      <PianoStudioView
+        {themeKey}
+        onNotify={(msg) => showToast(msg)}
+        onMusicSaved={() => void musicPlayer?.scan()}
+      />
+    {/await}
   {:else if page === 'translator'}
-    <TranslatorView
-      onPolishInChat={(text) => {
-        handoffPrompt = { text, mode: 'translate_polish', id: Date.now() };
-        navigate('chat');
-      }}
-      onNotify={(msg) => showToast(msg)}
-    />
+    {#await import('./components/TranslatorView.svelte') then { default: TranslatorView }}
+      <TranslatorView
+        onPolishInChat={(text) => {
+          handoffPrompt = { text, mode: 'translate_polish', id: Date.now() };
+          navigate('chat');
+        }}
+        onNotify={(msg) => showToast(msg)}
+      />
+    {/await}
   {:else if page === 'gallery'}
-    <GalleryView
-      {themeKey}
-      onZenChange={(z) => (galleryZen = z)}
-      onNotify={(msg) => showToast(msg)}
-    />
+    {#await import('./components/GalleryView.svelte') then { default: GalleryView }}
+      <GalleryView
+        {themeKey}
+        onZenChange={(z) => (galleryZen = z)}
+        onNotify={(msg) => showToast(msg)}
+      />
+    {/await}
   {:else}
     <AboutView
       onNavigate={navigate}
@@ -1573,29 +1636,33 @@
   </div>
 {/if}
 
-<!-- 7.5 Floating Juno Orb Voice & Hybrid Offline TTS Modal -->
-<VoiceOrbModal
-  open={voiceOrbOpen}
-  openSeq={voiceOrbOpenSeq}
-  {themeKey}
-  {desktopMode}
-  initialMode={voiceOrbMode}
-  crossAppMode={voiceOrbCrossApp}
-  autoStartDictation={voiceOrbAutoStart}
-  autoStartTts={voiceOrbAutoStartTts}
-  initialText={voiceOrbInitialText}
-  {ttsRate}
-  getCursorTarget={() => lastEditableTarget}
-  getCursorRange={() => lastEditableRange}
-  onRateChange={(r) => changeTtsRate(r, true)}
-  onNotify={showToast}
-  onClose={() => {
-    voiceOrbOpen = false;
-    voiceOrbAutoStart = false;
-    voiceOrbAutoStartTts = false;
-    voiceOrbCrossApp = false;
-  }}
-/>
+<!-- 7.5 Floating Juno Orb Voice & Hybrid Offline TTS Modal (lazy-loaded on open) -->
+{#if voiceOrbOpen}
+  {#await import('./components/shared/VoiceOrbModal.svelte') then { default: VoiceOrbModal }}
+    <VoiceOrbModal
+      open={voiceOrbOpen}
+      openSeq={voiceOrbOpenSeq}
+      {themeKey}
+      {desktopMode}
+      initialMode={voiceOrbMode}
+      crossAppMode={voiceOrbCrossApp}
+      autoStartDictation={voiceOrbAutoStart}
+      autoStartTts={voiceOrbAutoStartTts}
+      initialText={voiceOrbInitialText}
+      {ttsRate}
+      getCursorTarget={() => lastEditableTarget}
+      getCursorRange={() => lastEditableRange}
+      onRateChange={(r) => changeTtsRate(r, true)}
+      onNotify={showToast}
+      onClose={() => {
+        voiceOrbOpen = false;
+        voiceOrbAutoStart = false;
+        voiceOrbAutoStartTts = false;
+        voiceOrbCrossApp = false;
+      }}
+    />
+  {/await}
+{/if}
 
 <!-- 8. Theme-Reflective "Are you sure?" Exit Confirmation Modal -->
 {#if exitModalOpen}
@@ -1733,7 +1800,7 @@
     display: inline-block;
   }
   .status-dot.online {
-    background: #4ade80;
+    background: var(--ok);
   }
   .tb-pill {
     display: inline-flex;
@@ -1954,8 +2021,6 @@
     background: rgba(var(--panel-rgb), 0.36);
     border: 0.8px solid rgba(var(--accent-rgb), 0.24);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -2229,6 +2294,34 @@
     letter-spacing: 0.02em;
     white-space: nowrap;
     flex-shrink: 0;
+  }
+  .seg-toggle {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    padding: 2px;
+    border: 0.8px solid rgba(var(--accent-rgb), 0.34);
+    background: rgba(var(--bg-rgb), 0.28);
+    gap: 2px;
+  }
+  .seg-btn {
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--muted);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+  .seg-btn.is-on {
+    background: var(--brand);
+    color: var(--brand-ink);
+    font-weight: 600;
+  }
+  .seg-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   @media (max-width: 767px) {
     .tb-center,

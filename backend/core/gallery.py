@@ -160,7 +160,7 @@ class GalleryService:
                     raise ValueError(f"Unsupported image format '{fmt or 'unknown'}'. Use PNG, JPG, or WEBP.")
                 transposed = ImageOps.exif_transpose(img)
                 width, height = transposed.size
-        except UnidentifiedImageError as exc:
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as exc:
             raise ValueError("Uploaded file is not a valid image.") from exc
 
         ext = _FORMAT_TO_EXT[fmt]

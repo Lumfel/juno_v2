@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { getSystemFonts, STARTER_FONTS } from '../../lib/bridge';
   import { portal } from '../../lib/portal';
+  import { sanitizeHfFontFamily } from '../../lib/sanitizeHtml';
 
   interface Props {
     value: string;
@@ -39,7 +40,9 @@
   const SYMBOL_FONT_RE = /(wingdings|webdings|marlett|^symbol$|mdl2|fluent icons|mt extra|bookshelf symbol)/i;
 
   function previewFontFamily(fam: string): string {
-    return SYMBOL_FONT_RE.test(fam) ? 'system-ui, sans-serif' : `'${fam}', system-ui, sans-serif`;
+    if (SYMBOL_FONT_RE.test(fam)) return 'system-ui, sans-serif';
+    const safe = sanitizeHfFontFamily(fam) || 'Segoe UI';
+    return `'${safe}', system-ui, sans-serif`;
   }
 
   async function toggleOpen() {

@@ -5,12 +5,14 @@
 
 export type CommandPanelStyle = 'liquid_waves' | 'empty_glass';
 export type CommandPanelTransition = 'panes' | 'ease';
+export type CommandPanelTimeFormat = '12h' | '24h';
 
 export interface CommandPanelSettings {
   enabled: boolean;
   panelStyle: CommandPanelStyle;
   tileGap: number;
   transitionStyle: CommandPanelTransition;
+  timeFormat: CommandPanelTimeFormat;
   liveWaves: boolean;
   paneTransitions: boolean;
   tileReactions: boolean;
@@ -22,6 +24,7 @@ export const DEFAULT_COMMAND_PANEL_SETTINGS: CommandPanelSettings = {
   panelStyle: 'liquid_waves',
   tileGap: 10,
   transitionStyle: 'panes',
+  timeFormat: '12h',
   liveWaves: true,
   paneTransitions: true,
   tileReactions: true,
@@ -43,6 +46,7 @@ export function normalizeCommandPanelSettings(raw: unknown): CommandPanelSetting
     panelStyle: obj.panelStyle === 'empty_glass' ? 'empty_glass' : 'liquid_waves',
     tileGap: clampTileGap(obj.tileGap),
     transitionStyle: obj.transitionStyle === 'ease' ? 'ease' : 'panes',
+    timeFormat: obj.timeFormat === '24h' ? '24h' : '12h',
     liveWaves: typeof obj.liveWaves === 'boolean' ? obj.liveWaves : DEFAULT_COMMAND_PANEL_SETTINGS.liveWaves,
     paneTransitions:
       typeof obj.paneTransitions === 'boolean' ? obj.paneTransitions : DEFAULT_COMMAND_PANEL_SETTINGS.paneTransitions,
