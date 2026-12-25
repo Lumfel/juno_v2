@@ -46,10 +46,14 @@ export function createTwinkleCanvas(canvas: HTMLCanvasElement): TwinkleCanvasCon
   let rafId = 0;
   let destroyed = false;
   let externalPaused = false;
+  let windowBlurred =
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
   let width = 600;
   let height = 112;
   let dpr = 1;
   let lastT = performance.now();
+  let lastDrawT = 0;
+  const FRAME_INTERVAL_MS = 33; // ~30 FPS cap
 
   let brandColor = '#0b72a8';
   let accentColor = '#b9d3ee';
@@ -89,10 +93,18 @@ export function createTwinkleCanvas(canvas: HTMLCanvasElement): TwinkleCanvasCon
     ctx.restore();
   }
 
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+
   function ensureRunning() {
-    if (destroyed || externalPaused || document.hidden || rafId) return;
+    if (destroyed || externalPaused || document.hidden || windowBlurred || rafId) return;
     if (popouts.length === 0 && rings.length === 0) return;
     lastT = performance.now();
+    lastDrawT = 0;
     rafId = requestAnimationFrame(frame);
   }
 
@@ -163,10 +175,16 @@ export function createTwinkleCanvas(canvas: HTMLCanvasElement): TwinkleCanvasCon
 
   function frame(now: number) {
     rafId = 0;
-    if (destroyed || externalPaused || document.hidden || !ctx) {
+    if (destroyed || externalPaused || document.hidden || windowBlurred || !ctx) {
       lastT = now;
       return;
     }
+
+    if (lastDrawT > 0 && now - lastDrawT < FRAME_INTERVAL_MS) {
+      rafId = requestAnimationFrame(frame);
+      return;
+    }
+    lastDrawT = now;
 
     const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
     lastT = now;
@@ -263,20 +281,27 @@ export function createTwinkleCanvas(canvas: HTMLCanvasElement): TwinkleCanvasCon
 
     ctx.restore();
 
-    if (!destroyed && !externalPaused && !document.hidden && (popouts.length > 0 || rings.length > 0)) {
+    if (!destroyed && !externalPaused && !document.hidden && !windowBlurred && (popouts.length > 0 || rings.length > 0)) {
       rafId = requestAnimationFrame(frame);
     }
   }
 
   function onVisibilityChange() {
     if (document.hidden) {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
+      stopLoop();
     } else {
       ensureRunning();
     }
+  }
+
+  function onWindowBlur() {
+    windowBlurred = true;
+    stopLoop();
+  }
+
+  function onWindowFocus() {
+    windowBlurred = false;
+    ensureRunning();
   }
 
   readThemePalette();
@@ -286,6 +311,10 @@ export function createTwinkleCanvas(canvas: HTMLCanvasElement): TwinkleCanvasCon
   ro?.observe(canvas);
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
   }
 
   return {
@@ -297,23 +326,21 @@ export function createTwinkleCanvas(canvas: HTMLCanvasElement): TwinkleCanvasCon
     setPaused(paused: boolean) {
       externalPaused = paused;
       if (paused) {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
+        stopLoop();
       } else {
         ensureRunning();
       }
     },
     destroy() {
       destroyed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
+      stopLoop();
       ro?.disconnect();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', onWindowBlur);
+        window.removeEventListener('focus', onWindowFocus);
       }
       popouts.length = 0;
       rings.length = 0;

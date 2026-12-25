@@ -5,9 +5,14 @@
  */
 
 import { THEMES, type AmbientBgMode, type ThemeKey } from './themes';
+import type { PageId } from './particleEngine';
+
+const FRAME_INTERVAL_MS = 33; // ~30 FPS cap
+const HEAVY_STUDIO_PAGES = new Set<string>(['word', 'slides', 'ledger', 'workspace', 'study', 'gallery']);
 
 export interface AmbientController {
   update(themeKey: ThemeKey, modePref: 'follow' | AmbientBgMode): void;
+  setPage(page: PageId): void;
   setPaused(paused: boolean): void;
   destroy(): void;
 }
@@ -28,6 +33,10 @@ export function createAmbientEngine(
   let rafId = 0;
   let destroyed = false;
   let externalPaused = false;
+  let activePage: PageId = 'landing';
+  let lastDrawTime = 0;
+  let windowBlurred =
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
   let items: Array<Record<string, number>> = [];
 
   function isCanvasMode(m: AmbientBgMode): boolean {
@@ -95,11 +104,27 @@ export function createAmbientEngine(
   }
 
   function tick(now: number) {
-    if (destroyed || externalPaused || document.hidden || !isCanvasMode(mode) || reducedMotion) {
+    if (
+      destroyed ||
+      externalPaused ||
+      document.hidden ||
+      windowBlurred ||
+      HEAVY_STUDIO_PAGES.has(activePage) ||
+      !isCanvasMode(mode) ||
+      reducedMotion
+    ) {
       rafId = 0;
-      if (!isCanvasMode(mode) || reducedMotion) ctx.clearRect(0, 0, W, H);
+      if (!isCanvasMode(mode) || reducedMotion || HEAVY_STUDIO_PAGES.has(activePage)) {
+        ctx.clearRect(0, 0, W, H);
+      }
       return;
     }
+
+    if (lastDrawTime > 0 && now - lastDrawTime < FRAME_INTERVAL_MS) {
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
+    lastDrawTime = now;
 
     ctx.clearRect(0, 0, W, H);
     const t = THEMES[themeKey] ?? THEMES.paul;
@@ -177,8 +202,25 @@ export function createAmbientEngine(
     rafId = requestAnimationFrame(tick);
   }
 
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+
   function ensureRunning() {
-    if (!destroyed && !externalPaused && !document.hidden && isCanvasMode(mode) && !reducedMotion && !rafId) {
+    if (
+      !destroyed &&
+      !externalPaused &&
+      !document.hidden &&
+      !windowBlurred &&
+      !HEAVY_STUDIO_PAGES.has(activePage) &&
+      isCanvasMode(mode) &&
+      !reducedMotion &&
+      !rafId
+    ) {
+      lastDrawTime = 0;
       rafId = requestAnimationFrame(tick);
     }
   }
@@ -189,18 +231,27 @@ export function createAmbientEngine(
 
   const onVis = () => {
     if (document.hidden) {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
+      stopLoop();
     } else {
       ensureRunning();
     }
   };
 
+  const onWindowBlur = () => {
+    windowBlurred = true;
+    stopLoop();
+  };
+
+  const onWindowFocus = () => {
+    windowBlurred = false;
+    ensureRunning();
+  };
+
   document.body.setAttribute('data-bg-mode', mode);
   seed();
   window.addEventListener('resize', onResize);
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVis);
   ensureRunning();
 
@@ -211,31 +262,36 @@ export function createAmbientEngine(
       mode = modePref === 'follow' ? t.bgMode : modePref;
       document.body.setAttribute('data-bg-mode', mode);
       seed();
-      if (isCanvasMode(mode) && !reducedMotion) {
+      if (isCanvasMode(mode) && !reducedMotion && !HEAVY_STUDIO_PAGES.has(activePage)) {
         ensureRunning();
       } else {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
+        stopLoop();
         ctx.clearRect(0, 0, W, H);
+      }
+    },
+    setPage(nextPage: PageId) {
+      activePage = nextPage;
+      if (HEAVY_STUDIO_PAGES.has(nextPage)) {
+        stopLoop();
+        ctx.clearRect(0, 0, W, H);
+      } else {
+        ensureRunning();
       }
     },
     setPaused(paused: boolean) {
       externalPaused = paused;
       if (paused) {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
+        stopLoop();
       } else {
         ensureRunning();
       }
     },
     destroy() {
       destroyed = true;
-      if (rafId) cancelAnimationFrame(rafId);
+      stopLoop();
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVis);
     }
   };

@@ -370,7 +370,7 @@ class DesktopTrayController:
                 pystray.MenuItem("Show Juno", lambda _icon, _item: self._on_show(), default=True),
                 pystray.MenuItem("Hide to Tray", lambda _icon, _item: self._on_hide()),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Quit Juno", lambda _icon, _item: self._on_quit()),
+                pystray.MenuItem("Exit Juno", lambda _icon, _item: self._on_quit()),
             )
             self._icon = pystray.Icon("Juno", image, "Juno — Offline Companion", menu)
             self._icon.run_detached()
@@ -821,7 +821,7 @@ def main() -> None:
             window.evaluate_js("window.dispatchEvent(new CustomEvent('juno:request-exit'))")
             time.sleep(0.35)
             modal_visible = window.evaluate_js(
-                "Boolean(document.getElementById('exitModalTitle') && document.body.innerText.includes('Are you sure you want to exit Juno?'))"
+                "Boolean(document.getElementById('exitModalTitle') && document.body.innerText.includes('Exit Juno?'))"
             )
             window.evaluate_js("document.querySelector('.exit-cancel')?.click()")
             time.sleep(0.2)

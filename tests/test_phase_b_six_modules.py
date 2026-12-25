@@ -343,11 +343,13 @@ def test_m6_clean_exit_g_drive_release_and_confirm_modal(tmp_path: Path):
         body = r_shut.json()
         assert body["ok"] is True
         assert body["checkpoint"]["juno_db"]["busy"] == 0
-        assert "safely eject" in body["message"].lower()
+        assert "stopped cleanly" in body["message"].lower()
 
-    # Frontend Exit Confirmation Modal & Web Safe-Eject Screen assertions
+    # Frontend Exit Confirmation Modal & Web Stopped Screen assertions
     app_src = (ROOT / "frontend" / "src" / "App.svelte").read_text(encoding="utf-8")
-    assert "Are you sure you want to exit Juno?" in app_src
-    assert "Exit & Release Drive" in app_src
-    assert "You may now safely eject" in app_src
+    assert "Exit Juno?" in app_src
+    assert "Save & Exit" in app_src
+    assert "Exit Juno" in app_src
+    assert "Release Drive" not in app_src
+    assert "safely eject" not in app_src.lower()
     assert "juno:request-exit" in app_src

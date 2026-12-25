@@ -13,6 +13,7 @@ export type PageId =
   | 'landing'
   | 'chat'
   | 'workspace'
+  | 'ledger'
   | 'word'
   | 'slides'
   | 'study'
@@ -73,6 +74,7 @@ const PAGE_STAGE_POSE: Record<PageId, StagePose> = {
   landing: { offsetX: -0.44, offsetY: 0.04, rotY: 0.0, rotX: -0.03, scale: 1.72, opacity: 0.9 },
   chat: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: 0.02, scale: 1.38, opacity: 0.42 },
   workspace: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.02, scale: 1.34, opacity: 0.36 },
+  ledger: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.02, scale: 1.3, opacity: 0.3 },
   word: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.02, scale: 1.28, opacity: 0.32 },
   slides: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.02, scale: 1.28, opacity: 0.3 },
   study: { offsetX: 0.0, offsetY: 0.02, rotY: 3.14, rotX: -0.01, scale: 1.3, opacity: 0.36 },
@@ -81,6 +83,10 @@ const PAGE_STAGE_POSE: Record<PageId, StagePose> = {
   gallery: { offsetX: 0.0, offsetY: 0.0, rotY: 3.14, rotX: 0.0, scale: 1.0, opacity: 0.0 },
   about: { offsetX: -0.4, offsetY: 0.02, rotY: 12.56, rotX: 0.05, scale: 1.48, opacity: 0.86 }
 };
+
+/** Heavy studio views where the 3D background stage stays paused to preserve CPU/GPU for editing. */
+const HEAVY_STUDIO_PAGES = new Set<PageId>(['word', 'slides', 'ledger', 'workspace', 'study', 'gallery']);
+const FRAME_INTERVAL_MS = 33; // ~30 FPS cap
 
 const SHAPE_CYCLE: MorphShape[] = ['emblem', 'aerogel', 'torus', 'wordmark'];
 
@@ -461,12 +467,22 @@ export function createParticleStage(
     tone: 'pearl' | 'shell' | 'star';
   }>(PARTICLE_COUNT);
 
+  let lastDrawTime = 0;
+  let windowBlurred =
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
+
   function frame(now: number) {
-    if (destroyed || externalPaused || document.hidden || page === 'gallery') {
+    if (destroyed || externalPaused || document.hidden || windowBlurred || HEAVY_STUDIO_PAGES.has(page)) {
       rafId = 0;
-      if (page === 'gallery') ctx.clearRect(0, 0, W, H);
+      if (HEAVY_STUDIO_PAGES.has(page)) ctx.clearRect(0, 0, W, H);
       return;
     }
+
+    if (lastDrawTime > 0 && now - lastDrawTime < FRAME_INTERVAL_MS) {
+      rafId = requestAnimationFrame(frame);
+      return;
+    }
+    lastDrawTime = now;
 
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
@@ -639,22 +655,44 @@ export function createParticleStage(
 
   let externalPaused = false;
 
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+
   function startLoop() {
-    if (!destroyed && !externalPaused && !document.hidden && page !== 'gallery' && !rafId) {
+    if (
+      !destroyed &&
+      !externalPaused &&
+      !document.hidden &&
+      !windowBlurred &&
+      !HEAVY_STUDIO_PAGES.has(page) &&
+      !rafId
+    ) {
       lastTime = performance.now();
+      lastDrawTime = 0;
       rafId = requestAnimationFrame(frame);
     }
   }
 
   const onVisibilityChange = () => {
     if (document.hidden) {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
+      stopLoop();
     } else {
       startLoop();
     }
+  };
+
+  const onWindowBlur = () => {
+    windowBlurred = true;
+    stopLoop();
+  };
+
+  const onWindowFocus = () => {
+    windowBlurred = false;
+    startLoop();
   };
 
   rebuildSprites();
@@ -662,6 +700,8 @@ export function createParticleStage(
   window.addEventListener('resize', resize);
   window.addEventListener('pointermove', onPointerMove, { passive: true });
   window.addEventListener('pointerleave', onPointerLeave);
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVisibilityChange);
   startLoop();
 
@@ -672,11 +712,8 @@ export function createParticleStage(
     },
     setPage(nextPage: PageId) {
       page = nextPage;
-      if (nextPage === 'gallery') {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
+      if (HEAVY_STUDIO_PAGES.has(nextPage)) {
+        stopLoop();
         ctx.clearRect(0, 0, W, H);
         return;
       }
@@ -696,10 +733,7 @@ export function createParticleStage(
     setPaused(paused: boolean) {
       externalPaused = paused;
       if (paused) {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
+        stopLoop();
       } else {
         startLoop();
       }
@@ -765,6 +799,8 @@ export function createParticleStage(
       window.removeEventListener('resize', resize);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.body.classList.remove('morph-interactive');
     }

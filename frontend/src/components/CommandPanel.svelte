@@ -1016,6 +1016,11 @@
     drawWaveOnCanvas(powerCanvasEl, wavePhase * 1.15 + 1.2, waveSurge, true);
   }
 
+  const WAVE_FRAME_INTERVAL_MS = 33; // ~30 FPS cap
+  let lastWaveDrawTime = 0;
+  let windowBlurred =
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
+
   function stopWaveLoop() {
     if (waveRafId !== null) {
       cancelAnimationFrame(waveRafId);
@@ -1023,17 +1028,22 @@
     }
   }
 
-  function tickWaves() {
+  function tickWaves(now: number) {
     waveRafId = null;
-    if (destroyed || wavePaused || settings.panelStyle !== 'liquid_waves') return;
+    if (destroyed || wavePaused || document.hidden || windowBlurred || settings.panelStyle !== 'liquid_waves') return;
     const shouldAnimate = !prefersReducedMotion && (settings.liveWaves || waveSurge > 0.01);
     if (!shouldAnimate) {
       drawWavesOnce();
       return;
     }
-    wavePhase += 0.018 + waveSurge * 0.04;
+    if (lastWaveDrawTime > 0 && now - lastWaveDrawTime < WAVE_FRAME_INTERVAL_MS) {
+      waveRafId = requestAnimationFrame(tickWaves);
+      return;
+    }
+    lastWaveDrawTime = now;
+    wavePhase += 0.032 + waveSurge * 0.06;
     if (waveSurge > 0) {
-      waveSurge = Math.max(0, waveSurge - 0.022);
+      waveSurge = Math.max(0, waveSurge - 0.036);
     }
     drawWavesOnce();
     waveRafId = requestAnimationFrame(tickWaves);
@@ -1041,9 +1051,10 @@
 
   function syncWaveLoop() {
     stopWaveLoop();
-    if (destroyed || wavePaused || settings.panelStyle !== 'liquid_waves') return;
+    if (destroyed || wavePaused || document.hidden || windowBlurred || settings.panelStyle !== 'liquid_waves') return;
     drawWavesOnce();
     if (!prefersReducedMotion && (settings.liveWaves || waveSurge > 0.01)) {
+      lastWaveDrawTime = 0;
       waveRafId = requestAnimationFrame(tickWaves);
     }
   }
@@ -1077,13 +1088,26 @@
     mq?.addEventListener?.('change', onMqChange);
 
     const onVisChange = () => {
-      if (!document.hidden) {
+      if (document.hidden) {
+        stopWaveLoop();
+      } else {
         checkClockAndAlarms();
         void refreshLocalStatus();
         void syncWorkspaceFromBackend();
+        syncWaveLoop();
       }
     };
+    const onWindowBlur = () => {
+      windowBlurred = true;
+      stopWaveLoop();
+    };
+    const onWindowFocus = () => {
+      windowBlurred = false;
+      syncWaveLoop();
+    };
     document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     clockTickerTimer = setInterval(checkClockAndAlarms, 1000);
     void refreshLocalStatus();
     void syncWorkspaceFromBackend();
@@ -1149,6 +1173,8 @@
     return () => {
       mq?.removeEventListener?.('change', onMqChange);
       document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
     };
   });
 

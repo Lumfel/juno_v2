@@ -161,8 +161,12 @@ export class GalleryEngine {
   private currentMarbleStyle: GalleryMarbleStyle;
   private modalOpen = false;
   private destroyed = false;
+  private windowBlurred =
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
   private rafId = 0;
   private lastTime = performance.now();
+  private lastDrawTime = 0;
+  private readonly IDLE_FRAME_INTERVAL_MS = 33; // ~30 FPS cap when idle
   private viewW = 1;
   private viewH = 1;
 
@@ -971,6 +975,19 @@ export class GalleryEngine {
     }
   };
 
+  private onWindowBlur = () => {
+    this.windowBlurred = true;
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+  };
+
+  private onWindowFocus = () => {
+    this.windowBlurred = false;
+    this.startLoop();
+  };
+
   private handleResize(): void {
     if (this.destroyed) return;
     const rect = this.container.getBoundingClientRect();
@@ -996,7 +1013,7 @@ export class GalleryEngine {
   };
 
   private onContextRestored = () => {
-    if (!this.destroyed && !this.externalPaused && !document.hidden) {
+    if (!this.destroyed && !this.externalPaused && !document.hidden && !this.windowBlurred) {
       this.startLoop();
     }
   };
@@ -1008,6 +1025,8 @@ export class GalleryEngine {
     this.container.addEventListener('pointercancel', this.onPointerCancel);
     this.container.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('blur', this.onWindowBlur);
+    window.addEventListener('focus', this.onWindowFocus);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
@@ -1164,10 +1183,21 @@ export class GalleryEngine {
   }
 
   private animate = (now: number) => {
-    if (this.destroyed || this.externalPaused || document.hidden) {
+    if (this.destroyed || this.externalPaused || document.hidden || this.windowBlurred) {
       this.rafId = 0;
       return;
     }
+
+    const isActivelyMoving =
+      this.state.dragging ||
+      Math.abs(this.state.targetOrbitAngle - this.state.orbitAngle) > 0.002 ||
+      Math.abs(this.state.targetFanAngle - this.state.fanAngle) > 0.002 ||
+      Math.abs(this.state.targetWalkZ - this.state.walkZ) > 0.005;
+    if (!isActivelyMoving && this.lastDrawTime > 0 && now - this.lastDrawTime < this.IDLE_FRAME_INTERVAL_MS) {
+      this.rafId = requestAnimationFrame(this.animate);
+      return;
+    }
+    this.lastDrawTime = now;
 
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
@@ -1401,8 +1431,9 @@ export class GalleryEngine {
   private externalPaused = false;
 
   private startLoop(): void {
-    if (!this.destroyed && !this.externalPaused && !document.hidden && !this.rafId) {
+    if (!this.destroyed && !this.externalPaused && !document.hidden && !this.windowBlurred && !this.rafId) {
       this.lastTime = performance.now();
+      this.lastDrawTime = 0;
       this.rafId = requestAnimationFrame(this.animate);
     }
   }
@@ -1435,6 +1466,8 @@ export class GalleryEngine {
     this.container.removeEventListener('pointercancel', this.onPointerCancel);
     this.container.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('blur', this.onWindowBlur);
+    window.removeEventListener('focus', this.onWindowFocus);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);

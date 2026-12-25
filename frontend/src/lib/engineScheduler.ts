@@ -26,6 +26,8 @@ export interface ManagedEngine {
 class JunoEngineScheduler {
   private activePage: PageId = 'landing';
   private windowHidden = typeof document !== 'undefined' ? document.hidden : false;
+  private windowBlurred =
+    typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
   private engines = new Map<string, ManagedEngine>();
   private mediaStreams = new Set<MediaStream>();
   private audioStoppers = new Set<() => void>();
@@ -38,21 +40,37 @@ class JunoEngineScheduler {
     this.reconcile();
   };
 
+  private readonly onWindowBlur = () => {
+    this.windowBlurred = true;
+    this.reconcile();
+  };
+
+  private readonly onWindowFocus = () => {
+    this.windowBlurred = false;
+    this.windowHidden = typeof document !== 'undefined' ? document.hidden : false;
+    this.reconcile();
+  };
+
   init(): () => void {
     if (this.initialized || typeof document === 'undefined') {
       return () => {};
     }
     this.initialized = true;
     this.windowHidden = document.hidden;
+    this.windowBlurred = typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
     document.addEventListener('visibilitychange', this.onVisibilityChange);
+    window.addEventListener('blur', this.onWindowBlur);
+    window.addEventListener('focus', this.onWindowFocus);
     return () => {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      window.removeEventListener('blur', this.onWindowBlur);
+      window.removeEventListener('focus', this.onWindowFocus);
       this.initialized = false;
     };
   }
 
   private isEligible(engine: ManagedEngine): boolean {
-    if (this.windowHidden) return false;
+    if (this.windowHidden || this.windowBlurred) return false;
     if (engine.excludePages && engine.excludePages.includes(this.activePage)) return false;
     if (!engine.activePages || engine.activePages === '*') return true;
     return engine.activePages.includes(this.activePage);

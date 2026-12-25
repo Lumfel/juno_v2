@@ -183,7 +183,7 @@ def build_api_router(services: AppServices) -> APIRouter:
             "ok": True,
             "mode": services.mode,
             "checkpoint": {"juno_db": db_cp, "dictionary_db": dict_cp},
-            "message": "Juno has stopped — you may now safely eject your external drive.",
+            "message": "Juno has stopped cleanly.",
         }
 
     @router.get("/ollama/models")

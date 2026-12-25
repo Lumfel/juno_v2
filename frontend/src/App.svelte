@@ -188,6 +188,7 @@
     landing: 'Home · Local Space',
     chat: 'Chat · Offline Companion',
     workspace: 'Workspace · Gantt, Workflow & Ledger',
+    ledger: 'Ledger · Double-Entry Accounting',
     word: 'Word · Offline Document & Grammar Studio',
     slides: 'Slides · Offline Deck & Presentation Studio',
     study: 'Study · Offline SM-2 Flashcards & Pomodoro',
@@ -236,6 +237,7 @@
     themeDrawerOpen = false;
     settingsDrawerOpen = false;
     particleCtrl?.setPage(next);
+    ambientCtrl?.setPage(next);
     engineScheduler.setActivePage(next);
   }
 
@@ -277,7 +279,7 @@
       unregParticles = engineScheduler.registerEngine({
         id: 'particles-3d',
         activePages: '*',
-        excludePages: ['gallery'],
+        excludePages: ['word', 'slides', 'ledger', 'workspace', 'study', 'gallery'],
         pause: () => particleCtrl?.setPaused(true),
         resume: () => particleCtrl?.setPaused(false),
         dispose: () => {
@@ -288,11 +290,12 @@
     }
     if (ambientCanvas) {
       ambientCtrl = createAmbientEngine(ambientCanvas, themeKey);
+      ambientCtrl.setPage(page);
       ambientCtrl.update(themeKey, bgModePref);
       unregAmbient = engineScheduler.registerEngine({
         id: 'ambient-bg',
         activePages: '*',
-        excludePages: ['gallery'],
+        excludePages: ['word', 'slides', 'ledger', 'workspace', 'study', 'gallery'],
         pause: () => ambientCtrl?.setPaused(true),
         resume: () => ambientCtrl?.setPaused(false),
         dispose: () => {
@@ -760,6 +763,22 @@
         }
       }
     };
+    const onWindowBlur = () => {
+      document.body.classList.add('juno-unfocused');
+    };
+    const onWindowFocus = () => {
+      document.body.classList.toggle('juno-unfocused', document.hidden);
+    };
+    const onVisBodySync = () => {
+      document.body.classList.toggle(
+        'juno-unfocused',
+        document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())
+      );
+    };
+    onVisBodySync();
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisBodySync);
     window.addEventListener('keydown', handleKeydown);
     window.addEventListener('juno:request-exit', onNativeExitReq);
     window.addEventListener('juno:open-voice-orb', onOpenVoiceOrbEvt);
@@ -830,6 +849,10 @@
     }, 15000);
 
     return () => {
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisBodySync);
+      document.body.classList.remove('juno-unfocused');
       window.removeEventListener('pywebviewready', onPyWebViewReady);
       window.removeEventListener('juno:request-exit', onNativeExitReq);
       window.removeEventListener('juno:open-voice-orb', onOpenVoiceOrbEvt);
@@ -963,7 +986,7 @@
           type="button"
           class="win-ctrl close"
           onclick={openExitModal}
-          title="Exit Juno & Release Drive"
+          title="Exit Juno"
         >×</button>
       </div>
     {/if}
@@ -1419,11 +1442,11 @@
     </button>
   </section>
 
-  <!-- Section 7: System & Drive Safety -->
+  <!-- Section 7: System -->
   <section class="cmd-set-card">
-    <span class="cmd-set-title font-juno-serif">System &amp; Drive Safety</span>
+    <span class="cmd-set-title font-juno-serif">System</span>
     <button type="button" class="exit-settings-btn hairline-all" onclick={openExitModal}>
-      ⏻ Exit Juno &amp; Release Drive
+      ⏻ Exit Juno
     </button>
   </section>
 {/snippet}
@@ -1495,7 +1518,7 @@
       type="button"
       class="nav-pill-btn rail-btn rail-exit-btn"
       onclick={openExitModal}
-      title="Exit Juno & safely release drive (Ctrl+Q)"
+      title="Exit Juno (Ctrl+Q)"
     >
       <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v9m5.65-6.65a8 8 0 11-11.3 0" /></svg>
       <span>Exit</span>
@@ -1707,7 +1730,7 @@
     >
       <div class="exit-head hairline-b">
         <span class="brand-badge hairline-all"><JunoLogo size={18} /></span>
-        <h2 id="exitModalTitle" class="font-juno-serif">Are you sure you want to exit Juno?</h2>
+        <h2 id="exitModalTitle" class="font-juno-serif">Exit Juno?</h2>
       </div>
 
       <div class="exit-body">
@@ -1722,8 +1745,7 @@
           </div>
         {/if}
         <p class="exit-note">
-          Exiting will stop all local background processes, checkpoint SQLite (<code>juno.db</code> &amp;
-          <code>dictionary.db</code>), and release the external drive for safe ejection.
+          All active sessions, audio, and unsaved state will be closed cleanly before Juno exits.
         </p>
       </div>
 
@@ -1752,20 +1774,20 @@
           disabled={exitBusy}
           onclick={handleConfirmExit}
         >
-          {exitBusy ? 'Releasing drive…' : 'Exit & Release Drive'}
+          {exitBusy ? 'Exiting…' : exitHasUnsaved ? 'Save & Exit' : 'Exit Juno'}
         </button>
       </div>
     </div>
   </div>
 {/if}
 
-<!-- 9. Web Mode Clean Stopped / Safe Eject Screen -->
+<!-- 9. Web Mode Clean Stopped Screen -->
 {#if webShutdownDone}
   <div class="stopped-overlay" role="status" aria-live="polite">
     <div class="stopped-card aerogel-rain">
       <span class="brand-badge hairline-all"><JunoLogo size={28} /></span>
       <h1 class="font-juno-serif">Juno has stopped</h1>
-      <p>All local SQLite WAL files have been checkpointed and closed. You may now safely eject your external drive or close this browser tab.</p>
+      <p>All active sessions and local databases have been closed cleanly. You may now close this browser tab.</p>
     </div>
   </div>
 {/if}
