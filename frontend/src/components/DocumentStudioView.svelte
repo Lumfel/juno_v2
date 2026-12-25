@@ -17,7 +17,14 @@
   import MailMergeModal from './word/MailMergeModal.svelte';
   import VersionHistoryDrawer from './word/VersionHistoryDrawer.svelte';
   import WordOutlineView, { type OutlineChapterBlock } from './word/WordOutlineView.svelte';
-  import WordRibbon, { type WordRibbonTab } from './word/WordRibbon.svelte';
+  import WordRibbon, {
+    type SelectedWordImageState,
+    type WordImageCropShape,
+    type WordImageFilter,
+    type WordImageStyle,
+    type WordImageWrapMode,
+    type WordRibbonTab
+  } from './word/WordRibbon.svelte';
   import WordRulers from './word/WordRulers.svelte';
   import ColorPalettePicker from './shared/ColorPalettePicker.svelte';
   import ContextMenu, { type ContextMenuItem, type ContextMenuMiniToolbar } from './shared/ContextMenu.svelte';
@@ -403,7 +410,7 @@
   let tableHoverCol = $state(3);
   let showSymbolsMenu = $state(false);
   let symbolsPos = $state({ x: 320, y: 150 });
-  type ImageWrapMode = 'inline' | 'square_left' | 'square_right' | 'top_bottom';
+  type ImageWrapMode = WordImageWrapMode;
   let selectedImgToolbar = $state<{
     figure: HTMLElement;
     img: HTMLImageElement;
@@ -412,10 +419,54 @@
     rect: { left: number; top: number; width: number; height: number };
     wrap: ImageWrapMode;
     widthPct: number;
+    widthPx: number;
+    heightPx: number;
+    lockRatio: boolean;
+    rotation: number;
+    flipH: boolean;
+    flipV: boolean;
+    brightness: number;
+    contrast: number;
+    filter: WordImageFilter;
+    imgStyle: WordImageStyle;
+    cropShape: WordImageCropShape;
+    alt: string;
+    link: string;
+    zIndex: number;
     crop: CropInsets;
   } | null>(null);
-  let imgResizePctBadge = $state<number | null>(null);
+  let imgResizeBadge = $state<string | null>(null);
+  let showWrapPopover = $state(false);
+  let forcePictureTabNonce = $state(0);
+  let imgMetaModal = $state<{
+    kind: 'alt' | 'link' | 'size';
+    altText: string;
+    linkUrl: string;
+    widthPx: number;
+    heightPx: number;
+    posX: number;
+    posY: number;
+  } | null>(null);
   let cropModalOpen = $state(false);
+
+  const selectedImageRibbonState = $derived<SelectedWordImageState | null>(
+    selectedImgToolbar
+      ? {
+          wrap: selectedImgToolbar.wrap,
+          widthPx: selectedImgToolbar.widthPx,
+          heightPx: selectedImgToolbar.heightPx,
+          lockRatio: selectedImgToolbar.lockRatio,
+          rotation: selectedImgToolbar.rotation,
+          flipH: selectedImgToolbar.flipH,
+          flipV: selectedImgToolbar.flipV,
+          brightness: selectedImgToolbar.brightness,
+          contrast: selectedImgToolbar.contrast,
+          filter: selectedImgToolbar.filter,
+          imgStyle: selectedImgToolbar.imgStyle,
+          cropShape: selectedImgToolbar.cropShape
+        }
+      : null
+  );
   let pendingReplaceImg = $state<HTMLImageElement | null>(null);
   let ctxMenu = $state<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
     open: false,
@@ -1010,6 +1061,125 @@
     }
   }
 
+  // Programmatic Word Undo/Redo stack (up to 40 HTML snapshots for table ops: Tab-append, col-resize, sort, repeat-header)
+  const MAX_WORD_DOM_UNDO = 40;
+  let wordDomUndoStack: string[] = [];
+  let wordDomRedoStack: string[] = [];
+
+  function pushWordDomUndo() {
+    if (!editorEl) return;
+    const snap = editorEl.innerHTML;
+    if (wordDomUndoStack.length > 0 && wordDomUndoStack[wordDomUndoStack.length - 1] === snap) return;
+    wordDomUndoStack.push(snap);
+    if (wordDomUndoStack.length > MAX_WORD_DOM_UNDO) wordDomUndoStack.shift();
+    wordDomRedoStack = [];
+  }
+
+  function applyWordDomUndo(): boolean {
+    if (!editorEl || wordDomUndoStack.length === 0) return false;
+    const prev = wordDomUndoStack.pop()!;
+    wordDomRedoStack.push(editorEl.innerHTML);
+    if (wordDomRedoStack.length > MAX_WORD_DOM_UNDO) wordDomRedoStack.shift();
+    editorEl.innerHTML = sanitizeDocumentHtml(prev);
+    refreshOutlineAndCounts();
+    updateContextualCaretState();
+    scheduleSave();
+    return true;
+  }
+
+  function applyWordDomRedo(): boolean {
+    if (!editorEl || wordDomRedoStack.length === 0) return false;
+    const next = wordDomRedoStack.pop()!;
+    wordDomUndoStack.push(editorEl.innerHTML);
+    if (wordDomUndoStack.length > MAX_WORD_DOM_UNDO) wordDomUndoStack.shift();
+    editorEl.innerHTML = sanitizeDocumentHtml(next);
+    refreshOutlineAndCounts();
+    updateContextualCaretState();
+    scheduleSave();
+    return true;
+  }
+
+  // Draggable Table Column-Width Resize state
+  let tblColResize: {
+    table: HTMLTableElement;
+    colIdx: number;
+    startX: number;
+    tableWidthPx: number;
+    origWidthsPx: number[];
+  } | null = null;
+  let hoveringTableColBorder = $state(false);
+
+  function findTableColBorderHit(e: MouseEvent | PointerEvent): { table: HTMLTableElement; colIdx: number } | null {
+    if (!editorEl) return null;
+    const target = e.target as HTMLElement | null;
+    const cell = target?.closest('td, th') as HTMLTableCellElement | null;
+    if (!cell || !editorEl.contains(cell)) return null;
+    const table = cell.closest('table') as HTMLTableElement | null;
+    if (!table || !editorEl.contains(table)) return null;
+    const rect = cell.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const distRight = Math.abs(e.clientX - rect.right);
+    if (distRight <= 6 && cell.nextElementSibling) {
+      return { table, colIdx: cell.cellIndex };
+    }
+    const distLeft = Math.abs(e.clientX - rect.left);
+    if (distLeft <= 6 && cell.cellIndex > 0) {
+      return { table, colIdx: cell.cellIndex - 1 };
+    }
+    return null;
+  }
+
+  function handleEditorPointerDown(e: PointerEvent) {
+    const hit = findTableColBorderHit(e);
+    if (!hit) return;
+    const firstRow = hit.table.rows[0];
+    if (!firstRow || firstRow.cells.length < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+    pushWordDomUndo();
+    const tableRect = hit.table.getBoundingClientRect();
+    const origWidthsPx = Array.from(firstRow.cells).map((c) => Math.max(32, c.getBoundingClientRect().width));
+    tblColResize = {
+      table: hit.table,
+      colIdx: hit.colIdx,
+      startX: e.clientX,
+      tableWidthPx: Math.max(120, tableRect.width),
+      origWidthsPx
+    };
+    window.addEventListener('pointermove', handleTableColResizeMove);
+    window.addEventListener('pointerup', handleTableColResizeUp);
+  }
+
+  function handleTableColResizeMove(e: PointerEvent) {
+    if (!tblColResize) return;
+    const { table, colIdx, startX, tableWidthPx, origWidthsPx } = tblColResize;
+    const scale = Math.max(0.25, zoom / 100);
+    const dx = (e.clientX - startX) / scale;
+    const nextIdx = colIdx + 1;
+    if (nextIdx >= origWidthsPx.length) return;
+    const minColPx = 36;
+    const pairTotal = origWidthsPx[colIdx] + origWidthsPx[nextIdx];
+    const nextW1 = Math.max(minColPx, Math.min(pairTotal - minColPx, origWidthsPx[colIdx] + dx));
+    const nextW2 = pairTotal - nextW1;
+
+    table.style.tableLayout = 'fixed';
+    const pct1 = ((nextW1 / tableWidthPx) * 100).toFixed(2) + '%';
+    const pct2 = ((nextW2 / tableWidthPx) * 100).toFixed(2) + '%';
+    for (const row of Array.from(table.rows)) {
+      if (row.cells[colIdx]) row.cells[colIdx].style.width = pct1;
+      if (row.cells[nextIdx]) row.cells[nextIdx].style.width = pct2;
+    }
+  }
+
+  function handleTableColResizeUp() {
+    window.removeEventListener('pointermove', handleTableColResizeMove);
+    window.removeEventListener('pointerup', handleTableColResizeUp);
+    if (!tblColResize) return;
+    tblColResize = null;
+    hoveringTableColBorder = false;
+    scheduleSave();
+  }
+
   // Persistence
   async function persistActiveDocument() {
     if (activeDocId === null || !editorEl) return;
@@ -1018,6 +1188,7 @@
       const htmlContent = sanitizeDocumentHtml(editorEl.innerHTML);
       cachedSanitizedHtml = htmlContent;
       const { text } = extractEditorSegments(editorEl);
+      const mergedHf: DocHeaderFooter = { ...hfConfig, watermark_text: watermarkText };
       const res = await updateDocument(activeDocId, {
         title: docTitle.trim() || 'Untitled Document',
         content_html: htmlContent,
@@ -1030,7 +1201,8 @@
         paper_style: paperStyle,
         header_text: headerText,
         footer_text: footerText,
-        header_footer: hfConfig,
+        header_footer: mergedHf,
+        watermark_text: watermarkText,
         sections: docSections,
         styles: docStyleSet,
         line_spacing: lineSpacing,
@@ -1069,6 +1241,9 @@
     hfConfig = doc.header_footer
       ? { ...makeDefaultHeaderFooter(headerText, footerText), ...doc.header_footer }
       : makeDefaultHeaderFooter(headerText, footerText);
+    watermarkText = hfConfig.watermark_text || doc.watermark_text || '';
+    wordDomUndoStack = [];
+    wordDomRedoStack = [];
     docSections =
       Array.isArray(doc.sections) && doc.sections.length > 0
         ? doc.sections.map((s, idx) => ({
@@ -1188,9 +1363,11 @@
     }
   }
 
-  // Hover-to-Improve Diff Card
+  // Hover-to-Improve Diff Card + Table Column Border Resize Cursor
   function handleEditorMouseMove(e: MouseEvent) {
-    if (!editorEl || visibleFindings.length === 0) return;
+    if (!editorEl) return;
+    hoveringTableColBorder = Boolean(tblColResize || findTableColBorderHit(e));
+    if (visibleFindings.length === 0) return;
     const hit = findHoveredFindingAtPoint(editorEl, visibleFindings, e.clientX, e.clientY);
     if (hit) {
       if (hoverCloseTimer) {
@@ -1306,6 +1483,8 @@
 
   // Formatting & Ribbon Commands
   function execFormat(cmd: string, value?: string) {
+    if (cmd === 'undo' && applyWordDomUndo()) return;
+    if (cmd === 'redo' && applyWordDomRedo()) return;
     restoreSavedSelection();
     try {
       document.execCommand(cmd, false, value);
@@ -1741,6 +1920,7 @@
       onNotify('Place cursor inside a table first.');
       return;
     }
+    pushWordDomUndo();
     const nextOn = tbl.getAttribute('data-repeat-header') !== 'true';
     if (nextOn) {
       tbl.setAttribute('data-repeat-header', 'true');
@@ -1782,6 +1962,7 @@
       onNotify('Add at least 2 data rows to sort.');
       return;
     }
+    pushWordDomUndo();
     const hasHeader = Boolean(tbl.tHead) || Array.from(allRows[0].cells).every((c) => c.tagName === 'TH');
     const bodyRows = hasHeader ? allRows.slice(1) : allRows;
     const formulaRows = bodyRows.filter((r) => Array.from(r.cells).some((c) => c.hasAttribute('data-formula')));
@@ -2474,17 +2655,31 @@
       items.push({ type: 'divider' });
     }
 
-    // 2. Right-click on an Image
+    // 2. Right-click on an Image (Full Word-Style Menu)
     if (imgTarget) {
+      selectImageElement(imgTarget);
       const fig = (imgTarget.closest('figure') as HTMLElement) || imgTarget;
       items.push(
         {
+          icon: '✂',
+          label: 'Cut',
+          shortcut: 'Ctrl+X',
+          action: () => copyOrCutSelectedImage(true)
+        },
+        {
+          icon: '⧉',
+          label: 'Copy',
+          shortcut: 'Ctrl+C',
+          action: () => copyOrCutSelectedImage(false)
+        },
+        { type: 'divider' },
+        {
           icon: '🖼',
-          label: 'Replace Image',
+          label: 'Change Picture',
           children: [
             {
               icon: '⬆',
-              label: 'Upload from Disk…',
+              label: 'From Disk…',
               action: () => {
                 pendingReplaceImg = imgTarget;
                 mediaInputEl?.click();
@@ -2492,7 +2687,7 @@
             },
             {
               icon: '🎨',
-              label: 'Choose from Juno Gallery…',
+              label: 'From Juno Gallery…',
               action: () => {
                 pendingReplaceImg = imgTarget;
                 void openGalleryModal();
@@ -2501,20 +2696,44 @@
           ]
         },
         {
-          icon: '↔',
-          label: 'Resize / Align',
+          icon: '⇅',
+          label: 'Bring to Front / Send to Back',
           children: [
-            { label: 'Width 25%', action: () => { imgTarget.style.width = '25%'; scheduleSave(); } },
-            { label: 'Width 50%', action: () => { imgTarget.style.width = '50%'; scheduleSave(); } },
-            { label: 'Width 75%', action: () => { imgTarget.style.width = '75%'; scheduleSave(); } },
-            { label: 'Width 100%', action: () => { imgTarget.style.width = '100%'; scheduleSave(); } },
-            { type: 'divider' },
-            { icon: '≡', label: 'Align Left', action: () => { fig.style.textAlign = 'left'; scheduleSave(); } },
-            { icon: '≣', label: 'Align Center', action: () => { fig.style.textAlign = 'center'; scheduleSave(); } },
-            { icon: '⫤', label: 'Align Right', action: () => { fig.style.textAlign = 'right'; scheduleSave(); } }
+            { label: 'Bring to Front', action: () => updateSelectedImageLayer('front') },
+            { label: 'Bring Forward', action: () => updateSelectedImageLayer('forward') },
+            { label: 'Send Backward', action: () => updateSelectedImageLayer('backward') },
+            { label: 'Send to Back', action: () => updateSelectedImageLayer('back') }
           ]
         },
-        { icon: '✎', label: 'Add Caption', action: () => addCaptionToImage(imgTarget) },
+        {
+          icon: '◫',
+          label: 'Wrap Text',
+          children: [
+            { label: 'In Line with Text', action: () => updateSelectedImageWrap('inline') },
+            { label: 'Square (Left)', action: () => updateSelectedImageWrap('square_left') },
+            { label: 'Square (Right)', action: () => updateSelectedImageWrap('square_right') },
+            { label: 'Tight', action: () => updateSelectedImageWrap('tight') },
+            { label: 'Through', action: () => updateSelectedImageWrap('through') },
+            { label: 'Top and Bottom', action: () => updateSelectedImageWrap('top_bottom') },
+            { type: 'divider' },
+            { label: 'Behind Text (Floating)', action: () => updateSelectedImageWrap('behind') },
+            { label: 'In Front of Text (Floating)', action: () => updateSelectedImageWrap('in_front') }
+          ]
+        },
+        { type: 'divider' },
+        { icon: '🔗', label: 'Link…', action: () => openImageMetaModal('link') },
+        { icon: '⬇', label: 'Save as Picture…', action: () => saveImageAsPicture(imgTarget) },
+        { icon: '✎', label: 'Insert Caption…', action: () => addCaptionToImage(imgTarget) },
+        { icon: 'ⓘ', label: 'Alt Text…', action: () => openImageMetaModal('alt') },
+        { icon: '↔', label: 'Size & Position…', action: () => openImageMetaModal('size') },
+        {
+          icon: '✦',
+          label: 'Format Picture…',
+          action: () => {
+            selectImageElement(imgTarget);
+            forcePictureTabNonce += 1;
+          }
+        },
         { icon: '◈', label: 'Send to Storyboard', action: () => sendImageToStoryboard(imgTarget) },
         { type: 'divider' },
         {
@@ -2522,7 +2741,10 @@
           label: 'Delete Image',
           danger: true,
           action: () => {
+            pushWordDomUndo();
             fig.remove();
+            selectedImgToolbar = null;
+            showWrapPopover = false;
             refreshOutlineAndCounts();
             scheduleSave();
           }
@@ -3962,6 +4184,55 @@
       return;
     }
 
+    // Table Tab-to-next-cell / Shift+Tab-to-previous-cell (auto-appends a row on Tab in last cell)
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && editorEl) {
+      const curCell = getActiveTableCell();
+      if (curCell) {
+        const tbl = curCell.closest('table') as HTMLTableElement | null;
+        if (tbl && editorEl.contains(tbl)) {
+          e.preventDefault();
+          const allCells = Array.from(tbl.querySelectorAll<HTMLTableCellElement>('th, td'));
+          const idx = allCells.indexOf(curCell);
+          const placeCaretInCell = (targetCell: HTMLTableCellElement) => {
+            const sel = window.getSelection();
+            if (!sel) return;
+            const r = document.createRange();
+            r.selectNodeContents(targetCell);
+            r.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(r);
+            targetCell.scrollIntoView({ block: 'nearest' });
+            updateContextualCaretState();
+          };
+          if (e.shiftKey) {
+            if (idx > 0) placeCaretInCell(allCells[idx - 1]);
+          } else if (idx >= 0 && idx < allCells.length - 1) {
+            placeCaretInCell(allCells[idx + 1]);
+          } else if (idx === allCells.length - 1) {
+            // Auto-append a new row matching the last row's column count (integrated with Word undo)
+            pushWordDomUndo();
+            const lastRow = tbl.rows[tbl.rows.length - 1];
+            const colCount = Math.max(1, lastRow ? lastRow.cells.length : 1);
+            const newTr = document.createElement('tr');
+            for (let ci = 0; ci < colCount; ci += 1) {
+              const td = document.createElement('td');
+              const refW = lastRow?.cells[ci]?.style.width;
+              if (refW) td.style.width = refW;
+              td.innerHTML = '<br>';
+              newTr.appendChild(td);
+            }
+            const tbody = tbl.tBodies[0] ?? tbl;
+            tbody.appendChild(newTr);
+            const firstNewCell = newTr.cells[0];
+            if (firstNewCell) placeCaretInCell(firstNewCell);
+            refreshOutlineAndCounts();
+            scheduleSave();
+          }
+          return;
+        }
+      }
+    }
+
     // Tab Stop insertion when pressing Tab outside tables
     if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !inTable && editorEl) {
       const sel = window.getSelection();
@@ -4946,6 +5217,17 @@
     } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       activateFormatPainter();
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z' && !e.shiftKey && wordDomUndoStack.length > 0) {
+      e.preventDefault();
+      applyWordDomUndo();
+    } else if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z')) &&
+      wordDomRedoStack.length > 0
+    ) {
+      e.preventDefault();
+      applyWordDomRedo();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       void persistActiveDocument();
@@ -5024,7 +5306,7 @@
       return;
     }
     if (activeDocId === null) return;
-    const trackMode = markupView === 'all' && trackedChangeCount > 0 ? 'markup' : 'accept';
+    const trackMode = (markupView === 'all' || markupView === 'simple') && trackedChangeCount > 0 ? 'markup' : 'accept';
     const a = document.createElement('a');
     a.href = getDocumentExportUrl(activeDocId, fmt, trackMode);
     a.download = `${docTitle || 'document'}.${fmt}`;
@@ -5181,6 +5463,50 @@
     return { top: 0, right: 0, bottom: 0, left: 0 };
   }
 
+  function getHfLogoInlineStyle(zone: 'header' | 'footer', cfg: DocHeaderFooter): string {
+    const h = zone === 'header' ? (cfg.header_logo_height_px || 32) : (cfg.footer_logo_height_px || 24);
+    const op = zone === 'header' ? (cfg.header_logo_opacity ?? 1) : (cfg.footer_logo_opacity ?? 1);
+    const wash = zone === 'header' ? Boolean(cfg.header_logo_washout) : Boolean(cfg.footer_logo_washout);
+    const behind = zone === 'header' ? Boolean(cfg.header_logo_behind) : Boolean(cfg.footer_logo_behind);
+    const bits = [`height:${h}px`, `opacity:${wash ? Math.min(op, 0.55) : op}`];
+    if (wash) bits.push('filter:brightness(130%) contrast(65%)');
+    if (behind) bits.push('position:relative; z-index:0');
+    return bits.join('; ') + ';';
+  }
+
+  async function handleHfDropImage(zone: 'header' | 'footer', align: 'left' | 'center' | 'right', file: File) {
+    try {
+      const res = await uploadDocumentMedia(file);
+      if (zone === 'header') {
+        updateHfConfig({ header_logo_url: res.media.url, header_logo_align: align });
+      } else {
+        updateHfConfig({ footer_logo_url: res.media.url, footer_logo_align: align });
+      }
+      onNotify(`Placed ${zone} logo (${align}).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Logo upload failed.');
+    }
+  }
+
+  function startHfLogoCornerResize(zone: 'header' | 'footer', e: PointerEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const baseCfg = getEffectiveHfForPage(hfActivePageIdx, zone);
+    const origH = zone === 'header' ? (baseCfg.header_logo_height_px || 32) : (baseCfg.footer_logo_height_px || 24);
+    const onMove = (ev: PointerEvent) => {
+      const nextH = Math.max(18, Math.min(72, Math.round(origH + (ev.clientY - startY))));
+      if (zone === 'header') updateHfConfig({ header_logo_height_px: nextH });
+      else updateHfConfig({ footer_logo_height_px: nextH });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
   function parseImgWidthPct(img: HTMLImageElement): number {
     const dw = Number(img.getAttribute('data-w'));
     if (Number.isFinite(dw) && dw >= 10 && dw <= 100) return Math.round(dw);
@@ -5189,14 +5515,75 @@
     return 70;
   }
 
+  function applyImageVisualAttributes(img: HTMLImageElement) {
+    const rot = Number(img.getAttribute('data-rot')) || 0;
+    const flipH = img.getAttribute('data-flip-h') === 'true';
+    const flipV = img.getAttribute('data-flip-v') === 'true';
+    const tfBits: string[] = [];
+    if (rot !== 0) tfBits.push(`rotate(${rot}deg)`);
+    if (flipH) tfBits.push('scaleX(-1)');
+    if (flipV) tfBits.push('scaleY(-1)');
+    if (tfBits.length > 0) img.style.transform = tfBits.join(' ');
+    else img.style.removeProperty('transform');
+
+    const br = Number(img.getAttribute('data-brightness')) || 100;
+    const ct = Number(img.getAttribute('data-contrast')) || 100;
+    const flt = (img.getAttribute('data-filter') || 'none').toLowerCase();
+    const fltBits: string[] = [];
+    if (br !== 100) fltBits.push(`brightness(${br}%)`);
+    if (ct !== 100) fltBits.push(`contrast(${ct}%)`);
+    if (flt === 'grayscale') fltBits.push('grayscale(100%)');
+    else if (flt === 'sepia') fltBits.push('sepia(85%)');
+    else if (flt === 'washout') fltBits.push('brightness(130%) contrast(65%) opacity(60%)');
+    if (fltBits.length > 0) img.style.filter = fltBits.join(' ');
+    else img.style.removeProperty('filter');
+
+    const cs = (img.getAttribute('data-crop-shape') || 'rect').toLowerCase();
+    const crop = parseImgCrop(img);
+    if (cs === 'circle') img.style.clipPath = 'ellipse(50% 50% at 50% 50%)';
+    else if (cs === 'diamond') img.style.clipPath = 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)';
+    else if (cs === 'hexagon') img.style.clipPath = 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)';
+    else if (cs === 'pill') img.style.clipPath = 'inset(0% 0% 0% 0% round 999px)';
+    else if (cs === 'triangle') img.style.clipPath = 'polygon(50% 0%, 100% 100%, 0% 100%)';
+    else if (cs === 'rounded') img.style.clipPath = 'inset(0% 0% 0% 0% round 16px)';
+    else if (crop.top || crop.right || crop.bottom || crop.left) {
+      img.style.clipPath = `inset(${crop.top}% ${crop.right}% ${crop.bottom}% ${crop.left}%)`;
+    } else {
+      img.style.removeProperty('clip-path');
+    }
+  }
+
   function selectImageElement(img: HTMLImageElement) {
     const figure = (img.closest('figure') as HTMLElement) || img;
     const r = img.getBoundingClientRect();
     const rawWrap = (figure.getAttribute('data-wrap') || 'top_bottom').toLowerCase();
-    const wrap: ImageWrapMode =
-      rawWrap === 'inline' || rawWrap === 'square_left' || rawWrap === 'square_right' || rawWrap === 'top_bottom'
-        ? rawWrap
-        : 'top_bottom';
+    const validWraps: ImageWrapMode[] = [
+      'inline',
+      'square_left',
+      'square_right',
+      'tight',
+      'through',
+      'top_bottom',
+      'behind',
+      'in_front'
+    ];
+    const wrap: ImageWrapMode = validWraps.includes(rawWrap as ImageWrapMode)
+      ? (rawWrap as ImageWrapMode)
+      : 'top_bottom';
+    const rawFilter = (img.getAttribute('data-filter') || 'none').toLowerCase();
+    const filter: WordImageFilter =
+      rawFilter === 'grayscale' || rawFilter === 'sepia' || rawFilter === 'washout' ? rawFilter : 'none';
+    const rawStyle = (img.getAttribute('data-img-style') || 'none').toLowerCase();
+    const imgStyle: WordImageStyle =
+      rawStyle === 'rounded' || rawStyle === 'shadow' || rawStyle === 'glass' || rawStyle === 'border'
+        ? rawStyle
+        : 'none';
+    const rawCs = (img.getAttribute('data-crop-shape') || 'rect').toLowerCase();
+    const cropShape: WordImageCropShape =
+      rawCs === 'rounded' || rawCs === 'circle' || rawCs === 'diamond' || rawCs === 'hexagon' || rawCs === 'pill' || rawCs === 'triangle'
+        ? rawCs
+        : 'rect';
+    const scale = Math.max(0.25, zoom / 100);
     selectedImgToolbar = {
       figure,
       img,
@@ -5205,6 +5592,20 @@
       rect: { left: r.left, top: r.top, width: r.width, height: r.height },
       wrap,
       widthPct: parseImgWidthPct(img),
+      widthPx: Number(img.getAttribute('data-w-px')) || Math.max(32, Math.round(r.width / scale)),
+      heightPx: Number(img.getAttribute('data-h-px')) || Math.max(32, Math.round(r.height / scale)),
+      lockRatio: img.getAttribute('data-lock-ratio') !== 'false',
+      rotation: Number(img.getAttribute('data-rot')) || 0,
+      flipH: img.getAttribute('data-flip-h') === 'true',
+      flipV: img.getAttribute('data-flip-v') === 'true',
+      brightness: Number(img.getAttribute('data-brightness')) || 100,
+      contrast: Number(img.getAttribute('data-contrast')) || 100,
+      filter,
+      imgStyle,
+      cropShape,
+      alt: img.getAttribute('alt') || '',
+      link: img.getAttribute('data-link') || '',
+      zIndex: Number(figure.getAttribute('data-z')) || (wrap === 'behind' ? 0 : wrap === 'in_front' ? 12 : 2),
       crop: parseImgCrop(img)
     };
   }
@@ -5212,6 +5613,7 @@
   function refreshSelectedImgOverlay() {
     if (!selectedImgToolbar || !editorEl?.contains(selectedImgToolbar.img)) {
       selectedImgToolbar = null;
+      showWrapPopover = false;
       return;
     }
     selectImageElement(selectedImgToolbar.img);
@@ -5232,17 +5634,44 @@
     return fig;
   }
 
-  function updateSelectedImageWidth(pct: number) {
+  function updateSelectedImageDimensions(patch: { widthPx?: number; heightPx?: number; lockRatio?: boolean }) {
     if (!selectedImgToolbar) return;
-    const clamped = Math.max(12, Math.min(100, Math.round(pct)));
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
     const fig = ensureFigureForSelectedImage();
-    selectedImgToolbar.img.setAttribute('data-w', String(clamped));
-    if (fig && (selectedImgToolbar.wrap === 'square_left' || selectedImgToolbar.wrap === 'square_right' || selectedImgToolbar.wrap === 'inline')) {
-      fig.style.width = `${clamped}%`;
-      selectedImgToolbar.img.style.width = '100%';
+    const curLock = patch.lockRatio ?? selectedImgToolbar.lockRatio;
+    img.setAttribute('data-lock-ratio', curLock ? 'true' : 'false');
+
+    const natRatio =
+      img.naturalWidth > 0 && img.naturalHeight > 0
+        ? img.naturalWidth / img.naturalHeight
+        : selectedImgToolbar.widthPx / Math.max(1, selectedImgToolbar.heightPx);
+
+    let nextW = patch.widthPx !== undefined ? Math.max(32, Math.min(1600, Math.round(patch.widthPx))) : selectedImgToolbar.widthPx;
+    let nextH = patch.heightPx !== undefined ? Math.max(32, Math.min(1600, Math.round(patch.heightPx))) : selectedImgToolbar.heightPx;
+
+    if (curLock) {
+      if (patch.widthPx !== undefined && patch.heightPx === undefined) {
+        nextH = Math.max(24, Math.round(nextW / natRatio));
+      } else if (patch.heightPx !== undefined && patch.widthPx === undefined) {
+        nextW = Math.max(24, Math.round(nextH * natRatio));
+      }
+    }
+
+    const usableDocPx = Math.max(120, paperWidthPx - paperMarginPx.left - paperMarginPx.right);
+    const pct = Math.max(10, Math.min(100, Math.round((nextW / usableDocPx) * 100)));
+    img.setAttribute('data-w', String(pct));
+    img.setAttribute('data-w-px', String(nextW));
+    img.setAttribute('data-h-px', String(nextH));
+
+    if (fig && selectedImgToolbar.wrap !== 'top_bottom') {
+      fig.style.width = `${nextW}px`;
+      img.style.width = '100%';
+      img.style.height = curLock ? 'auto' : `${nextH}px`;
     } else {
       if (fig) fig.style.removeProperty('width');
-      selectedImgToolbar.img.style.width = `${clamped}%`;
+      img.style.width = `${nextW}px`;
+      img.style.height = curLock ? 'auto' : `${nextH}px`;
     }
     scheduleSave();
     requestAnimationFrame(() => refreshSelectedImgOverlay());
@@ -5250,63 +5679,411 @@
 
   function updateSelectedImageWrap(mode: ImageWrapMode) {
     if (!selectedImgToolbar) return;
+    pushWordDomUndo();
     const fig = ensureFigureForSelectedImage();
     if (!fig) return;
-    const curW = parseImgWidthPct(selectedImgToolbar.img);
-    const nextW = (mode === 'square_left' || mode === 'square_right' || mode === 'inline') && curW > 68 ? 45 : curW;
+    const img = selectedImgToolbar.img;
+    const curW = parseImgWidthPct(img);
+    const isFloatText = mode === 'square_left' || mode === 'square_right' || mode === 'tight' || mode === 'through' || mode === 'inline';
+    const isFreeFloat = mode === 'behind' || mode === 'in_front';
+    const nextW = (isFloatText || isFreeFloat) && curW > 68 ? 45 : curW;
+
     fig.setAttribute('data-wrap', mode);
-    if (mode === 'square_left') {
-      fig.setAttribute('data-align', 'left');
-      fig.style.textAlign = 'left';
+    if (isFreeFloat) {
+      const z = mode === 'behind' ? 0 : 12;
+      fig.setAttribute('data-z', String(z));
+      fig.style.zIndex = String(z);
+      if (!fig.getAttribute('data-x')) {
+        fig.setAttribute('data-x', '48');
+        fig.style.left = '48px';
+      }
+      if (!fig.getAttribute('data-y')) {
+        fig.setAttribute('data-y', '48');
+        fig.style.top = '48px';
+      }
       fig.style.width = `${nextW}%`;
-      selectedImgToolbar.img.setAttribute('data-w', String(nextW));
-      selectedImgToolbar.img.style.width = '100%';
-    } else if (mode === 'square_right') {
-      fig.setAttribute('data-align', 'right');
-      fig.style.textAlign = 'right';
-      fig.style.width = `${nextW}%`;
-      selectedImgToolbar.img.setAttribute('data-w', String(nextW));
-      selectedImgToolbar.img.style.width = '100%';
-    } else if (mode === 'inline') {
-      fig.setAttribute('data-align', 'left');
-      fig.style.textAlign = 'left';
-      fig.style.width = `${nextW}%`;
-      selectedImgToolbar.img.setAttribute('data-w', String(nextW));
-      selectedImgToolbar.img.style.width = '100%';
+      img.setAttribute('data-w', String(nextW));
+      img.style.width = '100%';
     } else {
-      fig.setAttribute('data-align', 'center');
-      fig.style.textAlign = 'center';
-      fig.style.removeProperty('width');
-      selectedImgToolbar.img.setAttribute('data-w', String(curW));
-      selectedImgToolbar.img.style.width = `${curW}%`;
+      fig.style.removeProperty('left');
+      fig.style.removeProperty('top');
+      fig.style.removeProperty('z-index');
+      fig.removeAttribute('data-x');
+      fig.removeAttribute('data-y');
+      if (mode === 'square_right') {
+        fig.setAttribute('data-align', 'right');
+        fig.style.textAlign = 'right';
+        fig.style.width = `${nextW}%`;
+        img.setAttribute('data-w', String(nextW));
+        img.style.width = '100%';
+      } else if (isFloatText) {
+        fig.setAttribute('data-align', 'left');
+        fig.style.textAlign = 'left';
+        fig.style.width = `${nextW}%`;
+        img.setAttribute('data-w', String(nextW));
+        img.style.width = '100%';
+      } else {
+        fig.setAttribute('data-align', 'center');
+        fig.style.textAlign = 'center';
+        fig.style.removeProperty('width');
+        img.setAttribute('data-w', String(curW));
+        img.style.width = `${curW}%`;
+      }
+    }
+    showWrapPopover = false;
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function updateSelectedImageLayer(dir: 'front' | 'forward' | 'backward' | 'back') {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const fig = ensureFigureForSelectedImage();
+    if (!fig) return;
+    const curZ = Number(fig.getAttribute('data-z')) || 2;
+    let nextZ = curZ;
+    if (dir === 'front') nextZ = 30;
+    else if (dir === 'forward') nextZ = Math.min(50, curZ + 2);
+    else if (dir === 'backward') nextZ = Math.max(-5, curZ - 2);
+    else nextZ = 0;
+    fig.setAttribute('data-z', String(nextZ));
+    fig.style.zIndex = String(nextZ);
+    if (nextZ <= 0 && selectedImgToolbar.wrap === 'in_front') {
+      fig.setAttribute('data-wrap', 'behind');
+    } else if (nextZ >= 10 && selectedImgToolbar.wrap === 'behind') {
+      fig.setAttribute('data-wrap', 'in_front');
     }
     scheduleSave();
     requestAnimationFrame(() => refreshSelectedImgOverlay());
   }
 
-  function startImageCornerResize(corner: 'nw' | 'ne' | 'sw' | 'se', e: PointerEvent) {
+  function updateSelectedImageAlign(al: 'left' | 'center' | 'right') {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const fig = ensureFigureForSelectedImage();
+    if (!fig) return;
+    fig.setAttribute('data-align', al);
+    fig.style.textAlign = al;
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function updateSelectedImageRotate(deltaDeg: number) {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    const nextRot = ((selectedImgToolbar.rotation + deltaDeg) % 360 + 360) % 360;
+    img.setAttribute('data-rot', String(nextRot));
+    applyImageVisualAttributes(img);
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function updateSelectedImageFlip(axis: 'h' | 'v') {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    const attr = axis === 'h' ? 'data-flip-h' : 'data-flip-v';
+    const nextOn = img.getAttribute(attr) !== 'true';
+    if (nextOn) img.setAttribute(attr, 'true');
+    else img.removeAttribute(attr);
+    applyImageVisualAttributes(img);
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function updateSelectedImageFilter(flt: WordImageFilter) {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    if (flt === 'none') img.removeAttribute('data-filter');
+    else img.setAttribute('data-filter', flt);
+    applyImageVisualAttributes(img);
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function updateSelectedImageAdjust(patch: { brightness?: number; contrast?: number }) {
+    if (!selectedImgToolbar) return;
+    const img = selectedImgToolbar.img;
+    if (patch.brightness !== undefined) {
+      img.setAttribute('data-brightness', String(Math.max(40, Math.min(180, Math.round(patch.brightness)))));
+    }
+    if (patch.contrast !== undefined) {
+      img.setAttribute('data-contrast', String(Math.max(40, Math.min(180, Math.round(patch.contrast)))));
+    }
+    applyImageVisualAttributes(img);
+    scheduleSave();
+    refreshSelectedImgOverlay();
+  }
+
+  function updateSelectedImageStyle(st: WordImageStyle) {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    if (st === 'none') img.removeAttribute('data-img-style');
+    else img.setAttribute('data-img-style', st);
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function updateSelectedImageCropShape(cs: WordImageCropShape) {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    if (cs === 'rect') img.removeAttribute('data-crop-shape');
+    else img.setAttribute('data-crop-shape', cs);
+    applyImageVisualAttributes(img);
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function resetSelectedImage() {
+    if (!selectedImgToolbar) return;
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    for (const attr of [
+      'data-rot',
+      'data-flip-h',
+      'data-flip-v',
+      'data-filter',
+      'data-brightness',
+      'data-contrast',
+      'data-img-style',
+      'data-crop-shape',
+      'data-crop',
+      'data-h-px'
+    ]) {
+      img.removeAttribute(attr);
+    }
+    img.style.removeProperty('height');
+    applyImageVisualAttributes(img);
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+    onNotify('Reset picture adjustments, crop & rotation.');
+  }
+
+  function saveImageAsPicture(img: HTMLImageElement) {
+    const src = img.getAttribute('src') || '';
+    if (!isSafeLocalImgSrc(src)) return;
+    const a = document.createElement('a');
+    a.href = src;
+    a.download = decodeURIComponent(src.split('/').pop() || 'image.png');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function copyOrCutSelectedImage(isCut: boolean) {
+    if (!selectedImgToolbar) return;
+    const fig = selectedImgToolbar.figure;
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNode(fig);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand(isCut ? 'cut' : 'copy');
+      }
+      if (isCut) {
+        selectedImgToolbar = null;
+        showWrapPopover = false;
+        refreshOutlineAndCounts();
+        scheduleSave();
+      }
+      onNotify(isCut ? 'Cut image.' : 'Copied image.');
+    } catch {
+      onNotify('Clipboard action unavailable.');
+    }
+  }
+
+  function openImageMetaModal(kind: 'alt' | 'link' | 'size') {
+    if (!selectedImgToolbar) return;
+    const fig = selectedImgToolbar.figure;
+    imgMetaModal = {
+      kind,
+      altText: selectedImgToolbar.alt,
+      linkUrl: selectedImgToolbar.link,
+      widthPx: selectedImgToolbar.widthPx,
+      heightPx: selectedImgToolbar.heightPx,
+      posX: Number(fig.getAttribute('data-x')) || 0,
+      posY: Number(fig.getAttribute('data-y')) || 0
+    };
+  }
+
+  function applyImageMetaModal() {
+    if (!imgMetaModal || !selectedImgToolbar) return;
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    const fig = ensureFigureForSelectedImage();
+    if (imgMetaModal.kind === 'alt') {
+      const cleanAlt = imgMetaModal.altText.trim().slice(0, 240);
+      if (cleanAlt) img.setAttribute('alt', cleanAlt);
+      else img.removeAttribute('alt');
+      onNotify('Updated image Alt Text.');
+    } else if (imgMetaModal.kind === 'link') {
+      const cleanLink = imgMetaModal.linkUrl.trim();
+      if (!cleanLink) {
+        img.removeAttribute('data-link');
+        onNotify('Removed image link.');
+      } else if (/^(?:https?:\/\/|mailto:|#)/i.test(cleanLink)) {
+        img.setAttribute('data-link', cleanLink.slice(0, 500));
+        onNotify('Saved image link.');
+      } else {
+        onNotify('Use http://, https://, mailto:, or #anchor.');
+        return;
+      }
+    } else if (imgMetaModal.kind === 'size') {
+      updateSelectedImageDimensions({
+        widthPx: imgMetaModal.widthPx,
+        heightPx: imgMetaModal.heightPx
+      });
+      if (fig && (selectedImgToolbar.wrap === 'behind' || selectedImgToolbar.wrap === 'in_front')) {
+        const nx = Math.round(Math.max(-2000, Math.min(2000, imgMetaModal.posX)));
+        const ny = Math.round(Math.max(-2000, Math.min(2000, imgMetaModal.posY)));
+        fig.setAttribute('data-x', String(nx));
+        fig.setAttribute('data-y', String(ny));
+        fig.style.left = `${nx}px`;
+        fig.style.top = `${ny}px`;
+      }
+      onNotify('Updated image size & position.');
+    }
+    imgMetaModal = null;
+    scheduleSave();
+    requestAnimationFrame(() => refreshSelectedImgOverlay());
+  }
+
+  function startImageHandleResize(handle: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w', e: PointerEvent) {
     if (!selectedImgToolbar || !editorEl) return;
     e.preventDefault();
     e.stopPropagation();
+    pushWordDomUndo();
     const img = selectedImgToolbar.img;
+    const fig = ensureFigureForSelectedImage();
+    const scale = Math.max(0.25, zoom / 100);
     const startX = e.clientX;
-    const startRectW = img.getBoundingClientRect().width;
-    const usablePx = Math.max(120, (paperWidthPx - paperMarginPx.left - paperMarginPx.right) * Math.max(0.25, zoom / 100));
-    const sign = corner === 'nw' || corner === 'sw' ? -1 : 1;
+    const startY = e.clientY;
+    const r0 = img.getBoundingClientRect();
+    const startW = Math.max(32, r0.width / scale);
+    const startH = Math.max(32, r0.height / scale);
+    const natRatio = startW / Math.max(1, startH);
+    const isCorner = handle.length === 2;
+    const usableDocPx = Math.max(120, paperWidthPx - paperMarginPx.left - paperMarginPx.right);
 
     function onMove(ev: PointerEvent) {
-      const dx = (ev.clientX - startX) * sign;
-      const nextPx = Math.max(48, Math.min(usablePx, startRectW + dx));
-      const nextPct = Math.max(12, Math.min(100, Math.round((nextPx / usablePx) * 100)));
-      imgResizePctBadge = nextPct;
-      updateSelectedImageWidth(nextPct);
+      const dx = (ev.clientX - startX) / scale;
+      const dy = (ev.clientY - startY) / scale;
+      const signX = handle.includes('w') ? -1 : handle.includes('e') ? 1 : 0;
+      const signY = handle.includes('n') ? -1 : handle.includes('s') ? 1 : 0;
+
+      let nextW = signX !== 0 ? Math.max(32, Math.min(usableDocPx, startW + dx * signX)) : startW;
+      let nextH = signY !== 0 ? Math.max(24, Math.min(1200, startH + dy * signY)) : startH;
+
+      // Corner drag locks aspect ratio by default; Shift unlocks
+      const lockAspect = isCorner && !ev.shiftKey;
+      if (lockAspect) {
+        nextH = Math.max(24, nextW / natRatio);
+      }
+
+      const wInt = Math.round(nextW);
+      const hInt = Math.round(nextH);
+      const pct = Math.max(10, Math.min(100, Math.round((wInt / usableDocPx) * 100)));
+      imgResizeBadge = `${wInt} × ${hInt}`;
+
+      img.setAttribute('data-w', String(pct));
+      img.setAttribute('data-w-px', String(wInt));
+      img.setAttribute('data-h-px', String(hInt));
+      if (fig && selectedImgToolbar?.wrap !== 'top_bottom') {
+        fig.style.width = `${wInt}px`;
+        img.style.width = '100%';
+        img.style.height = lockAspect ? 'auto' : `${hInt}px`;
+      } else {
+        if (fig) fig.style.removeProperty('width');
+        img.style.width = `${wInt}px`;
+        img.style.height = lockAspect ? 'auto' : `${hInt}px`;
+      }
+      refreshSelectedImgOverlay();
     }
 
     function onUp() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      imgResizePctBadge = null;
+      imgResizeBadge = null;
+      scheduleSave();
+      refreshSelectedImgOverlay();
+    }
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function startImageRotate(e: PointerEvent) {
+    if (!selectedImgToolbar) return;
+    e.preventDefault();
+    e.stopPropagation();
+    pushWordDomUndo();
+    const img = selectedImgToolbar.img;
+    const r = img.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+
+    function onMove(ev: PointerEvent) {
+      const rad = Math.atan2(ev.clientY - cy, ev.clientX - cx);
+      let deg = Math.round((rad * 180) / Math.PI + 90);
+      if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+      deg = ((deg % 360) + 360) % 360;
+      imgResizeBadge = `${deg}°`;
+      img.setAttribute('data-rot', String(deg));
+      applyImageVisualAttributes(img);
+      refreshSelectedImgOverlay();
+    }
+
+    function onUp() {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      imgResizeBadge = null;
+      scheduleSave();
+      refreshSelectedImgOverlay();
+    }
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function startFloatingImageDrag(e: PointerEvent) {
+    if (!selectedImgToolbar) return;
+    if (selectedImgToolbar.wrap !== 'behind' && selectedImgToolbar.wrap !== 'in_front') return;
+    e.preventDefault();
+    e.stopPropagation();
+    pushWordDomUndo();
+    const fig = ensureFigureForSelectedImage();
+    if (!fig) return;
+    const scale = Math.max(0.25, zoom / 100);
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const origX = Number(fig.getAttribute('data-x')) || 0;
+    const origY = Number(fig.getAttribute('data-y')) || 0;
+
+    function onMove(ev: PointerEvent) {
+      const nx = Math.round(origX + (ev.clientX - startClientX) / scale);
+      const ny = Math.round(origY + (ev.clientY - startClientY) / scale);
+      fig!.setAttribute('data-x', String(nx));
+      fig!.setAttribute('data-y', String(ny));
+      fig!.style.left = `${nx}px`;
+      fig!.style.top = `${ny}px`;
+      refreshSelectedImgOverlay();
+    }
+
+    function onUp() {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      scheduleSave();
       refreshSelectedImgOverlay();
     }
 
@@ -5317,15 +6094,15 @@
 
   function applyCropToSelectedImage(crop: CropInsets) {
     if (!selectedImgToolbar) return;
+    pushWordDomUndo();
     const img = selectedImgToolbar.img;
     const { top, right, bottom, left } = crop;
     if (top === 0 && right === 0 && bottom === 0 && left === 0) {
       img.removeAttribute('data-crop');
-      img.style.removeProperty('clip-path');
     } else {
       img.setAttribute('data-crop', `${top},${right},${bottom},${left}`);
-      img.style.clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
     }
+    applyImageVisualAttributes(img);
     cropModalOpen = false;
     scheduleSave();
     requestAnimationFrame(() => refreshSelectedImgOverlay());
@@ -5334,8 +6111,10 @@
 
   function deleteSelectedImage() {
     if (!selectedImgToolbar) return;
+    pushWordDomUndo();
     selectedImgToolbar.figure.remove();
     selectedImgToolbar = null;
+    showWrapPopover = false;
     refreshOutlineAndCounts();
     scheduleSave();
   }
@@ -5508,6 +6287,8 @@
     engineScheduler.setUnsaved('word-doc', false);
     clearGrammarHighlights();
     editorResizeObs?.disconnect();
+    window.removeEventListener('pointermove', handleTableColResizeMove);
+    window.removeEventListener('pointerup', handleTableColResizeUp);
     if (saveTimer) clearTimeout(saveTimer);
     if (grammarTimer) clearTimeout(grammarTimer);
     if (hoverOpenTimer) clearTimeout(hoverOpenTimer);
@@ -5695,6 +6476,8 @@
             {formatPainterActive}
             {activeFormats}
             {inTable}
+            selectedImageState={selectedImageRibbonState}
+            {forcePictureTabNonce}
             {pageSize}
             {margins}
             {customMargins}
@@ -5840,7 +6623,11 @@
               customPageColor = hex;
               paperStyle = 'print_white';
             }}
-            onWatermark={(txt) => (watermarkText = txt)}
+            onWatermark={(txt) => {
+              watermarkText = txt;
+              hfConfig = { ...hfConfig, watermark_text: txt };
+              scheduleSave();
+            }}
             onPageSize={(s) => {
               pageSize = s;
               scheduleSave();
@@ -5920,6 +6707,18 @@
             onToggleFocus={() => (focusMode = !focusMode)}
             onToggleLeftSidebar={() => (leftSidebarOpen = !leftSidebarOpen)}
             onToggleRightInspector={() => (rightInspectorOpen = !rightInspectorOpen)}
+            onImageWrap={updateSelectedImageWrap}
+            onImageLayer={updateSelectedImageLayer}
+            onImageAlign={updateSelectedImageAlign}
+            onImageRotate={updateSelectedImageRotate}
+            onImageFlip={updateSelectedImageFlip}
+            onImageFilter={updateSelectedImageFilter}
+            onImageAdjust={updateSelectedImageAdjust}
+            onImageReset={resetSelectedImage}
+            onImageStyle={updateSelectedImageStyle}
+            onImageOpenCrop={() => (cropModalOpen = true)}
+            onImageCropShape={updateSelectedImageCropShape}
+            onImageDimensions={updateSelectedImageDimensions}
           />
           {#if hfEditZone !== null}
             <HeaderFooterRibbon
@@ -6313,20 +7112,20 @@
                         >
                           <div class="hf-col left">
                             {#if hLogoOk && pHdrCfg.header_logo_align === 'left'}
-                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style={getHfLogoInlineStyle('header', pHdrCfg)} />
                             {/if}
                             {#if hdrSlots.left}<span class="hf-rich-out">{@html hdrSlots.left}</span>{/if}
                           </div>
                           <div class="hf-col center">
                             {#if hLogoOk && pHdrCfg.header_logo_align === 'center'}
-                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style={getHfLogoInlineStyle('header', pHdrCfg)} />
                             {/if}
                             {#if hdrSlots.center}<span class="hf-rich-out">{@html hdrSlots.center}</span>{/if}
                           </div>
                           <div class="hf-col right">
                             {#if hdrSlots.right}<span class="hf-rich-out">{@html hdrSlots.right}</span>{/if}
                             {#if hLogoOk && pHdrCfg.header_logo_align === 'right'}
-                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                              <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style={getHfLogoInlineStyle('header', pHdrCfg)} />
                             {/if}
                           </div>
                         </div>
@@ -6341,20 +7140,20 @@
                         >
                           <div class="hf-col left">
                             {#if fLogoOk && pFtrCfg.footer_logo_align === 'left'}
-                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style={getHfLogoInlineStyle('footer', pFtrCfg)} />
                             {/if}
                             {#if ftrSlots.left}<span class="hf-rich-out">{@html ftrSlots.left}</span>{/if}
                           </div>
                           <div class="hf-col center">
                             {#if fLogoOk && pFtrCfg.footer_logo_align === 'center'}
-                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style={getHfLogoInlineStyle('footer', pFtrCfg)} />
                             {/if}
                             {#if ftrSlots.center}<span class="hf-rich-out">{@html ftrSlots.center}</span>{/if}
                           </div>
                           <div class="hf-col right">
                             {#if ftrSlots.right}<span class="hf-rich-out">{@html ftrSlots.right}</span>{/if}
                             {#if fLogoOk && pFtrCfg.footer_logo_align === 'right'}
-                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                              <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style={getHfLogoInlineStyle('footer', pFtrCfg)} />
                             {/if}
                           </div>
                         </div>
@@ -6434,12 +7233,15 @@
                           >
                             <div class="hf-slot-cell left">
                               {#if hLogoOk && pHdrCfg.header_logo_align === 'left'}
-                                <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                                <span class="hf-logo-wrap">
+                                  <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style={getHfLogoInlineStyle('header', pHdrCfg)} />
+                                  <button type="button" class="hf-logo-resize" onpointerdown={(e) => startHfLogoCornerResize('header', e)} title="Drag to resize logo" aria-label="Resize header logo"></button>
+                                </span>
                               {/if}
                               <HfRichSlot
                                 value={pHdrCfg[getHfKey('header', hdrVariant, 'left')]}
                                 align="left"
-                                placeholder="Type header… (multi-line)"
+                                placeholder="Type header or drop logo…"
                                 ariaLabel="{getHfBandLabel('header', pIdx)} left"
                                 dataKey="{pIdx}-header-left"
                                 onFocus={() => {
@@ -6448,12 +7250,16 @@
                                   hfActiveSlot = 'left';
                                 }}
                                 onChange={(html) => updateHfSlotText('header', pIdx, 'left', html)}
+                                onDropImage={(f) => void handleHfDropImage('header', 'left', f)}
                                 onEscape={exitHeaderFooterMode}
                               />
                             </div>
                             <div class="hf-slot-cell center">
                               {#if hLogoOk && pHdrCfg.header_logo_align === 'center'}
-                                <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                                <span class="hf-logo-wrap">
+                                  <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style={getHfLogoInlineStyle('header', pHdrCfg)} />
+                                  <button type="button" class="hf-logo-resize" onpointerdown={(e) => startHfLogoCornerResize('header', e)} title="Drag to resize logo" aria-label="Resize header logo"></button>
+                                </span>
                               {/if}
                               <HfRichSlot
                                 value={pHdrCfg[getHfKey('header', hdrVariant, 'center')]}
@@ -6467,6 +7273,7 @@
                                   hfActiveSlot = 'center';
                                 }}
                                 onChange={(html) => updateHfSlotText('header', pIdx, 'center', html)}
+                                onDropImage={(f) => void handleHfDropImage('header', 'center', f)}
                                 onEscape={exitHeaderFooterMode}
                               />
                             </div>
@@ -6483,10 +7290,14 @@
                                   hfActiveSlot = 'right';
                                 }}
                                 onChange={(html) => updateHfSlotText('header', pIdx, 'right', html)}
+                                onDropImage={(f) => void handleHfDropImage('header', 'right', f)}
                                 onEscape={exitHeaderFooterMode}
                               />
                               {#if hLogoOk && pHdrCfg.header_logo_align === 'right'}
-                                <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style="height:{pHdrCfg.header_logo_height_px || 32}px;" />
+                                <span class="hf-logo-wrap">
+                                  <img src={pHdrCfg.header_logo_url} alt="Header logo" class="hf-logo-img" style={getHfLogoInlineStyle('header', pHdrCfg)} />
+                                  <button type="button" class="hf-logo-resize" onpointerdown={(e) => startHfLogoCornerResize('header', e)} title="Drag to resize logo" aria-label="Resize header logo"></button>
+                                </span>
                               {/if}
                             </div>
                           </div>
@@ -6548,12 +7359,15 @@
                           >
                             <div class="hf-slot-cell left">
                               {#if fLogoOk && pFtrCfg.footer_logo_align === 'left'}
-                                <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                                <span class="hf-logo-wrap">
+                                  <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style={getHfLogoInlineStyle('footer', pFtrCfg)} />
+                                  <button type="button" class="hf-logo-resize" onpointerdown={(e) => startHfLogoCornerResize('footer', e)} title="Drag to resize logo" aria-label="Resize footer logo"></button>
+                                </span>
                               {/if}
                               <HfRichSlot
                                 value={pFtrCfg[getHfKey('footer', ftrVariant, 'left')]}
                                 align="left"
-                                placeholder="Type footer… (multi-line)"
+                                placeholder="Type footer or drop logo…"
                                 ariaLabel="{getHfBandLabel('footer', pIdx)} left"
                                 dataKey="{pIdx}-footer-left"
                                 onFocus={() => {
@@ -6562,12 +7376,16 @@
                                   hfActiveSlot = 'left';
                                 }}
                                 onChange={(html) => updateHfSlotText('footer', pIdx, 'left', html)}
+                                onDropImage={(f) => void handleHfDropImage('footer', 'left', f)}
                                 onEscape={exitHeaderFooterMode}
                               />
                             </div>
                             <div class="hf-slot-cell center">
                               {#if fLogoOk && pFtrCfg.footer_logo_align === 'center'}
-                                <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                                <span class="hf-logo-wrap">
+                                  <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style={getHfLogoInlineStyle('footer', pFtrCfg)} />
+                                  <button type="button" class="hf-logo-resize" onpointerdown={(e) => startHfLogoCornerResize('footer', e)} title="Drag to resize logo" aria-label="Resize footer logo"></button>
+                                </span>
                               {/if}
                               <HfRichSlot
                                 value={pFtrCfg[getHfKey('footer', ftrVariant, 'center')]}
@@ -6581,6 +7399,7 @@
                                   hfActiveSlot = 'center';
                                 }}
                                 onChange={(html) => updateHfSlotText('footer', pIdx, 'center', html)}
+                                onDropImage={(f) => void handleHfDropImage('footer', 'center', f)}
                                 onEscape={exitHeaderFooterMode}
                               />
                             </div>
@@ -6597,10 +7416,14 @@
                                   hfActiveSlot = 'right';
                                 }}
                                 onChange={(html) => updateHfSlotText('footer', pIdx, 'right', html)}
+                                onDropImage={(f) => void handleHfDropImage('footer', 'right', f)}
                                 onEscape={exitHeaderFooterMode}
                               />
                               {#if fLogoOk && pFtrCfg.footer_logo_align === 'right'}
-                                <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style="height:{pFtrCfg.footer_logo_height_px || 24}px;" />
+                                <span class="hf-logo-wrap">
+                                  <img src={pFtrCfg.footer_logo_url} alt="Footer logo" class="hf-logo-img" style={getHfLogoInlineStyle('footer', pFtrCfg)} />
+                                  <button type="button" class="hf-logo-resize" onpointerdown={(e) => startHfLogoCornerResize('footer', e)} title="Drag to resize logo" aria-label="Resize footer logo"></button>
+                                </span>
                               {/if}
                             </div>
                           </div>
@@ -6638,7 +7461,7 @@
                     class:auto-hyphen={autoHyphenation}
                     class:show-marks={showFormattingMarks}
                     lang={dialect === 'en-GB' ? 'en-GB' : 'en-US'}
-                    style="padding: {paperMarginPx.top}px {paperMarginPx.right}px {paperMarginPx.bottom}px {paperMarginPx.left}px; line-height: {lineSpacing}; column-count: {columns}; column-gap: 32px; {paperIndentStyle}"
+                    style="padding: {paperMarginPx.top}px {paperMarginPx.right}px {paperMarginPx.bottom}px {paperMarginPx.left}px; line-height: {lineSpacing}; column-count: {columns}; column-gap: 32px; {paperIndentStyle}{hoveringTableColBorder ? ' cursor: col-resize;' : ''}"
                     contenteditable="true"
                     role="textbox"
                     tabindex="0"
@@ -6651,6 +7474,7 @@
                     ondblclick={handleEditorDblClick}
                     onkeydown={handleEditorKeydown}
                     onkeyup={() => handleEditorClick()}
+                    onpointerdown={handleEditorPointerDown}
                     onmousemove={handleEditorMouseMove}
                     onmouseleave={handleEditorMouseLeave}
                     oncontextmenu={handleWordContextMenu}
@@ -7228,35 +8052,148 @@
 {/if}
 
 {#if selectedImgToolbar}
-  <!-- Corner Drag-Resize Selection Frame -->
+  <!-- 8-Handle Liquid Glass Selection Overlay + Top Rotation Handle + Floating Layout Options -->
   <div
     use:portal
     class="img-resize-frame no-print"
+    class:is-floating={selectedImgToolbar.wrap === 'behind' || selectedImgToolbar.wrap === 'in_front'}
     style="left: {selectedImgToolbar.rect.left}px; top: {selectedImgToolbar.rect.top}px; width: {selectedImgToolbar.rect.width}px; height: {selectedImgToolbar.rect.height}px;"
   >
-    <button type="button" class="img-corner nw" onpointerdown={(e) => startImageCornerResize('nw', e)} title="Drag corner to resize" aria-label="Resize top-left"></button>
-    <button type="button" class="img-corner ne" onpointerdown={(e) => startImageCornerResize('ne', e)} title="Drag corner to resize" aria-label="Resize top-right"></button>
-    <button type="button" class="img-corner sw" onpointerdown={(e) => startImageCornerResize('sw', e)} title="Drag corner to resize" aria-label="Resize bottom-left"></button>
-    <button type="button" class="img-corner se" onpointerdown={(e) => startImageCornerResize('se', e)} title="Drag corner to resize" aria-label="Resize bottom-right"></button>
-    {#if imgResizePctBadge !== null}
-      <span class="img-resize-badge">{imgResizePctBadge}%</span>
+    {#if selectedImgToolbar.wrap === 'behind' || selectedImgToolbar.wrap === 'in_front'}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="img-float-drag-area"
+        title="Drag to move floating image"
+        onpointerdown={startFloatingImageDrag}
+      ></div>
+    {/if}
+
+    <!-- Top Rotation Handle (Shift snaps to 15°) -->
+    <div class="img-rot-stem" aria-hidden="true"></div>
+    <button
+      type="button"
+      class="img-rot-handle"
+      onpointerdown={startImageRotate}
+      title="Drag to rotate (hold Shift to snap 15°)"
+      aria-label="Rotate image"
+    >↻</button>
+
+    <!-- 8 Corner & Edge Resize Handles (Corner locks ratio; Shift unlocks) -->
+    <button type="button" class="img-corner nw" onpointerdown={(e) => startImageHandleResize('nw', e)} title="Resize top-left (Shift unlocks ratio)" aria-label="Resize top-left"></button>
+    <button type="button" class="img-corner n" onpointerdown={(e) => startImageHandleResize('n', e)} title="Resize top edge" aria-label="Resize top"></button>
+    <button type="button" class="img-corner ne" onpointerdown={(e) => startImageHandleResize('ne', e)} title="Resize top-right (Shift unlocks ratio)" aria-label="Resize top-right"></button>
+    <button type="button" class="img-corner e" onpointerdown={(e) => startImageHandleResize('e', e)} title="Resize right edge" aria-label="Resize right"></button>
+    <button type="button" class="img-corner se" onpointerdown={(e) => startImageHandleResize('se', e)} title="Resize bottom-right (Shift unlocks ratio)" aria-label="Resize bottom-right"></button>
+    <button type="button" class="img-corner s" onpointerdown={(e) => startImageHandleResize('s', e)} title="Resize bottom edge" aria-label="Resize bottom"></button>
+    <button type="button" class="img-corner sw" onpointerdown={(e) => startImageHandleResize('sw', e)} title="Resize bottom-left (Shift unlocks ratio)" aria-label="Resize bottom-left"></button>
+    <button type="button" class="img-corner w" onpointerdown={(e) => startImageHandleResize('w', e)} title="Resize left edge" aria-label="Resize left"></button>
+
+    <!-- Floating Layout Options Trigger (Top-Right) -->
+    <button
+      type="button"
+      class="img-layout-trigger"
+      class:active={showWrapPopover}
+      onclick={(e) => {
+        e.stopPropagation();
+        showWrapPopover = !showWrapPopover;
+      }}
+      title="Layout Options (Wrap Text — 7 modes)"
+      aria-label="Layout Options"
+    >
+      <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+        <path d="M3 5h14M3 9h4M13 9h4M3 13h4M13 13h4M3 17h14" />
+        <rect x="8.2" y="8" width="3.6" height="5.5" rx="0.8" fill="currentColor" opacity="0.45" />
+      </svg>
+    </button>
+
+    {#if showWrapPopover}
+      <div class="img-wrap-popover aerogel-rain" role="dialog" aria-label="Wrap Text Layout Options">
+        <div class="iwp-head">
+          <span>Layout Options</span>
+          <button type="button" class="iwp-x" onclick={() => (showWrapPopover = false)} aria-label="Close">×</button>
+        </div>
+        <div class="iwp-sec-lbl">In Line with Text</div>
+        <button
+          type="button"
+          class="iwp-opt"
+          class:active={selectedImgToolbar.wrap === 'inline'}
+          onclick={() => updateSelectedImageWrap('inline')}
+        >
+          In Line with Text
+        </button>
+        <div class="iwp-sec-lbl">With Text Wrapping</div>
+        <div class="iwp-grid">
+          <button type="button" class="iwp-opt" class:active={selectedImgToolbar.wrap === 'square_left'} onclick={() => updateSelectedImageWrap('square_left')}>Square L</button>
+          <button type="button" class="iwp-opt" class:active={selectedImgToolbar.wrap === 'square_right'} onclick={() => updateSelectedImageWrap('square_right')}>Square R</button>
+          <button type="button" class="iwp-opt" class:active={selectedImgToolbar.wrap === 'tight'} onclick={() => updateSelectedImageWrap('tight')}>Tight</button>
+          <button type="button" class="iwp-opt" class:active={selectedImgToolbar.wrap === 'through'} onclick={() => updateSelectedImageWrap('through')}>Through</button>
+          <button type="button" class="iwp-opt" class:active={selectedImgToolbar.wrap === 'top_bottom'} onclick={() => updateSelectedImageWrap('top_bottom')}>Top &amp; Bot</button>
+          <button type="button" class="iwp-opt" class:active={selectedImgToolbar.wrap === 'behind'} onclick={() => updateSelectedImageWrap('behind')}>Behind Text</button>
+          <button type="button" class="iwp-opt" class:active={selectedImgToolbar.wrap === 'in_front'} onclick={() => updateSelectedImageWrap('in_front')}>In Front</button>
+        </div>
+      </div>
+    {/if}
+
+    {#if imgResizeBadge !== null}
+      <span class="img-resize-badge">{imgResizeBadge}</span>
     {/if}
   </div>
+{/if}
 
-  <!-- Compact Wrap, Resize, Crop & Caption Bar -->
-  <div use:portal class="img-float-bar aerogel-rain no-print" style="left: {selectedImgToolbar.x}px; top: {selectedImgToolbar.y}px;">
-    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'inline'} onclick={() => updateSelectedImageWrap('inline')} title="Inline with text">Inline</button>
-    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'square_left'} onclick={() => updateSelectedImageWrap('square_left')} title="Square wrap left (text flows on right)">Square L</button>
-    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'square_right'} onclick={() => updateSelectedImageWrap('square_right')} title="Square wrap right (text flows on left)">Square R</button>
-    <button type="button" class="img-tb-btn" class:active={selectedImgToolbar.wrap === 'top_bottom'} onclick={() => updateSelectedImageWrap('top_bottom')} title="Top and Bottom (centered block)">Top &amp; Bot</button>
-    <span class="img-tb-sep"></span>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(35)} title="35% width">35%</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(55)} title="55% width">55%</button>
-    <button type="button" class="img-tb-btn" onclick={() => updateSelectedImageWidth(100)} title="100% width">100%</button>
-    <span class="img-tb-sep"></span>
-    <button type="button" class="img-tb-btn" onclick={() => (cropModalOpen = true)} title="Non-destructive crop">✂ Crop</button>
-    <button type="button" class="img-tb-btn accent" onclick={() => selectedImgToolbar && addCaptionToImage(selectedImgToolbar.img)} title="Insert auto-numbered Figure caption">+ Caption</button>
-    <button type="button" class="img-tb-btn del" onclick={deleteSelectedImage} title="Delete image">×</button>
+{#if imgMetaModal}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div use:portal class="img-meta-backdrop no-print" onclick={() => (imgMetaModal = null)}>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <form
+      class="img-meta-modal aerogel-rain"
+      onclick={(e) => e.stopPropagation()}
+      onsubmit={(e) => {
+        e.preventDefault();
+        applyImageMetaModal();
+      }}
+    >
+      <div class="imm-head">
+        <strong>
+          {imgMetaModal.kind === 'alt' ? 'Alt Text' : imgMetaModal.kind === 'link' ? 'Image Hyperlink' : 'Size & Position'}
+        </strong>
+        <button type="button" class="iwp-x" onclick={() => (imgMetaModal = null)} aria-label="Close">×</button>
+      </div>
+      {#if imgMetaModal.kind === 'alt'}
+        <label class="imm-field">
+          <span>Description (for accessibility &amp; screen readers)</span>
+          <input type="text" class="imm-inp inner-fill" bind:value={imgMetaModal.altText} placeholder="Describe this image…" />
+        </label>
+      {:else if imgMetaModal.kind === 'link'}
+        <label class="imm-field">
+          <span>Target URL (http://, https://, mailto:, or #anchor)</span>
+          <input type="text" class="imm-inp inner-fill" bind:value={imgMetaModal.linkUrl} placeholder="https://…" />
+        </label>
+      {:else}
+        <div class="imm-grid">
+          <label class="imm-field">
+            <span>Width (px)</span>
+            <input type="number" min="32" max="1600" class="imm-inp inner-fill" bind:value={imgMetaModal.widthPx} />
+          </label>
+          <label class="imm-field">
+            <span>Height (px)</span>
+            <input type="number" min="32" max="1600" class="imm-inp inner-fill" bind:value={imgMetaModal.heightPx} />
+          </label>
+          <label class="imm-field">
+            <span>Offset X (px)</span>
+            <input type="number" min="-2000" max="2000" class="imm-inp inner-fill" bind:value={imgMetaModal.posX} />
+          </label>
+          <label class="imm-field">
+            <span>Offset Y (px)</span>
+            <input type="number" min="-2000" max="2000" class="imm-inp inner-fill" bind:value={imgMetaModal.posY} />
+          </label>
+        </div>
+      {/if}
+      <div class="imm-foot">
+        <button type="button" class="img-tb-btn" onclick={() => (imgMetaModal = null)}>Cancel</button>
+        <button type="submit" class="img-tb-btn active">Apply</button>
+      </div>
+    </form>
   </div>
 {/if}
 
@@ -8509,25 +9446,231 @@
     padding: 0;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   }
-  .img-corner.nw {
-    top: -6px;
-    left: -6px;
+  .img-corner.nw { top: -6px; left: -6px; cursor: nwse-resize; }
+  .img-corner.n { top: -6px; left: calc(50% - 5.5px); cursor: ns-resize; }
+  .img-corner.ne { top: -6px; right: -6px; cursor: nesw-resize; }
+  .img-corner.e { top: calc(50% - 5.5px); right: -6px; cursor: ew-resize; }
+  .img-corner.se { bottom: -6px; right: -6px; cursor: nwse-resize; }
+  .img-corner.s { bottom: -6px; left: calc(50% - 5.5px); cursor: ns-resize; }
+  .img-corner.sw { bottom: -6px; left: -6px; cursor: nesw-resize; }
+  .img-corner.w { top: calc(50% - 5.5px); left: -6px; cursor: ew-resize; }
+
+  .img-rot-stem {
+    position: absolute;
+    top: -22px;
+    left: calc(50% - 0.75px);
+    width: 1.5px;
+    height: 18px;
+    background: var(--brand, #f97316);
+    pointer-events: none;
+  }
+  .img-rot-handle {
+    position: absolute;
+    top: -36px;
+    left: calc(50% - 11px);
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1.5px solid var(--brand, #f97316);
+    background: var(--panel, #0f172a);
+    color: var(--ink, #f8fafc);
+    font-size: 12px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    cursor: grab;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  }
+  .img-float-drag-area {
+    position: absolute;
+    inset: 6px;
+    pointer-events: auto;
+    cursor: move;
+  }
+  .img-layout-trigger {
+    position: absolute;
+    top: 2px;
+    right: -34px;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    border: 0.8px solid rgba(var(--accent-rgb), 0.4);
+    background: rgba(var(--panel-rgb), 0.88);
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  }
+  .img-layout-trigger.active {
+    background: var(--brand);
+    color: var(--brand-ink);
+    border-color: var(--brand);
+  }
+  .img-wrap-popover {
+    position: absolute;
+    top: 32px;
+    right: -34px;
+    width: 210px;
+    padding: 8px;
+    border-radius: 11px;
+    border: 0.8px solid rgba(var(--accent-rgb), 0.35);
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    z-index: 8450;
+  }
+  .iwp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .iwp-x {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .iwp-sec-lbl {
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .iwp-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4px;
+  }
+  .iwp-opt {
+    padding: 4px 7px;
+    border-radius: 6px;
+    border: 0.65px solid rgba(var(--accent-rgb), 0.28);
+    background: transparent;
+    color: var(--ink);
+    font-size: 10.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .iwp-opt:hover {
+    background: rgba(var(--accent-rgb), 0.14);
+  }
+  .iwp-opt.active {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--brand-ink);
+    font-weight: 600;
+  }
+  .img-meta-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.38);
+    z-index: 9000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .img-meta-modal {
+    width: min(360px, calc(100vw - 32px));
+    padding: 14px 16px;
+    border-radius: 14px;
+    border: 0.8px solid rgba(var(--accent-rgb), 0.35);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .imm-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--ink);
+  }
+  .imm-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .imm-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .imm-inp {
+    padding: 6px 9px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .imm-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .hf-logo-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .hf-logo-resize {
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    border: 1.5px solid var(--brand, #f97316);
+    background: #ffffff;
     cursor: nwse-resize;
+    padding: 0;
   }
-  .img-corner.ne {
-    top: -6px;
-    right: -6px;
-    cursor: nesw-resize;
+
+  /* Word 7 Wrap Modes & 5 Picture Styles */
+  .word-paper :global(figure[data-wrap='tight']),
+  .word-paper :global(figure[data-wrap='through']) {
+    float: left;
+    margin: 4px 14px 8px 0;
+    shape-outside: margin-box;
   }
-  .img-corner.sw {
-    bottom: -6px;
-    left: -6px;
-    cursor: nesw-resize;
+  .word-paper :global(figure[data-wrap='behind']) {
+    position: absolute;
+    z-index: 0;
+    margin: 0;
   }
-  .img-corner.se {
-    bottom: -6px;
-    right: -6px;
-    cursor: nwse-resize;
+  .word-paper :global(figure[data-wrap='in_front']) {
+    position: absolute;
+    z-index: 12;
+    margin: 0;
+  }
+  .word-paper :global(img[data-img-style='rounded']) {
+    border-radius: 14px;
+  }
+  .word-paper :global(img[data-img-style='shadow']) {
+    border-radius: 6px;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.34);
+  }
+  .word-paper :global(img[data-img-style='glass']) {
+    border-radius: 12px;
+    border: 1.5px solid rgba(255, 255, 255, 0.6);
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.24);
+  }
+  .word-paper :global(img[data-img-style='border']) {
+    border: 2px solid #334155;
+    padding: 3px;
+    background: #ffffff;
   }
   .img-resize-badge {
     position: absolute;

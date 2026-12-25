@@ -86,13 +86,36 @@ const SAFE_CSS_PROPS = new Set([
   'padding-right',
   'text-indent',
   'width',
+  'height',
   'min-width',
   'line-height',
-  'clip-path'
+  'clip-path',
+  'transform',
+  'filter',
+  'left',
+  'top',
+  'z-index'
 ]);
 
 const CLIP_PATH_INSET_RE =
-  /^inset\(\s*\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s*\)$/i;
+  /^(?:inset\(\s*\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%(?:\s+round\s+\d{1,3}px)?\s*\)|ellipse\([0-9.% a-z]+\)|polygon\([0-9.%, ]+\))$/i;
+const SAFE_TRANSFORM_RE = /^(?:(?:rotate\(-?\d{1,3}(?:\.\d+)?deg\)|scaleX\(-?1\)|scaleY\(-?1\)|scale\(-?1,\s*-?1\)|translate3d\([^)]+\))\s*){1,4}$/i;
+const SAFE_FILTER_RE = /^(?:none|(?:(?:brightness|contrast|grayscale|sepia|opacity)\(\d{1,3}%\)\s*){1,5})$/i;
+const SAFE_ZINDEX_RE = /^-?\d{1,3}$/;
+const IMG_WRAP_MODES = new Set([
+  'inline',
+  'square',
+  'square_left',
+  'square_right',
+  'tight',
+  'through',
+  'top_bottom',
+  'behind',
+  'in_front'
+]);
+const IMG_FILTER_MODES = new Set(['none', 'grayscale', 'sepia', 'washout']);
+const IMG_STYLE_MODES = new Set(['none', 'rounded', 'shadow', 'glass', 'border']);
+const IMG_CROP_SHAPES = new Set(['rect', 'rounded', 'circle', 'diamond', 'hexagon', 'pill', 'triangle']);
 const CROP_ATTR_RE = /^\d{1,2},\d{1,2},\d{1,2},\d{1,2}$/;
 const PTABS_ATTR_RE =
   /^(?:\d{1,2}(?:\.\d{1,2})?:(?:left|center|right))(?:,\d{1,2}(?:\.\d{1,2})?:(?:left|center|right)){0,15}$/;
@@ -212,8 +235,14 @@ function sanitizeInlineStyle(styleText: string): string {
       if (!SAFE_LINE_HEIGHT_RE.test(val)) continue;
     } else if (prop === 'clip-path') {
       if (!CLIP_PATH_INSET_RE.test(val)) continue;
+    } else if (prop === 'transform') {
+      if (!SAFE_TRANSFORM_RE.test(val)) continue;
+    } else if (prop === 'filter') {
+      if (!SAFE_FILTER_RE.test(val)) continue;
+    } else if (prop === 'z-index') {
+      if (!SAFE_ZINDEX_RE.test(val)) continue;
     } else {
-      // font-size, margin-*, padding-*, text-indent, width, min-width
+      // font-size, margin-*, padding-*, text-indent, width, height, min-width, left, top
       if (!SAFE_LEN_RE.test(val)) continue;
     }
     safeDecls.push(`${prop}: ${val}`);
@@ -288,6 +317,37 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
       const n = Math.max(10, Math.min(100, Number(dw)));
       outEl.setAttribute('data-w', String(n));
     }
+    for (const pxAttr of ['data-w-px', 'data-h-px'] as const) {
+      const pv = (el.getAttribute(pxAttr) || '').trim();
+      if (/^\d{1,4}$/.test(pv)) {
+        outEl.setAttribute(pxAttr, String(Math.max(24, Math.min(2400, Number(pv)))));
+      }
+    }
+    const drot = (el.getAttribute('data-rot') || '').trim();
+    if (/^-?\d{1,3}$/.test(drot)) {
+      outEl.setAttribute('data-rot', String(Math.max(-360, Math.min(360, Number(drot)))));
+    }
+    for (const bAttr of ['data-flip-h', 'data-flip-v'] as const) {
+      if ((el.getAttribute(bAttr) || '').trim().toLowerCase() === 'true') {
+        outEl.setAttribute(bAttr, 'true');
+      }
+    }
+    const dlr = (el.getAttribute('data-lock-ratio') || '').trim().toLowerCase();
+    if (dlr === 'true' || dlr === 'false') outEl.setAttribute('data-lock-ratio', dlr);
+    const df = (el.getAttribute('data-filter') || '').trim().toLowerCase();
+    if (IMG_FILTER_MODES.has(df)) outEl.setAttribute('data-filter', df);
+    for (const bcAttr of ['data-brightness', 'data-contrast'] as const) {
+      const bcv = (el.getAttribute(bcAttr) || '').trim();
+      if (/^\d{1,3}$/.test(bcv)) {
+        outEl.setAttribute(bcAttr, String(Math.max(40, Math.min(180, Number(bcv)))));
+      }
+    }
+    const dst = (el.getAttribute('data-img-style') || '').trim().toLowerCase();
+    if (IMG_STYLE_MODES.has(dst)) outEl.setAttribute('data-img-style', dst);
+    const dcs = (el.getAttribute('data-crop-shape') || '').trim().toLowerCase();
+    if (IMG_CROP_SHAPES.has(dcs)) outEl.setAttribute('data-crop-shape', dcs);
+    const dlink = (el.getAttribute('data-link') || '').trim();
+    if (dlink && isSafeHref(dlink)) outEl.setAttribute('data-link', dlink.slice(0, 500));
     const dcrop = (el.getAttribute('data-crop') || '').trim();
     if (CROP_ATTR_RE.test(dcrop)) {
       const vals = dcrop.split(',').map((x) => Math.max(0, Math.min(45, Number(x))));
@@ -301,8 +361,19 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
       outEl.setAttribute('data-align', align);
     }
     const wr = (el.getAttribute('data-wrap') || '').toLowerCase();
-    if (wr === 'inline' || wr === 'square_left' || wr === 'square_right' || wr === 'top_bottom') {
+    if (IMG_WRAP_MODES.has(wr)) {
       outEl.setAttribute('data-wrap', wr);
+    }
+    for (const coordAttr of ['data-x', 'data-y'] as const) {
+      const cv = (el.getAttribute(coordAttr) || '').trim();
+      if (/^-?\d{1,4}(?:\.\d+)?$/.test(cv)) {
+        const n = Math.round(Math.max(-2000, Math.min(2000, Number(cv))) * 10) / 10;
+        outEl.setAttribute(coordAttr, String(n));
+      }
+    }
+    const dz = (el.getAttribute('data-z') || '').trim();
+    if (/^-?\d{1,3}$/.test(dz)) {
+      outEl.setAttribute('data-z', String(Math.max(-10, Math.min(100, Number(dz)))));
     }
     const fid = (el.getAttribute('data-juno-fid') || '').trim();
     if (fid && SAFE_ID_ATTR_RE.test(fid)) {

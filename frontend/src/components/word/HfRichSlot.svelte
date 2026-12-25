@@ -11,6 +11,7 @@
     onFocus: () => void;
     onChange: (html: string) => void;
     onEscape: () => void;
+    onDropImage?: (file: File) => void;
   }
 
   let {
@@ -21,10 +22,12 @@
     dataKey,
     onFocus,
     onChange,
-    onEscape
+    onEscape,
+    onDropImage
   }: Props = $props();
 
   let el = $state<HTMLDivElement | null>(null);
+  let dragOver = $state(false);
   let lastEmitted = '';
 
   function syncDomFromProp(nextVal: string) {
@@ -90,11 +93,31 @@
       onEscape();
     }
   }
+
+  function handleDragOver(e: DragEvent) {
+    if (!onDropImage) return;
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      dragOver = true;
+    }
+  }
+
+  function handleDrop(e: DragEvent) {
+    dragOver = false;
+    if (!onDropImage) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (file && file.type.startsWith('image/')) {
+      e.preventDefault();
+      e.stopPropagation();
+      onDropImage(file);
+    }
+  }
 </script>
 
 <div
   bind:this={el}
   class="hf-rich-slot {align}"
+  class:is-drag-over={dragOver}
   contenteditable="true"
   role="textbox"
   tabindex="0"
@@ -107,6 +130,9 @@
   oninput={handleInput}
   onpaste={handlePaste}
   onkeydown={handleKeydown}
+  ondragover={handleDragOver}
+  ondragleave={() => (dragOver = false)}
+  ondrop={handleDrop}
 ></div>
 
 <style>
@@ -126,6 +152,10 @@
     word-break: break-word;
     white-space: pre-wrap;
     box-sizing: border-box;
+  }
+  .hf-rich-slot.is-drag-over {
+    border-color: var(--brand, #2563eb);
+    background: rgba(59, 130, 246, 0.14);
   }
   .hf-rich-slot:focus {
     border-color: #2563eb;

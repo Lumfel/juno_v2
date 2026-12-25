@@ -967,17 +967,21 @@ def test_word_phase6_track_changes_sanitization_and_docx_export_modes(tmp_path: 
     assert "delay" in txt_rej
     assert "accelerate" not in txt_rej
 
-    # 3. track_mode=markup -> redline .docx with green underlined insertion & red strikethrough deletion
+    # 3. track_mode=markup -> native OOXML <w:ins>/<w:del> with author/date + redline run styling
     r_mk = client.get(f"/api/documents/{doc['id']}/export?format=docx&track_mode=markup")
     assert r_mk.status_code == 200
-    p_mk = DocxDocument(io.BytesIO(r_mk.content))
-    all_runs = [r for p in p_mk.paragraphs for r in p.runs]
-    ins_run = next(r for r in all_runs if "accelerate" in r.text)
-    del_run = next(r for r in all_runs if "delay" in r.text)
-    assert ins_run.underline is True
-    assert str(ins_run.font.color.rgb).upper() == "059669"
-    assert del_run.font.strike is True
-    assert str(del_run.font.color.rgb).upper() == "DC2626"
+    import zipfile as _zf
+    with _zf.ZipFile(io.BytesIO(r_mk.content)) as zf_mk:
+        mk_xml = zf_mk.read("word/document.xml").decode("utf-8")
+    assert "<w:ins " in mk_xml
+    assert 'w:author="Alice"' in mk_xml
+    assert "accelerate" in mk_xml
+    assert "059669" in mk_xml.upper()
+    assert "<w:del " in mk_xml
+    assert 'w:author="Bob"' in mk_xml
+    assert "<w:delText" in mk_xml
+    assert "delay" in mk_xml
+    assert "DC2626" in mk_xml.upper()
 
 
 def test_word_phase7_pagination_mirror_gutter_table_repeat_and_mail_merge(tmp_path: Path):

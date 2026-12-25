@@ -95,9 +95,16 @@ export interface DocHeaderFooter {
   header_logo_url: string;
   header_logo_height_px: number;
   header_logo_align: DocPageNumAlign;
+  header_logo_opacity?: number;
+  header_logo_washout?: boolean;
+  header_logo_behind?: boolean;
   footer_logo_url: string;
   footer_logo_height_px: number;
   footer_logo_align: DocPageNumAlign;
+  footer_logo_opacity?: number;
+  footer_logo_washout?: boolean;
+  footer_logo_behind?: boolean;
+  watermark_text?: string;
 }
 
 export type DocSectionBreakType = 'next_page' | 'continuous';
@@ -158,6 +165,7 @@ export interface WordDocument {
   indents?: DocIndents;
   storyboard?: DocStoryboard;
   header_footer?: DocHeaderFooter;
+  watermark_text?: string;
   sections?: DocSectionConfig[];
   styles?: DocStyleSet;
   word_count: number;
@@ -239,6 +247,7 @@ export const createDocument = (payload: {
   header_footer?: Partial<DocHeaderFooter>;
   sections?: DocSectionConfig[];
   styles?: DocStyleSet;
+  watermark_text?: string;
 }) =>
   apiFetch<{ document: WordDocument }>('/api/documents', {
     method: 'POST',
@@ -270,6 +279,7 @@ export const updateDocument = (
     header_footer?: Partial<DocHeaderFooter>;
     sections?: DocSectionConfig[];
     styles?: DocStyleSet;
+    watermark_text?: string;
   }
 ) =>
   apiFetch<{ document: WordDocument }>(`/api/documents/${id}`, {

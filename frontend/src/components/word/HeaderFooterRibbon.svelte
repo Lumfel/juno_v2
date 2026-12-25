@@ -73,6 +73,15 @@
   const activeLogoAlign = $derived(
     activeZone === 'header' ? config.header_logo_align || 'left' : config.footer_logo_align || 'left'
   );
+  const activeLogoOpacity = $derived(
+    activeZone === 'header' ? (config.header_logo_opacity ?? 1) : (config.footer_logo_opacity ?? 1)
+  );
+  const activeLogoWashout = $derived(
+    activeZone === 'header' ? Boolean(config.header_logo_washout) : Boolean(config.footer_logo_washout)
+  );
+  const activeLogoBehind = $derived(
+    activeZone === 'header' ? Boolean(config.header_logo_behind) : Boolean(config.footer_logo_behind)
+  );
   const activeBgTint = $derived(activeZone === 'header' ? config.header_bg_tint || '' : config.footer_bg_tint || '');
 
   const FIELD_CHIPS: Array<{ token: HfFieldToken; label: string; tip: string }> = [
@@ -305,6 +314,46 @@
             </button>
           {/each}
         </div>
+        <label class="hf-num-lbl" title="Logo opacity ({Math.round(activeLogoOpacity * 100)}%)">
+          <span>{Math.round(activeLogoOpacity * 100)}%</span>
+          <input
+            type="range"
+            min="0.15"
+            max="1"
+            step="0.05"
+            class="hf-range"
+            value={activeLogoOpacity}
+            oninput={(e) => {
+              const op = Math.max(0.15, Math.min(1, Number((e.currentTarget as HTMLInputElement).value) || 1));
+              if (activeZone === 'header') onChange({ header_logo_opacity: op });
+              else onChange({ footer_logo_opacity: op });
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          class="hf-btn inner-fill"
+          class:active={activeLogoWashout}
+          onclick={() =>
+            activeZone === 'header'
+              ? onChange({ header_logo_washout: !activeLogoWashout })
+              : onChange({ footer_logo_washout: !activeLogoWashout })}
+          title="Washout letterhead effect"
+        >
+          Washout
+        </button>
+        <button
+          type="button"
+          class="hf-btn inner-fill"
+          class:active={activeLogoBehind}
+          onclick={() =>
+            activeZone === 'header'
+              ? onChange({ header_logo_behind: !activeLogoBehind })
+              : onChange({ footer_logo_behind: !activeLogoBehind })}
+          title={activeLogoBehind ? 'Behind text — click to place In Front of text' : 'In Front of text — click to place Behind text'}
+        >
+          {activeLogoBehind ? 'Behind' : 'In Front'}
+        </button>
         <button
           type="button"
           class="hf-btn ic inner-fill del"

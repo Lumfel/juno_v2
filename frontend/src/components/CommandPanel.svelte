@@ -924,28 +924,34 @@
 
     const th = THEMES[themeKey] ?? THEMES.paul;
     const isLight = th.scheme === 'light';
+    const isReactivePower = isPowerTile && settings.batteryWaveMode !== 'static';
     const clampedFill = Math.max(4, Math.min(98, activePowerFillPct));
     const batteryWaterline = 1 - clampedFill / 100;
     const isActiveEnergy = powerMode === 'pomodoro' ? pomoRunning : powerCharging;
     const layers = isPowerTile
-      ? [
-          {
-            col: powerMode === 'pomodoro' ? th.brand : th.b2,
-            alpha: isLight ? 0.3 : 0.4,
-            amp: 0.042,
-            freq: 1.85,
-            baseY: batteryWaterline,
-            speed: isActiveEnergy ? 1.35 : 1.0
-          },
-          {
-            col: th.accent,
-            alpha: isLight ? 0.22 : 0.28,
-            amp: 0.032,
-            freq: 2.35,
-            baseY: Math.min(0.98, batteryWaterline + 0.045),
-            speed: isActiveEnergy ? -0.95 : -0.7
-          }
-        ]
+      ? isReactivePower
+        ? [
+            {
+              col: powerMode === 'pomodoro' ? th.brand : th.b2,
+              alpha: isLight ? 0.3 : 0.4,
+              amp: 0.042,
+              freq: 1.85,
+              baseY: batteryWaterline,
+              speed: isActiveEnergy ? 1.35 : 1.0
+            },
+            {
+              col: th.accent,
+              alpha: isLight ? 0.22 : 0.28,
+              amp: 0.032,
+              freq: 2.35,
+              baseY: Math.min(0.98, batteryWaterline + 0.045),
+              speed: isActiveEnergy ? -0.95 : -0.7
+            }
+          ]
+        : [
+            { col: th.b2, alpha: isLight ? 0.24 : 0.34, amp: 0.065, freq: 1.8, baseY: 0.56, speed: 1.0 },
+            { col: th.accent, alpha: isLight ? 0.18 : 0.22, amp: 0.048, freq: 2.3, baseY: 0.66, speed: -0.7 }
+          ]
       : [
           { col: th.b1, alpha: isLight ? 0.22 : 0.36, amp: 0.055, freq: 1.35, baseY: 0.58, speed: 0.65 },
           { col: th.b2, alpha: isLight ? 0.2 : 0.32, amp: 0.046, freq: 1.9, baseY: 0.68, speed: -0.5 },
@@ -970,7 +976,7 @@
           Math.sin(nx * Math.PI * 2 * l.freq + phase * l.speed + li * 1.4) * amp +
           Math.cos(nx * Math.PI * 1.3 - phase * 0.45 * l.speed) * (amp * 0.4);
         ctx.lineTo(x, y);
-        if (isPowerTile && li === 0) crestPts.push([x, y]);
+        if (isReactivePower && li === 0) crestPts.push([x, y]);
       }
       ctx.lineTo(w, h);
       ctx.closePath();
@@ -978,8 +984,8 @@
       ctx.fillStyle = l.col;
       ctx.fill();
 
-      // Luminous top meniscus foam along the battery waterline (+ charging shimmer)
-      if (isPowerTile && li === 0 && crestPts.length > 1) {
+      // Luminous top meniscus foam along the battery waterline (+ charging shimmer) in Reactive mode
+      if (isReactivePower && li === 0 && crestPts.length > 1) {
         ctx.beginPath();
         ctx.moveTo(crestPts[0][0], crestPts[0][1]);
         for (let pi = 1; pi < crestPts.length; pi += 1) {
@@ -1044,6 +1050,7 @@
 
   $effect(() => {
     void settings.panelStyle;
+    void settings.batteryWaveMode;
     void settings.liveWaves;
     void themeKey;
     void heroCanvasEl;

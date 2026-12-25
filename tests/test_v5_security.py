@@ -201,10 +201,17 @@ def test_v5_ledger_redos_rejection_and_month_ym_validation(tmp_path: Path):
         )
         assert r_ref.status_code == 400
 
+        # Quantified overlapping alternation ReDoS rejected
+        r_alt = client.post(
+            "/api/ledger/rules",
+            json={"name": "BadAlt", "pattern": "(a|aa)+$", "match_type": "regex"},
+        )
+        assert r_alt.status_code == 400
+
         # Safe simple regex still succeeds
         r_ok = client.post(
             "/api/ledger/rules",
-            json={"name": "Coffee", "pattern": r"starbucks|coffee", "match_type": "regex", "set_category": "Food"},
+            json={"name": "Coffee", "pattern": r"coffee|latte", "match_type": "regex", "set_category": "Food"},
         )
         assert r_ok.status_code == 201
 
@@ -221,3 +228,61 @@ def test_v5_ledger_redos_rejection_and_month_ym_validation(tmp_path: Path):
             )
         assert db.get_setting("corrupt_key", "fallback_val") == "fallback_val"
         assert "corrupt_key" in db.get_all_settings()
+
+
+def test_batch2a_docx_native_track_changes_and_watermark_export(tmp_path: Path):
+    """Verify .docx exports native OOXML <w:ins>/<w:del> revisions and diagonal text Watermarks."""
+    app = _make_v5_app(tmp_path)
+    with TestClient(app) as client:
+        html_body = (
+            '<p>Draft '
+            '<ins class="doc-ins" data-author="Alice" data-ts="2026-12-25T10:30:00Z">added clause</ins> '
+            '<del class="doc-del" data-author="Bob" data-ts="2026-12-25T10:31:00Z">removed clause</del>'
+            '</p>'
+        )
+        create_resp = client.post(
+            "/api/documents",
+            json={
+                "title": "Contract Review",
+                "content_html": html_body,
+                "watermark_text": "CONFIDENTIAL",
+            },
+        )
+        assert create_resp.status_code == 201
+        doc_obj = create_resp.json()["document"]
+        doc_id = doc_obj["id"]
+        assert doc_obj["watermark_text"] == "CONFIDENTIAL"
+        assert doc_obj["header_footer"]["watermark_text"] == "CONFIDENTIAL"
+
+        # Export with track_mode=markup -> native OOXML <w:ins> & <w:del> + diagonal Watermark in header
+        exp = client.get(f"/api/documents/{doc_id}/export?format=docx&track_mode=markup")
+        assert exp.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(exp.content)) as zf:
+            doc_xml = zf.read("word/document.xml").decode("utf-8")
+            assert "<w:ins " in doc_xml
+            assert 'w:author="Alice"' in doc_xml
+            assert 'w:date="2026-12-25T10:30:00Z"' in doc_xml
+            assert "added clause" in doc_xml
+
+            assert "<w:del " in doc_xml
+            assert 'w:author="Bob"' in doc_xml
+            assert 'w:date="2026-12-25T10:31:00Z"' in doc_xml
+            assert "<w:delText" in doc_xml
+            assert "removed clause" in doc_xml
+
+            header_files = [n for n in zf.namelist() if n.startswith("word/header") and n.endswith(".xml")]
+            assert len(header_files) >= 1
+            headers_xml = "\n".join(zf.read(hf).decode("utf-8") for hf in header_files)
+            assert "PowerPlusWaterMarkObject" in headers_xml
+            assert "rotation:315" in headers_xml
+            assert 'string="CONFIDENTIAL"' in headers_xml
+
+        # Export with track_mode=accept -> clean final text without <w:ins>/<w:del> tags
+        exp_clean = client.get(f"/api/documents/{doc_id}/export?format=docx&track_mode=accept")
+        assert exp_clean.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(exp_clean.content)) as zf:
+            clean_xml = zf.read("word/document.xml").decode("utf-8")
+            assert "<w:ins " not in clean_xml
+            assert "<w:del " not in clean_xml
+            assert "added clause" in clean_xml
+            assert "removed clause" not in clean_xml

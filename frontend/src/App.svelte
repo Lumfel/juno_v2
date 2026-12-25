@@ -1144,6 +1144,31 @@
         </button>
       </div>
     </div>
+    <div class="set-row">
+      <span>Battery Wave</span>
+      <div class="seg-toggle" role="group" aria-label="Battery wave behavior">
+        <button
+          type="button"
+          class="seg-btn"
+          class:is-on={commandPanelSettings.batteryWaveMode === 'reactive'}
+          disabled={!commandPanelSettings.enabled || commandPanelSettings.panelStyle !== 'liquid_waves'}
+          title="Wave height reacts to live battery level, charging state, and Pomodoro countdown"
+          onclick={() => updateCommandPanelSettings({ batteryWaveMode: 'reactive' })}
+        >
+          Reactive
+        </button>
+        <button
+          type="button"
+          class="seg-btn"
+          class:is-on={commandPanelSettings.batteryWaveMode === 'static'}
+          disabled={!commandPanelSettings.enabled || commandPanelSettings.panelStyle !== 'liquid_waves'}
+          title="Keep the classic fixed-height ambient wave level"
+          onclick={() => updateCommandPanelSettings({ batteryWaveMode: 'static' })}
+        >
+          Static
+        </button>
+      </div>
+    </div>
     <label class="set-row">
       <span>Live Waves</span>
       <input

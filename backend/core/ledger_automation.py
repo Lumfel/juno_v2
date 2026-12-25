@@ -32,18 +32,22 @@ _BACKREF_RE = re.compile(r"\\(?:[1-9]|k<)|\(\?P=")
 _NESTED_QUANT_RE = re.compile(
     r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d*,\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{\d*,\d*\})"
 )
+_QUANT_ALT_RE = re.compile(r"\([^)]*\|[^)]*\)\s*[+*{]")
 
 
 def _validate_safe_rule_regex(pat: str) -> None:
-    """Reject ReDoS-prone regex patterns (oversized, backreferences, or nested quantifiers)."""
+    """Reject ReDoS-prone regex patterns (oversized, backreferences, nested quantifiers, or quantified alternations)."""
     if len(pat) > _MAX_RULE_REGEX_LEN:
         raise ValueError(f"Regex pattern exceeds maximum length ({_MAX_RULE_REGEX_LEN} chars).")
     if _BACKREF_RE.search(pat):
         raise ValueError("Regex backreferences are not permitted in ledger rules.")
     if _NESTED_QUANT_RE.search(pat):
         raise ValueError("Nested quantifiers are not permitted in ledger rules (ReDoS guard).")
+    if _QUANT_ALT_RE.search(pat):
+        raise ValueError("Quantified alternation groups are not permitted in ledger rules (ReDoS guard).")
     depth = 0
     quant_at_depth: dict[int, bool] = {}
+    alt_at_depth: dict[int, bool] = {}
     escaped = False
     in_class = False
     for idx, ch in enumerate(pat):
@@ -64,16 +68,27 @@ def _validate_safe_rule_regex(pat: str) -> None:
         if ch == "(":
             depth += 1
             quant_at_depth[depth] = False
+            alt_at_depth[depth] = False
         elif ch == ")":
             had_inner_quant = quant_at_depth.get(depth, False)
+            had_inner_alt = alt_at_depth.get(depth, False)
             depth = max(0, depth - 1)
-            nxt = pat[idx + 1] if idx + 1 < len(pat) else ""
+            j = idx + 1
+            while j < len(pat) and pat[j].isspace():
+                j += 1
+            nxt = pat[j] if j < len(pat) else ""
             if had_inner_quant and nxt in ("+", "*", "{"):
                 raise ValueError("Nested quantifiers are not permitted in ledger rules (ReDoS guard).")
+            if had_inner_alt and nxt in ("+", "*", "{"):
+                raise ValueError("Quantified alternation groups are not permitted in ledger rules (ReDoS guard).")
             if depth > 0 and (had_inner_quant or nxt in ("+", "*", "{")):
                 quant_at_depth[depth] = True
+            if depth > 0 and had_inner_alt:
+                alt_at_depth[depth] = True
         elif ch in ("+", "*", "{") and depth > 0:
             quant_at_depth[depth] = True
+        elif ch == "|" and depth > 0:
+            alt_at_depth[depth] = True
     try:
         re.compile(pat)
     except re.error as exc:

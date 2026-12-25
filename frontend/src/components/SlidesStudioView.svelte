@@ -626,12 +626,15 @@
   let editorStageFrameEl = $state<HTMLDivElement | null>(null);
 
   type ExtSlideElement = Omit<SlideElement, 'kind'> & {
-    kind: SlideElement['kind'] | 'web_embed';
+    kind: SlideElement['kind'] | 'web_embed' | 'media';
     morph_id?: string;
     label?: string;
     url?: string;
     zoom?: number;
     interactive?: boolean;
+    img_filter?: string;
+    media_kind?: 'video' | 'audio';
+    poster?: string;
   };
   type ExtSlideData = Omit<SlideData, 'transition' | 'elements'> & {
     transition?: ExtendedSlideTransition;
@@ -1650,9 +1653,34 @@
     return Math.hypot(ax - bx, ay - by);
   }
 
+  function slideElementsWithMedia(s: SlideData): ExtSlideElement[] {
+    const base = [...((s.elements ?? []) as unknown as ExtSlideElement[])];
+    const mediaList = deckMeta.mediaBySlide[s.id] ?? [];
+    for (let i = 0; i < mediaList.length; i += 1) {
+      const m = mediaList[i];
+      base.push({
+        id: m.id,
+        kind: 'media',
+        media_kind: m.kind,
+        title: m.title || (m.kind === 'audio' ? 'Audio Clip' : 'Video Clip'),
+        url: m.srcType === 'media_url' ? `/media/${encodeURIComponent(m.ref)}` : '',
+        x: m.x,
+        y: m.y,
+        w: m.w,
+        h: m.h,
+        z: 50 + i,
+        rotation: m.rotation ?? 0,
+        opacity: 1,
+        locked: false,
+        radius: 10
+      });
+    }
+    return base.sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+  }
+
   function computeMorphItems(fromSlide: SlideData, toSlide: SlideData): MorphTrackItem[] {
-    const fromEls = [...((fromSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
-    const toEls = [...((toSlide.elements ?? []) as unknown as ExtSlideElement[])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+    const fromEls = slideElementsWithMedia(fromSlide);
+    const toEls = slideElementsWithMedia(toSlide);
 
     const usedFromIds = new Set<string>();
     const matchedToIds = new Set<string>();
@@ -1795,6 +1823,13 @@
         : (editorStageFrameEl?.clientHeight || stageW * aspectH);
 
     const runId = ++morphRunSeq;
+    for (const a of morphRunAnims) {
+      try {
+        a.cancel();
+      } catch {
+        // ignore cancelled/finished animations
+      }
+    }
     morphRunAnims = [];
 
     morphOverlay = {
@@ -1861,6 +1896,43 @@
     };
   }
 
+  function resolveMorphCloneBg(el: ExtSlideElement): string {
+    if (el.kind === 'text') {
+      return sanitizeCssColor(el.bg_color, 'rgba(0, 0, 0, 0)');
+    }
+    if (el.kind === 'web_embed' || el.kind === 'media') {
+      return sanitizeCssColor(activeTheme.surface, '#1e293b');
+    }
+    return 'rgba(0, 0, 0, 0)';
+  }
+
+  function resolveMorphImageClipPath(el: ExtSlideElement, scale: number): string {
+    const cs = el.crop_shape || 'rect';
+    if (cs === 'circle') return 'ellipse(50% 50% at 50% 50%)';
+    if (cs === 'diamond') return 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)';
+    if (cs === 'hexagon') return 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)';
+    if (cs === 'pill') return 'inset(0% round 999px)';
+    if (cs === 'triangle') return 'polygon(50% 0%, 100% 100%, 0% 100%)';
+    if (cs === 'rounded') return `inset(0% round ${Math.max(8, Math.round((el.radius || 18) * scale))}px)`;
+    return '';
+  }
+
+  function resolveMorphImageFilter(el: ExtSlideElement): string {
+    const cf = el.color_filter || el.img_filter || 'none';
+    if (cf === 'grayscale') return 'grayscale(100%)';
+    if (cf === 'warm') return 'sepia(35%) saturate(135%) brightness(103%)';
+    if (cf === 'high_contrast') return 'contrast(138%) saturate(118%)';
+    if (cf === 'soft_fade') return 'brightness(108%) contrast(86%) saturate(78%)';
+    return 'none';
+  }
+
+  const SAFE_MORPH_SVG_D_RE = /^[0-9MmLlHhVvCcSsQqTtAaZz.,\s-]+$/;
+  function safeMorphSvgPaths(el: ExtSlideElement): Array<{ d: string; op: string }> {
+    return (el.svg_paths ?? [])
+      .filter((p) => typeof p?.d === 'string' && SAFE_MORPH_SVG_D_RE.test(p.d.trim()))
+      .map((p) => ({ d: p.d.trim(), op: p.op || 'add' }));
+  }
+
   function animateMorphElement(
     node: HTMLElement,
     params: {
@@ -1883,9 +1955,9 @@
       if (refEl.kind === 'text') {
         node.style.fontSize = `${Math.max(8, Math.round((refEl.font_size || 20) * scale))}px`;
         node.style.color = sanitizeCssColor(refEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'));
-        node.style.backgroundColor = sanitizeCssColor(refEl.bg_color, 'transparent');
-      } else if (refEl.kind === 'web_embed') {
-        node.style.backgroundColor = sanitizeCssColor(activeTheme.surface, '#1e293b');
+        node.style.backgroundColor = resolveMorphCloneBg(refEl);
+      } else if (refEl.kind === 'web_embed' || refEl.kind === 'media') {
+        node.style.backgroundColor = resolveMorphCloneBg(refEl);
       }
       if (refEl.shadow) {
         node.style.filter = 'drop-shadow(0 10px 18px rgba(0, 0, 0, 0.36))';
@@ -1911,15 +1983,23 @@
       const sy = (fromH / toH) * fFlipY;
       const fRot = f.rotation ?? 0;
       const tRot = shortestAngleTarget(fRot, t.rotation ?? 0);
+      const fromRad = `${Math.round((f.radius ?? 0) * scale)}px`;
+      const toRad = `${Math.round((t.radius ?? 0) * scale)}px`;
+      const fromBg = resolveMorphCloneBg(f);
+      const toBg = resolveMorphCloneBg(t);
 
       kf = [
         {
           transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) rotate(${fRot}deg) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
-          opacity: String(f.opacity ?? 1)
+          opacity: String(f.opacity ?? 1),
+          borderRadius: fromRad,
+          backgroundColor: fromBg
         },
         {
           transform: `translate3d(0px, 0px, 0) rotate(${tRot}deg) scale(${tFlipX}, ${tFlipY})`,
-          opacity: String(t.opacity ?? 1)
+          opacity: String(t.opacity ?? 1),
+          borderRadius: toRad,
+          backgroundColor: toBg
         }
       ];
 
@@ -5488,11 +5568,13 @@
 {#snippet renderMorphCloneBody(refEl: ExtSlideElement, stageW: number)}
   {@const mScale = Math.max(0.2, stageW / 960)}
   {#if refEl.kind === 'image' && refEl.filename}
+    {@const imgClip = resolveMorphImageClipPath(refEl, mScale)}
+    {@const imgFilter = resolveMorphImageFilter(refEl)}
     <img
       src={resolveImageAssetUrl(refEl as unknown as SlideElement)}
-      alt={refEl.filename}
+      alt={refEl.alt_text || refEl.filename}
       class="morph-img"
-      style="object-fit: {refEl.fit || 'contain'}; border-radius: {Math.round((refEl.radius ?? 0) * mScale)}px;"
+      style="object-fit: {refEl.fit || 'contain'}; border-radius: {Math.round((refEl.radius ?? 0) * mScale)}px;{imgClip ? ` clip-path: ${imgClip};` : ''}{imgFilter !== 'none' ? ` filter: ${imgFilter};` : ''}"
     />
   {:else if refEl.kind === 'shape'}
     {@const mIcon = getOfflineIcon(refEl.icon_id)}
@@ -5508,7 +5590,69 @@
         </svg>
       {:else}
       <svg class="morph-shape-svg" viewBox="0 0 200 120" preserveAspectRatio="none" shape-rendering="geometricPrecision">
-        {#if refEl.shape_kind === 'circle'}
+        {#if refEl.shape_kind === 'custom_svg'}
+          {@const mPaths = safeMorphSvgPaths(refEl)}
+          {@const mOp = refEl.merge_op || 'union'}
+          {#if mPaths.length > 0}
+            {#if mOp === 'combine'}
+              <path
+                data-morph-shape
+                d={mPaths.map((p) => p.d).join(' ')}
+                fill={sFill}
+                fill-rule="evenodd"
+                stroke={sStroke}
+                stroke-width={sSw}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
+              />
+            {:else if mOp === 'subtract' && mPaths.length >= 2}
+              <defs>
+                <mask id="morph_sub_{refEl.id}_{morphOverlay?.runId ?? 0}">
+                  <rect x="0" y="0" width="200" height="120" fill="#ffffff" />
+                  {#each mPaths.slice(1) as sp}
+                    <path d={sp.d} fill="#000000" />
+                  {/each}
+                </mask>
+              </defs>
+              <path
+                data-morph-shape
+                d={mPaths[0].d}
+                fill={sFill}
+                stroke={sStroke}
+                stroke-width={sSw}
+                mask="url(#morph_sub_{refEl.id}_{morphOverlay?.runId ?? 0})"
+                vector-effect="non-scaling-stroke"
+              />
+            {:else if mOp === 'intersect' && mPaths.length >= 2}
+              <defs>
+                <clipPath id="morph_int_{refEl.id}_{morphOverlay?.runId ?? 0}">
+                  <path d={mPaths[1].d} />
+                </clipPath>
+              </defs>
+              <path
+                data-morph-shape
+                d={mPaths[0].d}
+                fill={sFill}
+                stroke={sStroke}
+                stroke-width={sSw}
+                clip-path="url(#morph_int_{refEl.id}_{morphOverlay?.runId ?? 0})"
+                vector-effect="non-scaling-stroke"
+              />
+            {:else}
+              <path
+                data-morph-shape
+                d={mPaths.map((p) => p.d).join(' ')}
+                fill={sFill}
+                stroke={sStroke}
+                stroke-width={sSw}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
+              />
+            {/if}
+          {:else}
+            <rect data-morph-shape x="3" y="3" width="194" height="114" rx={sRad} ry={sRad} fill={sFill} stroke={sStroke} stroke-width={sSw} vector-effect="non-scaling-stroke" />
+          {/if}
+        {:else if refEl.shape_kind === 'circle'}
           <ellipse data-morph-shape cx="100" cy="60" rx="95" ry="55" fill={sFill} stroke={sStroke} stroke-width={sSw} vector-effect="non-scaling-stroke" />
         {:else if refEl.shape_kind === 'rect'}
           <rect data-morph-shape x="3" y="3" width="194" height="114" rx={refEl.radius ? sRad : 2} ry={refEl.radius ? sRad : 2} fill={sFill} stroke={sStroke} stroke-width={sSw} vector-effect="non-scaling-stroke" />
@@ -5573,6 +5717,21 @@
     </div>
   {:else if refEl.kind === 'web_embed'}
     <div class="morph-web-pill">🌐 {refEl.title || refEl.url}</div>
+  {:else if refEl.kind === 'media'}
+    <div class="morph-media-thumb" style="background: {sanitizeCssColor(activeTheme.surface, '#1e293b')}; color: {sanitizeCssColor(activeTheme.ink, '#f8fafc')};">
+      <span class="morph-media-ico">{refEl.media_kind === 'audio' ? '🎵' : '🎬'}</span>
+      <span class="morph-media-lbl">{refEl.title || (refEl.media_kind === 'audio' ? 'Audio' : 'Video')}</span>
+    </div>
+  {:else if refEl.role === 'equation'}
+    <div
+      class="morph-txt morph-equation"
+      style="
+        font-family: {sanitizeSlideFontFamily(refEl.font_family || 'Cambria Math, Georgia, serif')};
+        text-align: {refEl.align || 'center'};
+      "
+    >
+      {refEl.text || ''}
+    </div>
   {:else}
     <div
       class="morph-txt"
@@ -6360,42 +6519,44 @@
 
             <!-- Editor Preview GPU-Accelerated Morph Layer -->
             {#if morphOverlay && morphOverlay.target === 'editor'}
-              <div class="morph-stage-overlay" style={morphOverlay.bgStyle}>
-                <div
-                  class="morph-bg-from"
-                  style={morphOverlay.fromBgStyle}
-                  use:animateMorphBgCrossfade={{ runId: morphOverlay.runId, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing }}
-                ></div>
-                {#each morphOverlay.items as item (item.key)}
-                  {@const refEl = item.toEl ?? item.fromEl}
-                  {#if refEl}
-                    {@const needsTextCrossfade = Boolean(
-                      item.role === 'matched' &&
-                      item.fromEl &&
-                      item.toEl &&
-                      item.fromEl.kind === 'text' &&
-                      item.toEl.kind === 'text' &&
-                      ((item.fromEl.text || '') !== (item.toEl.text || '') || (item.fromEl.color || '') !== (item.toEl.color || ''))
-                    )}
-                    <div
-                      class="morph-clone"
-                      style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
-                      use:animateMorphElement={{ runId: morphOverlay.runId, item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: morphOverlay.stageWidth, stageHeight: morphOverlay.stageHeight }}
-                    >
-                      {#if needsTextCrossfade && item.fromEl && item.toEl}
-                        <div class="morph-xfade-layer" data-morph-from-layer style="color:{sanitizeCssColor(item.fromEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
-                          {@render renderMorphCloneBody(item.fromEl, morphOverlay.stageWidth)}
-                        </div>
-                        <div class="morph-xfade-layer" data-morph-to-layer style="color:{sanitizeCssColor(item.toEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
-                          {@render renderMorphCloneBody(item.toEl, morphOverlay.stageWidth)}
-                        </div>
-                      {:else}
-                        {@render renderMorphCloneBody(refEl, morphOverlay.stageWidth)}
-                      {/if}
-                    </div>
-                  {/if}
-                {/each}
-              </div>
+              {#key morphOverlay.runId}
+                <div class="morph-stage-overlay" style={morphOverlay.bgStyle}>
+                  <div
+                    class="morph-bg-from"
+                    style={morphOverlay.fromBgStyle}
+                    use:animateMorphBgCrossfade={{ runId: morphOverlay.runId, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing }}
+                  ></div>
+                  {#each morphOverlay.items as item (item.key)}
+                    {@const refEl = item.toEl ?? item.fromEl}
+                    {#if refEl}
+                      {@const needsTextCrossfade = Boolean(
+                        item.role === 'matched' &&
+                        item.fromEl &&
+                        item.toEl &&
+                        item.fromEl.kind === 'text' &&
+                        item.toEl.kind === 'text' &&
+                        ((item.fromEl.text || '') !== (item.toEl.text || '') || (item.fromEl.color || '') !== (item.toEl.color || ''))
+                      )}
+                      <div
+                        class="morph-clone"
+                        style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
+                        use:animateMorphElement={{ runId: morphOverlay.runId, item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: morphOverlay.stageWidth, stageHeight: morphOverlay.stageHeight }}
+                      >
+                        {#if needsTextCrossfade && item.fromEl && item.toEl}
+                          <div class="morph-xfade-layer" data-morph-from-layer style="color:{sanitizeCssColor(item.fromEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+                            {@render renderMorphCloneBody(item.fromEl, morphOverlay.stageWidth)}
+                          </div>
+                          <div class="morph-xfade-layer" data-morph-to-layer style="color:{sanitizeCssColor(item.toEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+                            {@render renderMorphCloneBody(item.toEl, morphOverlay.stageWidth)}
+                          </div>
+                        {:else}
+                          {@render renderMorphCloneBody(refEl, morphOverlay.stageWidth)}
+                        {/if}
+                      </div>
+                    {/if}
+                  {/each}
+                </div>
+              {/key}
             {/if}
           </div>
         </SlideRulers>
@@ -7747,45 +7908,47 @@
 
 <!-- Present Mode GPU Morph Overlay (aligned precisely over .pres-stage-wrap) -->
 {#if presenting && morphOverlay && morphOverlay.target === 'present' && presentStageRect}
-  <div
-    class="morph-stage-overlay is-present"
-    style="left:{presentStageRect.left}px; top:{presentStageRect.top}px; width:{presentStageRect.width}px; height:{presentStageRect.height}px; {morphOverlay.bgStyle}"
-  >
+  {#key morphOverlay.runId}
     <div
-      class="morph-bg-from"
-      style={morphOverlay.fromBgStyle}
-      use:animateMorphBgCrossfade={{ runId: morphOverlay.runId, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing }}
-    ></div>
-    {#each morphOverlay.items as item (item.key)}
-      {@const refEl = item.toEl ?? item.fromEl}
-      {#if refEl}
-        {@const needsTextCrossfade = Boolean(
-          item.role === 'matched' &&
-          item.fromEl &&
-          item.toEl &&
-          item.fromEl.kind === 'text' &&
-          item.toEl.kind === 'text' &&
-          ((item.fromEl.text || '') !== (item.toEl.text || '') || (item.fromEl.color || '') !== (item.toEl.color || ''))
-        )}
-        <div
-          class="morph-clone"
-          style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
-          use:animateMorphElement={{ runId: morphOverlay.runId, item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: presentStageRect.width, stageHeight: presentStageRect.height }}
-        >
-          {#if needsTextCrossfade && item.fromEl && item.toEl}
-            <div class="morph-xfade-layer" data-morph-from-layer style="color:{sanitizeCssColor(item.fromEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
-              {@render renderMorphCloneBody(item.fromEl, presentStageRect.width)}
-            </div>
-            <div class="morph-xfade-layer" data-morph-to-layer style="color:{sanitizeCssColor(item.toEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
-              {@render renderMorphCloneBody(item.toEl, presentStageRect.width)}
-            </div>
-          {:else}
-            {@render renderMorphCloneBody(refEl, presentStageRect.width)}
-          {/if}
-        </div>
-      {/if}
-    {/each}
-  </div>
+      class="morph-stage-overlay is-present"
+      style="left:{presentStageRect.left}px; top:{presentStageRect.top}px; width:{presentStageRect.width}px; height:{presentStageRect.height}px; {morphOverlay.bgStyle}"
+    >
+      <div
+        class="morph-bg-from"
+        style={morphOverlay.fromBgStyle}
+        use:animateMorphBgCrossfade={{ runId: morphOverlay.runId, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing }}
+      ></div>
+      {#each morphOverlay.items as item (item.key)}
+        {@const refEl = item.toEl ?? item.fromEl}
+        {#if refEl}
+          {@const needsTextCrossfade = Boolean(
+            item.role === 'matched' &&
+            item.fromEl &&
+            item.toEl &&
+            item.fromEl.kind === 'text' &&
+            item.toEl.kind === 'text' &&
+            ((item.fromEl.text || '') !== (item.toEl.text || '') || (item.fromEl.color || '') !== (item.toEl.color || ''))
+          )}
+          <div
+            class="morph-clone"
+            style="left:{refEl.x}%; top:{refEl.y}%; width:{refEl.w}%; height:{refEl.h}%; z-index:{refEl.z ?? 1};"
+            use:animateMorphElement={{ runId: morphOverlay.runId, item, durationMs: morphOverlay.durationMs, easing: morphOverlay.easing, stageWidth: presentStageRect.width, stageHeight: presentStageRect.height }}
+          >
+            {#if needsTextCrossfade && item.fromEl && item.toEl}
+              <div class="morph-xfade-layer" data-morph-from-layer style="color:{sanitizeCssColor(item.fromEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+                {@render renderMorphCloneBody(item.fromEl, presentStageRect.width)}
+              </div>
+              <div class="morph-xfade-layer" data-morph-to-layer style="color:{sanitizeCssColor(item.toEl.color, sanitizeCssColor(activeTheme.ink, '#f8fafc'))};">
+                {@render renderMorphCloneBody(item.toEl, presentStageRect.width)}
+              </div>
+            {:else}
+              {@render renderMorphCloneBody(refEl, presentStageRect.width)}
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    </div>
+  {/key}
 {/if}
 
 <!-- Present Mode Live Interactive Website Embeds (with Floating Full-Size Demo Toggle) -->
@@ -9000,16 +9163,42 @@
     overflow: hidden;
     line-height: 1.28;
   }
-  .morph-web-pill {
+  .morph-web-pill,
+  .morph-media-thumb {
     width: 100%;
     height: 100%;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 6px;
+    padding: 8px;
     font-size: 13px;
     font-weight: 600;
     border: 1.5px solid rgba(var(--accent-rgb), 0.45);
     border-radius: 8px;
+    box-sizing: border-box;
+    text-align: center;
+  }
+  .morph-media-ico {
+    font-size: 26px;
+    line-height: 1;
+  }
+  .morph-media-lbl {
+    font-size: 12px;
+    max-width: 92%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .morph-equation {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 12px;
+    border: 1px solid rgba(var(--accent-rgb), 0.35);
+    border-radius: 8px;
+    box-sizing: border-box;
   }
 
   /* Live Website Embed (`web_embed`) Editor & Present Mode */

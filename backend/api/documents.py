@@ -38,6 +38,7 @@ class DocumentCreateRequest(BaseModel):
     header_footer: dict[str, Any] | None = None
     sections: list[dict[str, Any]] | None = None
     styles: dict[str, Any] | None = None
+    watermark_text: str | None = Field(default=None, max_length=80)
 
 
 class DocumentUpdateRequest(BaseModel):
@@ -61,6 +62,7 @@ class DocumentUpdateRequest(BaseModel):
     header_footer: dict[str, Any] | None = None
     sections: list[dict[str, Any]] | None = None
     styles: dict[str, Any] | None = None
+    watermark_text: str | None = Field(default=None, max_length=80)
 
 
 class QuickFlashcardRequest(BaseModel):
