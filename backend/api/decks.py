@@ -29,7 +29,7 @@ DeckThemeSchema = Literal[
     "monochrome_noir",
     "gradient_prism",
 ]
-TransitionSchema = Literal["none", "fade", "slide", "zoom"]
+TransitionSchema = Literal["none", "fade", "slide", "wipe", "zoom", "morph"]
 
 
 class SlideBackgroundPayload(BaseModel):

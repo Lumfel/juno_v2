@@ -893,12 +893,16 @@ def test_word_phase4_ruler_tabs_style_sets_image_wrap_crop_and_captions_docx(tmp
     with Image.open(media_dir / media_fname) as orig_im:
         assert orig_im.size == (200, 100)
 
-    # Embedded cropped image in .docx should be 120x80 (cropped 20% left/right, 10% top/bottom)
-    assert len(parsed.inline_shapes) == 1
-    blip_rid = parsed.inline_shapes[0]._inline.graphic.graphicData.pic.blipFill.blip.embed
-    embedded_blob = parsed.part.related_parts[blip_rid].blob
-    with Image.open(io.BytesIO(embedded_blob)) as emb_im:
-        assert emb_im.size == (120, 80)
+    # Embedded cropped image in .docx (exported as wp:anchor for square_right wrap) should be 120x80
+    import zipfile as _zf
+    with _zf.ZipFile(io.BytesIO(r_docx.content), "r") as zf:
+        doc_xml_p4 = zf.read("word/document.xml").decode("utf-8")
+        assert "wp:anchor" in doc_xml_p4
+        assert "wp:wrapSquare" in doc_xml_p4
+        media_entries = [n for n in zf.namelist() if n.startswith("word/media/")]
+        assert len(media_entries) == 1
+        with Image.open(io.BytesIO(zf.read(media_entries[0]))) as emb_im:
+            assert emb_im.size == (120, 80)
 
     # Style Set propagated to H1 and H3 runs
     h1_p = next(p for p in parsed.paragraphs if "Styled Heading One" in p.text)
@@ -1113,4 +1117,103 @@ def test_word_phase9_storyboard_mention_span_sanitization(tmp_path: Path):
     assert 'title="Character: Aria"' in saved_html
     assert "onclick" not in saved_html.lower()
     assert "alert(1)" not in saved_html.lower()
+
+
+def test_word_phase6_wp_anchor_hf_logos_and_widgets_docx_export(tmp_path: Path):
+    """Phase 6: Floating wp:anchor wrap modes, rotation, alt text, H/F washout+behind logos, and widgets export well-formed OOXML."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+    from PIL import Image
+
+    media_dir = tmp_path / "media"
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "word_p6.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=media_dir,
+    )
+    client = TestClient(app)
+
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 80), color=(46, 117, 182)).save(buf, format="PNG")
+    r_m = client.post("/api/documents/media", files={"file": ("logo_fig.png", buf.getvalue(), "image/png")})
+    assert r_m.status_code == 201
+    media_url = r_m.json()["media"]["url"]
+
+    rich_html = (
+        f'<figure data-wrap="square_left" data-align="left"><img src="{media_url}" data-w-px="240" data-h-px="120" data-rot="30" alt="Floating Diagram" /></figure>'
+        f'<figure data-wrap="tight"><img src="{media_url}" alt="Tight Wrap" /></figure>'
+        f'<figure data-wrap="through"><img src="{media_url}" alt="Through Wrap" /></figure>'
+        f'<figure data-wrap="top_bottom"><img src="{media_url}" alt="Top Bottom Wrap" /></figure>'
+        f'<figure data-wrap="behind" data-x="40" data-y="18"><img src="{media_url}" alt="Behind Watermark" /></figure>'
+        f'<figure data-wrap="in_front" data-x="20" data-y="10"><img src="{media_url}" alt="In Front Overlay" /></figure>'
+        '<div class="doc-equation"><span class="eq-formula">a² + b² = c²</span></div>'
+        '<div class="doc-smartart sa-process" data-smartart="process"><div class="sa-node"><p><strong>Discover</strong></p></div></div>'
+        '<div class="juno-lof" data-juno-lof="true"><p><strong>List of Figures</strong></p><p>Figure 1: Floating Diagram</p></div>'
+        '<div class="doc-index" data-juno-index="true"><div class="doc-idx-head"><strong>Index</strong></div><p>A — Architecture</p></div>'
+        '<div class="doc-toa" data-juno-toa="true"><div class="doc-toa-head"><strong>Table of Authorities</strong></div><p>Cases — Roe v. Demo</p></div>'
+    )
+    r_c = client.post(
+        "/api/documents",
+        json={
+            "title": "Phase 6 Export Parity",
+            "content_html": rich_html,
+            "header_footer": {
+                "header_left": "Juno Corp",
+                "header_logo_url": media_url,
+                "header_logo_align": "left",
+                "header_logo_height_px": 36,
+                "header_logo_opacity": 0.6,
+                "header_logo_washout": True,
+                "header_logo_behind": True,
+                "footer_right": "Confidential",
+                "footer_logo_url": media_url,
+                "footer_logo_align": "right",
+                "footer_logo_height_px": 24,
+            },
+        },
+    )
+    assert r_c.status_code == 201
+    doc_id = r_c.json()["document"]["id"]
+
+    r_exp = client.get(f"/api/documents/{doc_id}/export?format=docx")
+    assert r_exp.status_code == 200
+    assert r_exp.content[:2] == b"PK"
+
+    with zipfile.ZipFile(io.BytesIO(r_exp.content), "r") as zf:
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        hdr_xml = zf.read("word/header1.xml").decode("utf-8")
+        ftr_xml = zf.read("word/footer1.xml").decode("utf-8")
+
+        # All 3 OOXML parts must parse cleanly as well-formed XML
+        ET.fromstring(doc_xml)
+        ET.fromstring(hdr_xml)
+        ET.fromstring(ftr_xml)
+
+        # Verify wp:anchor wrap modes, behindDoc, rotation (30*60000 = 1800000), and alt text descr
+        assert "wp:anchor" in doc_xml
+        assert "wp:wrapSquare" in doc_xml
+        assert "wp:wrapTight" in doc_xml
+        assert "wp:wrapThrough" in doc_xml
+        assert "wp:wrapTopAndBottom" in doc_xml
+        assert "wp:wrapNone" in doc_xml
+        assert 'behindDoc="1"' in doc_xml
+        assert 'rot="1800000"' in doc_xml
+        assert 'descr="Floating Diagram"' in doc_xml
+
+        # Verify Header & Footer drawings (<w:hdr> behind-text anchor + <w:ftr> drawing)
+        assert "w:drawing" in hdr_xml
+        assert "wp:anchor" in hdr_xml
+        assert 'behindDoc="1"' in hdr_xml
+        assert "w:drawing" in ftr_xml
+
+    parsed = DocxDocument(io.BytesIO(r_exp.content))
+    full_text = "\n".join(p.text for p in parsed.paragraphs)
+    assert "a² + b² = c²" in full_text
+    assert "Discover" in full_text
+    assert "List of Figures" in full_text
+    assert "Index" in full_text
+    assert "Table of Authorities" in full_text
+
 

@@ -40,7 +40,7 @@ VALID_SLIDE_LAYOUTS = (
 # Extended layout kinds supported by the Pro Studio (includes blank + kpi_metrics)
 ALL_SLIDE_LAYOUTS = VALID_SLIDE_LAYOUTS + ("blank", "kpi_metrics")
 
-VALID_TRANSITIONS = ("none", "fade", "slide", "zoom", "morph")
+VALID_TRANSITIONS = ("none", "fade", "slide", "wipe", "zoom", "morph")
 VALID_TRANSITION_EASINGS = (
     "cubic-bezier(0.22, 1, 0.36, 1)",
     "ease-in-out",
@@ -418,9 +418,9 @@ def _sanitize_web_embed_url(raw: str) -> str:
 
 
 def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
-    """Normalize a positioned freeform slide object (`text|image|shape|table|chart|web_embed|connector`)."""
+    """Normalize a positioned freeform slide object (`text|image|shape|table|chart|web_embed|connector|equation|media`)."""
     kind = str(raw.get("kind", "text")).strip().lower()
-    if kind not in ("text", "image", "shape", "table", "chart", "web_embed", "connector"):
+    if kind not in ("text", "image", "shape", "table", "chart", "web_embed", "connector", "equation", "media"):
         kind = "text"
 
     el_id = str(raw.get("id") or f"el_{index + 1}_{uuid.uuid4().hex[:6]}")
@@ -446,6 +446,15 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         "anim": str(raw.get("anim", "none")).lower() if str(raw.get("anim", "none")).lower() in VALID_ELEMENT_ANIMS else "none",
         "anim_order": int(_clamp(raw.get("anim_order"), 0, 20, 0)),
     }
+    raw_mp = raw.get("motion_path") or raw.get("motionPath")
+    if isinstance(raw_mp, dict):
+        mp_kind = str(raw_mp.get("kind") or "none").strip().lower()
+        if mp_kind in ("line", "arc", "loop"):
+            base["motion_path"] = {
+                "kind": mp_kind,
+                "dxPct": round(_clamp(raw_mp.get("dxPct"), -90.0, 90.0, 22.0), 1),
+                "dyPct": round(_clamp(raw_mp.get("dyPct"), -90.0, 90.0, -10.0), 1),
+            }
 
     if kind == "text":
         align = str(raw.get("align", "left")).lower()
@@ -543,6 +552,29 @@ def normalize_element(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
                 "rows": rows,
                 "header_row": bool(raw.get("header_row", True)),
                 "accent_color": _sanitize_css_color(raw.get("accent_color", "#FF7A3D"), "#FF7A3D"),
+            }
+        )
+    elif kind == "equation":
+        eq_text = str(raw.get("text") or raw.get("formula") or "").replace("\x00", "").strip()[:600]
+        base.update(
+            {
+                "text": eq_text,
+                "formula": eq_text,
+                "font_size": int(_clamp(raw.get("font_size"), 12, 72, 26)),
+                "color": _sanitize_css_color(raw.get("color", ""), ""),
+                "bg_color": _sanitize_css_color(raw.get("bg_color", ""), ""),
+            }
+        )
+    elif kind == "media":
+        mk = str(raw.get("media_kind") or "video").strip().lower()
+        base.update(
+            {
+                "media_kind": "audio" if mk == "audio" else "video",
+                "title": str(raw.get("title") or "Local Media").replace("\x00", "").strip()[:120],
+                "filename": _sanitize_asset_filename(str(raw.get("filename") or raw.get("ref") or "")),
+                "autoplay": bool(raw.get("autoplay", False)),
+                "loop": bool(raw.get("loop", False)),
+                "muted": bool(raw.get("muted", False)),
             }
         )
     elif kind == "chart":
@@ -1735,6 +1767,78 @@ class DecksService:
                         except Exception:
                             pass
 
+                elif kind == "equation":
+                    eq_str = str(el.get("text") or el.get("formula") or "").strip() or "E = mc²"
+                    eq_box = slide.shapes.add_shape(
+                        MSO_SHAPE.ROUNDED_RECTANGLE,
+                        Inches(left),
+                        Inches(top),
+                        Inches(width),
+                        Inches(height),
+                    )
+                    if rotation:
+                        eq_box.rotation = rotation
+                    eq_bg = str(el.get("bg_color") or "").strip()
+                    eq_box.fill.solid()
+                    eq_box.fill.fore_color.rgb = RGBColor(
+                        *_hex_to_rgb_tuple(eq_bg or theme["surface"], (17, 34, 66))
+                    )
+                    eq_box.line.color.rgb = default_accent_rgb
+                    eq_box.line.width = Pt(1.25)
+                    tf_eq = eq_box.text_frame
+                    tf_eq.word_wrap = True
+                    p_eq = tf_eq.paragraphs[0]
+                    p_eq.alignment = PP_ALIGN.CENTER
+                    r_eq = p_eq.add_run()
+                    r_eq.text = eq_str
+                    r_eq.font.name = "Cambria Math"
+                    r_eq.font.size = Pt(float(el.get("font_size", 26)))
+                    eq_col = str(el.get("color") or "").strip()
+                    r_eq.font.color.rgb = RGBColor(*_hex_to_rgb_tuple(eq_col, (248, 250, 252))) if eq_col else default_ink_rgb
+
+                elif kind == "media":
+                    m_kind = str(el.get("media_kind") or "video").upper()
+                    m_title = str(el.get("title") or "Local Media").strip()
+                    m_file = str(el.get("filename") or "").strip()
+                    m_flags = [f for f, on in (("autoplay", el.get("autoplay")), ("loop", el.get("loop")), ("muted", el.get("muted"))) if on]
+                    m_card = slide.shapes.add_shape(
+                        MSO_SHAPE.ROUNDED_RECTANGLE,
+                        Inches(left),
+                        Inches(top),
+                        Inches(width),
+                        Inches(height),
+                    )
+                    if rotation:
+                        m_card.rotation = rotation
+                    m_card.fill.solid()
+                    m_card.fill.fore_color.rgb = RGBColor(*_hex_to_rgb_tuple(theme["surface"], (17, 34, 66)))
+                    m_card.line.color.rgb = default_accent_rgb
+                    m_card.line.width = Pt(1.5)
+                    tf_m = m_card.text_frame
+                    tf_m.word_wrap = True
+                    pm0 = tf_m.paragraphs[0]
+                    pm0.alignment = PP_ALIGN.CENTER
+                    rm0 = pm0.add_run()
+                    rm0.text = f"LOCAL {m_kind}"
+                    rm0.font.size = Pt(10)
+                    rm0.font.bold = True
+                    rm0.font.color.rgb = default_accent_rgb
+                    pm1 = tf_m.add_paragraph()
+                    pm1.alignment = PP_ALIGN.CENTER
+                    rm1 = pm1.add_run()
+                    rm1.text = m_title
+                    rm1.font.size = Pt(16)
+                    rm1.font.bold = True
+                    rm1.font.color.rgb = default_ink_rgb
+                    if m_file or m_flags:
+                        pm2 = tf_m.add_paragraph()
+                        pm2.alignment = PP_ALIGN.CENTER
+                        rm2 = pm2.add_run()
+                        meta_parts = ([f"media/{m_file}"] if m_file else []) + ([" · ".join(m_flags)] if m_flags else [])
+                        rm2.text = " — ".join(meta_parts)
+                        rm2.font.size = Pt(11)
+                        rm2.font.color.rgb = default_muted_rgb
+
                 elif kind == "connector":
                     try:
                         from pptx.enum.shapes import MSO_CONNECTOR
@@ -1795,6 +1899,19 @@ class DecksService:
                             ln_el.append(parse_xml(f'<a:tailEnd {nsdecls("a")} type="triangle" w="med" len="med"/>'))
                         if bool(el.get("arrow_start", False)):
                             ln_el.append(parse_xml(f'<a:headEnd {nsdecls("a")} type="triangle" w="med" len="med"/>'))
+                    except Exception:
+                        pass
+
+                # Preserve optional motion_path metadata on the most recently added shape's cNvPr/@descr
+                mp_cfg = el.get("motion_path")
+                if isinstance(mp_cfg, dict) and mp_cfg.get("kind") in ("line", "arc", "loop") and len(slide.shapes) > 0:
+                    try:
+                        last_shp = slide.shapes[-1]
+                        c_nv = last_shp._element.find(".//{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")
+                        if c_nv is not None:
+                            prev_descr = (c_nv.get("descr") or "").strip()
+                            mp_tag = f"juno:motionPath={mp_cfg['kind']}:{mp_cfg.get('dxPct', 0)}:{mp_cfg.get('dyPct', 0)}"
+                            c_nv.set("descr", f"{prev_descr} {mp_tag}".strip() if prev_descr else mp_tag)
                     except Exception:
                         pass
 

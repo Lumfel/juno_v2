@@ -3640,6 +3640,44 @@
     });
   }
 
+  function insertWordArtOnSlide() {
+    addElementToSlide({
+      kind: 'text',
+      x: 14,
+      y: 26,
+      w: 72,
+      h: 20,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      text: 'Featured Title',
+      font_family: 'Georgia',
+      font_size: 46,
+      bold: true,
+      italic: false,
+      underline: false,
+      align: 'center',
+      color: activeTheme.accent,
+      shadow: true,
+      bullets: false
+    });
+    onNotify('Inserted WordArt headline.');
+  }
+
+  function selectAllSlideElements() {
+    if (!activeSlide) return;
+    const ids = (activeSlide.elements || []).map((el) => el.id);
+    if (ids.length === 0) return;
+    selectedElIds = ids;
+    selectedElId = ids[0];
+    onNotify(`Selected ${ids.length} element${ids.length === 1 ? '' : 's'}.`);
+  }
+
+  function fitSlideToWindow() {
+    sorterMode = false;
+    stageZoom = 100;
+  }
+
   function insertShape(shapeKind: ShapeKind) {
     const fillHex = shapeKind === 'star' ? '#F59E0B' : shapeKind === 'arrow' ? activeTheme.accent : activeTheme.surface;
     addElementToSlide({
@@ -6027,6 +6065,9 @@
       {showGuides}
       {showRulers}
       {notesExpanded}
+      {sorterMode}
+      {stageZoom}
+      {focusMode}
       {aspectRatio}
       {hasEyeDropper}
       {themePreset}
@@ -6047,6 +6088,7 @@
       onExportHandoutToWord={exportHandoutToWord}
       onToggleAddSlideMenu={toggleAddSlideMenu}
       onDuplicateSlide={duplicateActiveSlide}
+      onAddSection={() => activeSlide && addSectionAtSlide(activeSlide.id)}
       onApplyLayout={applyLayoutToActiveSlide}
       onUndo={handleUndo}
       onRedo={handleRedo}
@@ -6056,12 +6098,14 @@
         const ids = selectedElIds.length > 0 ? selectedElIds : selectedElId ? [selectedElId] : [];
         duplicateElementIds(ids);
       }}
+      onSelectAll={selectAllSlideElements}
       onFormatPainter={toggleFormatPainter}
       onFlipH={() => selectedEl && handleUpdateElement(selectedEl.id, { flip_h: !selectedEl.flip_h }, true)}
       onFlipV={() => selectedEl && handleUpdateElement(selectedEl.id, { flip_v: !selectedEl.flip_v }, true)}
       onUpdateEl={(patch) => {
         if (selectedEl) handleUpdateElement(selectedEl.id, patch, true);
       }}
+      onResetImage={resetSelectedImage}
       onUpdateAnim={(patch) => {
         if (selectedEl) updateElementAnim(selectedEl.id, patch);
       }}
@@ -6071,16 +6115,24 @@
       onArrange={arrangeSelected}
       onToggleSnap={() => {
         snapToGrid = !snapToGrid;
-        onNotify(snapToGrid ? 'Snap-to-grid enabled (2% grid + center).' : 'Snap-to-grid disabled.');
+        onNotify(snapToGrid ? 'Gridlines & snap-to-grid enabled.' : 'Gridlines & snap-to-grid disabled.');
       }}
       onToggleGuides={() => (showGuides = !showGuides)}
       onToggleRulers={() => (showRulers = !showRulers)}
       onToggleNotes={() => (notesExpanded = !notesExpanded)}
+      onToggleSorter={(enabled) => (sorterMode = enabled)}
+      onSetStageZoom={(z) => (stageZoom = Math.max(50, Math.min(150, z)))}
+      onFitToWindow={fitSlideToWindow}
+      onToggleFocusMode={() => (focusMode = !focusMode)}
+      onOpenFormatBackground={() => openInspectorTab('format')}
+      onOpenProofread={() => openInspectorTab('grammar')}
+      onOpenComment={() => (notesExpanded = true)}
       onOpenCrop={() => {
         if (selectedEl?.kind === 'image' && selectedEl.filename) showCropModal = true;
       }}
       onDeleteEl={deleteSelectedElement}
       onInsertTextBox={() => insertTextBox()}
+      onInsertWordArt={insertWordArtOnSlide}
       onInsertShape={insertShape}
       {connectorTool}
       onSelectConnectorTool={(style) => {

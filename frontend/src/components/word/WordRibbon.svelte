@@ -106,6 +106,12 @@
     hasSelectedTrackedChange?: boolean;
     dialect: DialectCode;
     showRuler: boolean;
+    showGridlines?: boolean;
+    docViewMode?: 'print' | 'web' | 'draft';
+    immersiveReaderOpen?: boolean;
+    splitViewOpen?: boolean;
+    zoom?: number;
+    citationStyle?: 'APA' | 'MLA' | 'Chicago' | 'IEEE';
     viewLayout: 'single' | 'side_by_side';
     focusMode: boolean;
     leftSidebarOpen: boolean;
@@ -135,6 +141,7 @@
     onOpenFindReplace: () => void;
     onOpenGoToPage: () => void;
     onOpenTablePicker: (e: MouseEvent) => void;
+    onInsertQuickTable?: (preset: 'calendar' | 'comparison' | 'pricing' | 'matrix') => void;
     onTableStyle: (s: 'minimal' | 'striped' | 'executive') => void;
     onTableRowAdd: () => void;
     onTableColAdd: () => void;
@@ -150,15 +157,22 @@
     onUploadImage: () => void;
     onOpenGallery: () => void;
     onOpenShapeBar: () => void;
+    onOpenSmartArtBar?: () => void;
     onOpenChartBar: () => void;
+    onInsertCanvasSnapshot?: () => void;
     onOpenEquationBar: () => void;
     onOpenCodeBar?: () => void;
     onOpenIconPicker?: () => void;
     onOpenQuickInsert?: () => void;
+    onOpenQuickPartsBar?: () => void;
+    onOpenWordArtBar?: () => void;
     onToggleDropCap: () => void;
+    onDropCapMode?: (mode: 'dropped' | 'margin' | 'none') => void;
+    onInsertSignatureLine?: () => void;
     onOpenBookmarkBar: () => void;
     onOpenCrossRefBar: () => void;
     onOpenCoverPageBar: () => void;
+    onInsertBlankPage?: () => void;
     onOpenDateTimeBar: () => void;
     onInsertTextBox: () => void;
     onToggleFormattingMarks: () => void;
@@ -193,12 +207,26 @@
     onEditHeader?: () => void;
     onEditFooter?: () => void;
     onInsertToc: () => void;
+    onInsertTocTemplate?: (tpl: 'classic' | 'modern' | 'minimal') => void;
+    onSetTocLevel?: (lvl: 'h1' | 'h2' | 'h3' | 'none') => void;
     onRefreshToc?: () => void;
     onInsertCaption?: () => void;
     onInsertListOfFigures?: () => void;
+    onRefreshListOfFigures?: () => void;
     onOpenFootnote: () => void;
     onOpenEndnote: () => void;
+    onNavigateFootnote?: (dir: 'prev' | 'next') => void;
+    onShowNotes?: () => void;
     onOpenCitations: () => void;
+    onOpenManageSources?: () => void;
+    onCitationStyleChange?: (style: 'APA' | 'MLA' | 'Chicago' | 'IEEE') => void;
+    onInsertBibliography?: () => void;
+    onMarkIndexEntry?: () => void;
+    onInsertIndex?: () => void;
+    onUpdateIndex?: () => void;
+    onMarkAuthority?: (cat: 'Cases' | 'Statutes' | 'Rules') => void;
+    onInsertToa?: () => void;
+    onUpdateToa?: () => void;
     onDialect: (d: DialectCode) => void;
     onRunProofread: () => void;
     onToggleTrackChanges: () => void;
@@ -214,6 +242,12 @@
     onReadAloud?: () => void;
     onAskAi: () => void;
     onToggleRuler: () => void;
+    onToggleGridlines?: () => void;
+    onDocViewMode?: (mode: 'print' | 'web' | 'draft') => void;
+    onToggleImmersiveReader?: () => void;
+    onZoomPreset?: (preset: '100' | 'one_page' | 'multi_page' | 'page_width') => void;
+    onZoomChange?: (z: number) => void;
+    onToggleSplitView?: () => void;
     onViewLayout: (v: 'single' | 'side_by_side') => void;
     onToggleFocus: () => void;
     onToggleLeftSidebar: () => void;
@@ -283,6 +317,12 @@
     hasSelectedTrackedChange = false,
     dialect,
     showRuler,
+    showGridlines = false,
+    docViewMode = 'print',
+    immersiveReaderOpen = false,
+    splitViewOpen = false,
+    zoom = 100,
+    citationStyle = 'APA',
     viewLayout,
     focusMode,
     leftSidebarOpen,
@@ -312,6 +352,7 @@
     onOpenFindReplace,
     onOpenGoToPage,
     onOpenTablePicker,
+    onInsertQuickTable,
     onTableStyle,
     onTableRowAdd,
     onTableColAdd,
@@ -327,15 +368,22 @@
     onUploadImage,
     onOpenGallery,
     onOpenShapeBar,
+    onOpenSmartArtBar,
     onOpenChartBar,
+    onInsertCanvasSnapshot,
     onOpenEquationBar,
     onOpenCodeBar,
     onOpenIconPicker,
     onOpenQuickInsert,
+    onOpenQuickPartsBar,
+    onOpenWordArtBar,
     onToggleDropCap,
+    onDropCapMode,
+    onInsertSignatureLine,
     onOpenBookmarkBar,
     onOpenCrossRefBar,
     onOpenCoverPageBar,
+    onInsertBlankPage,
     onOpenDateTimeBar,
     onInsertTextBox,
     onToggleFormattingMarks,
@@ -370,12 +418,26 @@
     onEditHeader,
     onEditFooter,
     onInsertToc,
+    onInsertTocTemplate,
+    onSetTocLevel,
     onRefreshToc,
     onInsertCaption,
     onInsertListOfFigures,
+    onRefreshListOfFigures,
     onOpenFootnote,
     onOpenEndnote,
+    onNavigateFootnote,
+    onShowNotes,
     onOpenCitations,
+    onOpenManageSources,
+    onCitationStyleChange,
+    onInsertBibliography,
+    onMarkIndexEntry,
+    onInsertIndex,
+    onUpdateIndex,
+    onMarkAuthority,
+    onInsertToa,
+    onUpdateToa,
     onDialect,
     onRunProofread,
     onToggleTrackChanges,
@@ -391,6 +453,12 @@
     onReadAloud,
     onAskAi,
     onToggleRuler,
+    onToggleGridlines,
+    onDocViewMode,
+    onToggleImmersiveReader,
+    onZoomPreset,
+    onZoomChange,
+    onToggleSplitView,
     onViewLayout,
     onToggleFocus,
     onToggleLeftSidebar,
@@ -798,81 +866,229 @@
   {:else if effectiveTab === 'insert'}
     <GlassRibbonGroup label="Pages" priority={2} order={0}>
       <div class="gr-rows">
-        <button type="button" class="gr-btn" onclick={onOpenCoverPageBar} title="Insert Cover Page preset">Cover Page ▾</button>
-        <button type="button" class="gr-btn" onclick={onInsertPageBreak} title="Insert manual page break (Ctrl+Enter)">Page Break</button>
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenCoverPageBar} title="Cover Page presets" aria-label="Cover Page presets">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="4" y="3" width="12" height="14" rx="1.5" /><path d="M6.5 6.5h7M6.5 9.5h5M6.5 13.5h7" /></svg>
+          </button>
+          {#if onInsertBlankPage}
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertBlankPage} title="Insert Blank Page" aria-label="Insert Blank Page">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M5 3h7l3 3v11H5zM12 3v3h3" /></svg>
+            </button>
+          {/if}
+          <button type="button" class="gr-btn gr-ic" onclick={onInsertPageBreak} title="Page Break (Ctrl+Enter)" aria-label="Insert Page Break">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M5 3h10v4H5zM5 13h10v4H5zM3 10h3M8.5 10h3M14 10h3" /></svg>
+          </button>
+        </div>
+        <div class="gr-row">
+          {#if onInsertSectionBreak}
+            <select
+              class="gr-sel ins-sel"
+              aria-label="Insert Section Break"
+              title="Insert Section Break (Next Page or Continuous)"
+              onchange={(e) => {
+                const s = e.currentTarget as HTMLSelectElement;
+                const v = s.value as '' | 'next_page' | 'continuous';
+                s.value = '';
+                if (v) onInsertSectionBreak(v);
+              }}
+            >
+              <option value="">Section ▾</option>
+              <option value="next_page">Next Page</option>
+              <option value="continuous">Continuous</option>
+            </select>
+          {/if}
+        </div>
       </div>
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Tables & Media" priority={1} order={1}>
-      <button type="button" class="gr-btn gr-split" onclick={onOpenTablePicker} title="Insert table">
+    <GlassRibbonGroup label="Tables" priority={1} order={1}>
+      <button type="button" class="gr-btn gr-split" onclick={onOpenTablePicker} title="Insert table (hover grid picker)" aria-label="Insert Table">
         <svg class="gr-svg-lg" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5" /><path d="M3 8h14M3 12h14M8 4v12M12.5 4v12" /></svg>
         <span>Table</span>
       </button>
-      <button type="button" class="gr-btn gr-split" onclick={onUploadImage} title="Upload local picture">
-        <svg class="gr-svg-lg" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5" /><circle cx="7.5" cy="8" r="1.2" /><path d="M4 14.5l3.8-4 3 2.8 2.2-2.2 3 3.4" /></svg>
-        <span>Picture</span>
-      </button>
-      <div class="gr-rows">
-        <button type="button" class="gr-btn" onclick={onOpenGallery} title="Insert from Juno Gallery">Juno Gallery</button>
-        <button type="button" class="gr-btn" onclick={onInsertTextBox} title="Insert Floating Text Box">Text Box</button>
-      </div>
+      {#if onInsertQuickTable}
+        <div class="gr-rows">
+          <select
+            class="gr-sel ins-sel"
+            aria-label="Quick Tables"
+            title="Insert Quick Table template"
+            onchange={(e) => {
+              const s = e.currentTarget as HTMLSelectElement;
+              const v = s.value as '' | 'calendar' | 'comparison' | 'pricing' | 'matrix';
+              s.value = '';
+              if (v) onInsertQuickTable(v);
+            }}
+          >
+            <option value="">Quick ▾</option>
+            <option value="calendar">Calendar</option>
+            <option value="comparison">Comparison</option>
+            <option value="pricing">Pricing Table</option>
+            <option value="matrix">2×2 Matrix</option>
+          </select>
+        </div>
+      {/if}
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Illustrations" priority={2} order={2}>
+    <GlassRibbonGroup label="Illustrations" priority={1} order={2}>
       <div class="gr-rows">
         <div class="gr-row">
-          <button type="button" class="gr-btn" onclick={onOpenShapeBar} title="Insert SVG vector shape">Shape ▾</button>
+          <button type="button" class="gr-btn gr-ic" onclick={onUploadImage} title="Insert Picture from Disk" aria-label="Insert Picture from Disk">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5" /><circle cx="7.5" cy="8" r="1.2" /><path d="M4 14.5l3.8-4 3 2.8 2.2-2.2 3 3.4" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenGallery} title="Insert from Juno Gallery" aria-label="Insert from Juno Gallery">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="3.5" width="6" height="6" rx="1" /><rect x="11" y="3.5" width="6" height="6" rx="1" /><rect x="3" y="11" width="6" height="5.5" rx="1" /><rect x="11" y="11" width="6" height="5.5" rx="1" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenShapeBar} title="Shapes (Rect, Rounded, Circle, Arrow, Callout, Line)" aria-label="Insert Shape">
+            <svg class="gr-svg" viewBox="0 0 20 20"><circle cx="7.5" cy="8" r="3.5" /><rect x="9.5" y="9.5" width="7" height="6.5" rx="1.2" /></svg>
+          </button>
           {#if onOpenIconPicker}
-            <button type="button" class="gr-btn" onclick={onOpenIconPicker} title="Insert crisp offline SVG icon">Icon</button>
+            <button type="button" class="gr-btn gr-ic" onclick={onOpenIconPicker} title="Icons (offline SVG icon picker)" aria-label="Insert Icon">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M10 3.2l2.1 4.3 4.7.7-3.4 3.3.8 4.7-4.2-2.2-4.2 2.2.8-4.7L3.2 8.2l4.7-.7z" /></svg>
+            </button>
           {/if}
-          <button type="button" class="gr-btn" onclick={onOpenChartBar} title="Insert inline chart">Chart ▾</button>
         </div>
         <div class="gr-row">
-          <button type="button" class="gr-btn" onclick={onOpenEquationBar} title="Insert equation block">Equation</button>
-          {#if onOpenCodeBar}
-            <button type="button" class="gr-btn" onclick={onOpenCodeBar} title="Insert monospace Code Block">&lt;/&gt; Code</button>
+          {#if onOpenSmartArtBar}
+            <button type="button" class="gr-btn gr-ic" onclick={onOpenSmartArtBar} title="SmartArt (Process, Cycle, Hierarchy, List)" aria-label="Insert SmartArt">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="7" width="4.5" height="6" rx="1" /><rect x="12.5" y="3.5" width="4.5" height="5" rx="1" /><rect x="12.5" y="11.5" width="4.5" height="5" rx="1" /><path d="M7.5 10h2.5V6h2.5M10 10v4h2.5" /></svg>
+            </button>
           {/if}
-          <button type="button" class="gr-btn" onclick={onToggleDropCap} title="Toggle Drop Cap">Drop Cap</button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenChartBar} title="Chart (Bar, Line, Pie)" aria-label="Insert Chart">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3.5 16.5h13M5.5 16.5v-5M10 16.5v-9M14.5 16.5v-7" /></svg>
+          </button>
+          {#if onInsertCanvasSnapshot}
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertCanvasSnapshot} title="Canvas Snapshot (offline visual summary card)" aria-label="Insert Canvas Snapshot">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="5.5" width="14" height="10.5" rx="1.8" /><path d="M7 5.5l1.2-2h3.6l1.2 2" /><circle cx="10" cy="10.8" r="2.6" /></svg>
+            </button>
+          {/if}
+          {#if onOpenCodeBar}
+            <button type="button" class="gr-btn gr-ic" onclick={onOpenCodeBar} title="Code Block" aria-label="Insert Code Block">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M7 6.5L3.5 10 7 13.5M13 6.5L16.5 10 13 13.5M11.2 4.5l-2.4 11" /></svg>
+            </button>
+          {/if}
         </div>
       </div>
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Header & Footer" priority={3} order={3}>
+    <GlassRibbonGroup label="Links" priority={3} order={3}>
+      <div class="gr-rows">
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenLink} title="Insert Link (Ctrl+K)" aria-label="Insert Link">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M8.5 11.5l3-3M7 13a3 3 0 0 1 0-4.2l1.8-1.8a3 3 0 0 1 4.2 4.2M13 7a3 3 0 0 1 0 4.2L11.2 13a3 3 0 0 1-4.2-4.2" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenBookmarkBar} title="Bookmark" aria-label="Insert Bookmark">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M6 4h8v12l-4-2.8L6 16z" /></svg>
+          </button>
+        </div>
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenCrossRefBar} title="Cross-reference" aria-label="Insert Cross-reference">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M5 15L15 5M9 5h6v6M4 7.5h4.5M4 11h3" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenComment} title="New Comment" aria-label="New Comment">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 2.5v-2.5H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5z" /></svg>
+          </button>
+        </div>
+      </div>
+    </GlassRibbonGroup>
+
+    <GlassRibbonGroup label="Header & Footer" priority={2} order={4}>
       <div class="gr-rows">
         <div class="gr-row">
           {#if onEditHeader}
-            <button type="button" class="gr-btn" onclick={onEditHeader} title="Edit page Header (or double-click top margin)">Header</button>
+            <button type="button" class="gr-btn gr-ic" onclick={onEditHeader} title="Edit Header (supports logos & dynamic fields)" aria-label="Edit Header">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="4" y="3" width="12" height="14" rx="1.5" /><path d="M4 7h12M6.5 5h7" /></svg>
+            </button>
           {/if}
           {#if onEditFooter}
-            <button type="button" class="gr-btn" onclick={onEditFooter} title="Edit page Footer (or double-click bottom margin)">Footer</button>
+            <button type="button" class="gr-btn gr-ic" onclick={onEditFooter} title="Edit Footer (supports logos & dynamic fields)" aria-label="Edit Footer">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="4" y="3" width="12" height="14" rx="1.5" /><path d="M4 13h12M6.5 15h7" /></svg>
+            </button>
           {/if}
         </div>
         <div class="gr-row">
-          <button type="button" class="gr-btn" class:active={showPageNumbers} onclick={onTogglePageNumbers} title="Toggle Page Numbers">Page #</button>
-          <button type="button" class="gr-btn" onclick={onOpenDateTimeBar} title="Insert Date & Time">Date &amp; Time</button>
+          <button type="button" class="gr-btn gr-ic" class:active={showPageNumbers} onclick={onTogglePageNumbers} title="Toggle Page Numbers" aria-label="Toggle Page Numbers">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M7.5 4.5l-1 11M13.5 4.5l-1 11M4.5 8h11M4 12.5h11" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={onInsertRule} title="Insert Horizontal Divider" aria-label="Insert Horizontal Divider">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3.5 10h13" /></svg>
+          </button>
         </div>
       </div>
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Links & More" priority={4} order={4}>
+    <GlassRibbonGroup label="Text" priority={3} order={5}>
       <div class="gr-rows">
         <div class="gr-row">
-          <button type="button" class="gr-btn gr-ic" onclick={onOpenLink} title="Insert hyperlink (Ctrl+K)" aria-label="Insert hyperlink">
-            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M8.5 11.5l3-3M7 13a3 3 0 0 1 0-4.2l1.8-1.8a3 3 0 0 1 4.2 4.2M13 7a3 3 0 0 1 0 4.2L11.2 13a3 3 0 0 1-4.2-4.2" /></svg>
+          <button type="button" class="gr-btn gr-ic" onclick={onInsertTextBox} title="Floating Text Box (glass callout)" aria-label="Insert Text Box">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3.5" y="4" width="13" height="12" rx="1.5" /><path d="M7 8h6M10 8v5" /></svg>
           </button>
-          <button type="button" class="gr-btn gr-ic" onclick={onOpenBookmarkBar} title="Insert or jump to internal Bookmark" aria-label="Bookmarks">
-            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M6 4h8v12l-4-2.8L6 16z" /></svg>
+          {#if onOpenQuickPartsBar}
+            <button type="button" class="gr-btn gr-ic" onclick={onOpenQuickPartsBar} title="Quick Parts (Author, Title, Date, Custom Snippets)" aria-label="Quick Parts">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3.5" y="4" width="5.5" height="5.5" rx="1" /><rect x="11" y="4" width="5.5" height="5.5" rx="1" /><rect x="3.5" y="11" width="13" height="5" rx="1" /></svg>
+            </button>
+          {/if}
+          {#if onOpenWordArtBar}
+            <button type="button" class="gr-btn gr-ic" onclick={onOpenWordArtBar} title="WordArt styled heading presets" aria-label="Insert WordArt">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M5 15.5L10 4.5l5 11M6.8 11.8h6.4" /></svg>
+            </button>
+          {/if}
+          {#if onInsertSignatureLine}
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertSignatureLine} title="Insert Signature Line" aria-label="Insert Signature Line">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3.5 15.5h13M5 12.5c1.5-2.5 2.5-4.5 3.5-2s2 1.5 3.5-1.5 1.8 1 3 1" /></svg>
+            </button>
+          {/if}
+        </div>
+        <div class="gr-row">
+          {#if onDropCapMode}
+            <select
+              class="gr-sel ins-sel"
+              aria-label="Drop Cap style"
+              title="Drop Cap (Dropped, In Margin, or None)"
+              onchange={(e) => {
+                const s = e.currentTarget as HTMLSelectElement;
+                const v = s.value as '' | 'dropped' | 'margin' | 'none';
+                s.value = '';
+                if (v) onDropCapMode(v);
+              }}
+            >
+              <option value="">Drop Cap ▾</option>
+              <option value="dropped">Dropped</option>
+              <option value="margin">In Margin</option>
+              <option value="none">Remove</option>
+            </select>
+          {:else}
+            <button type="button" class="gr-btn gr-ic" onclick={onToggleDropCap} title="Toggle Drop Cap" aria-label="Toggle Drop Cap">
+              <span class="glyph-txt">A</span>
+            </button>
+          {/if}
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenDateTimeBar} title="Insert Date & Time" aria-label="Insert Date and Time">
+            <svg class="gr-svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" /><path d="M10 6.5V10l2.5 1.8" /></svg>
           </button>
-          <button type="button" class="gr-btn gr-ic" onclick={onInsertChecklist} title="Insert checklist" aria-label="Insert checklist">
+          <button type="button" class="gr-btn gr-ic" onclick={onInsertChecklist} title="Insert Checklist" aria-label="Insert Checklist">
             <svg class="gr-svg" viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" rx="2" /><path d="M7 10l2 2 4-4" /></svg>
           </button>
         </div>
+      </div>
+    </GlassRibbonGroup>
+
+    <GlassRibbonGroup label="Symbols" priority={4} order={6}>
+      <div class="gr-rows">
         <div class="gr-row">
-          <button type="button" class="gr-btn gr-ic" onclick={onInsertCallout} title="Insert callout box" aria-label="Insert callout">❝</button>
-          <button type="button" class="gr-btn gr-ic" onclick={onInsertRule} title="Insert horizontal divider" aria-label="Insert divider">—</button>
-          <button type="button" class="gr-btn gr-ic" onclick={onOpenSymbols} title="Insert symbol" aria-label="Insert symbol">Ω</button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenEquationBar} title="Insert Equation (offline math / LaTeX renderer)" aria-label="Insert Equation">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M14.5 5H6l4.5 5L6 15h8.5" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenSymbols} title="Insert Symbol (Greek, Math, Currency, Arrows)" aria-label="Insert Symbol">
+            <span class="glyph-txt">Ω</span>
+          </button>
+        </div>
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" onclick={onInsertCallout} title="Insert Callout Box" aria-label="Insert Callout">
+            <span class="glyph-txt">❝</span>
+          </button>
           {#if onOpenQuickInsert}
-            <button type="button" class="gr-btn gr-ic" onclick={onOpenQuickInsert} title="Quick Insert palette (Ctrl+/)" aria-label="Quick Insert">/</button>
+            <button type="button" class="gr-btn gr-ic" onclick={onOpenQuickInsert} title="Quick Insert Palette (Ctrl+/)" aria-label="Quick Insert Palette">
+              <span class="glyph-txt">/</span>
+            </button>
           {/if}
         </div>
       </div>
@@ -1104,52 +1320,206 @@
 
   {:else if effectiveTab === 'references'}
     <GlassRibbonGroup label="Table of Contents" priority={1} order={0}>
-      <button type="button" class="gr-btn gr-split" onclick={onInsertToc} title="Insert Auto Table of Contents from H1/H2/H3 headings">
-        <svg class="gr-svg-lg" viewBox="0 0 20 20"><path d="M3.5 5h9M15 5h1.5M5.5 10h7M15 10h1.5M5.5 15h7M15 15h1.5" /></svg>
-        <span>TOC</span>
-      </button>
-      {#if onRefreshToc}
-        <button type="button" class="gr-btn" onclick={onRefreshToc} title="Refresh existing Table of Contents">↻ Refresh</button>
-      {/if}
+      <div class="gr-rows">
+        <div class="gr-row">
+          {#if onInsertTocTemplate}
+            <select
+              class="gr-sel ins-sel"
+              aria-label="Insert Table of Contents template"
+              title="Insert Table of Contents (3 templates)"
+              onchange={(e) => {
+                const s = e.currentTarget as HTMLSelectElement;
+                const v = s.value as '' | 'classic' | 'modern' | 'minimal';
+                s.value = '';
+                if (v) onInsertTocTemplate(v);
+              }}
+            >
+              <option value="">TOC ▾</option>
+              <option value="classic">Classic TOC</option>
+              <option value="modern">Modern TOC</option>
+              <option value="minimal">Minimal TOC</option>
+            </select>
+          {:else}
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertToc} title="Insert Auto Table of Contents" aria-label="Insert Table of Contents">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3.5 5h9M15 5h1.5M5.5 10h7M15 10h1.5M5.5 15h7M15 15h1.5" /></svg>
+            </button>
+          {/if}
+          {#if onRefreshToc}
+            <button type="button" class="gr-btn gr-ic" onclick={onRefreshToc} title="Update Table of Contents" aria-label="Update Table of Contents">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M15.5 9.5a5.5 5.5 0 1 1-1.6-3.9M15.5 4.2v3.8h-3.8" /></svg>
+            </button>
+          {/if}
+        </div>
+        <div class="gr-row">
+          {#if onSetTocLevel}
+            <select
+              class="gr-sel ins-sel"
+              aria-label="Add text to TOC level"
+              title="Set paragraph Table of Contents level"
+              onchange={(e) => {
+                const s = e.currentTarget as HTMLSelectElement;
+                const v = s.value as '' | 'h1' | 'h2' | 'h3' | 'none';
+                s.value = '';
+                if (v) onSetTocLevel(v);
+              }}
+            >
+              <option value="">Level ▾</option>
+              <option value="h1">Level 1</option>
+              <option value="h2">Level 2</option>
+              <option value="h3">Level 3</option>
+              <option value="none">Do Not Show</option>
+            </select>
+          {/if}
+        </div>
+      </div>
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Captions & Notes" priority={2} order={1}>
+    <GlassRibbonGroup label="Footnotes" priority={1} order={1}>
+      <div class="gr-rows">
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenFootnote} title="Insert Footnote" aria-label="Insert Footnote">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4.5 15.5L8 5.5l3.5 10M5.7 12h4.6M14.5 5.5v5.5M13.5 6.8l1-1.3" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenEndnote} title="Insert Endnote (Roman numeral)" aria-label="Insert Endnote">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4.5 15.5L8 5.5l3.5 10M5.7 12h4.6M15 6.8v4.2M15 4.8h.1" /></svg>
+          </button>
+        </div>
+        <div class="gr-row">
+          {#if onNavigateFootnote}
+            <button type="button" class="gr-btn gr-ic" onclick={() => onNavigateFootnote('prev')} title="Previous Footnote" aria-label="Previous Footnote">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M12.5 5.5L7.5 10l5 4.5" /></svg>
+            </button>
+            <button type="button" class="gr-btn gr-ic" onclick={() => onNavigateFootnote('next')} title="Next Footnote" aria-label="Next Footnote">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M7.5 5.5l5 4.5-5 4.5" /></svg>
+            </button>
+          {/if}
+          {#if onShowNotes}
+            <button type="button" class="gr-btn gr-ic" onclick={onShowNotes} title="Show Notes (toggle between body marker and notes)" aria-label="Show Notes">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="4" y="3.5" width="12" height="13" rx="1.5" /><path d="M4 12.5h12M7 14.5h6" /></svg>
+            </button>
+          {/if}
+        </div>
+      </div>
+    </GlassRibbonGroup>
+
+    <GlassRibbonGroup label="Citations" priority={2} order={2}>
+      <div class="gr-rows">
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenCitations} title="Insert Citation" aria-label="Insert Citation">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4.5 10.5c0-3 1.5-5 4-5.5v2c-1.2.4-1.8 1.3-1.8 2.5H8.5v4.5H4.5zM11.5 10.5c0-3 1.5-5 4-5.5v2c-1.2.4-1.8 1.3-1.8 2.5h1.8v4.5h-4z" /></svg>
+          </button>
+          {#if onOpenManageSources}
+            <button type="button" class="gr-btn gr-ic" onclick={onOpenManageSources} title="Manage Sources (local per-document source list)" aria-label="Manage Sources">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="4" y="3.5" width="12" height="13" rx="1.5" /><path d="M7 7h6M7 10h6M7 13h4" /></svg>
+            </button>
+          {/if}
+          {#if onInsertBibliography}
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertBibliography} title="Insert or Update Bibliography" aria-label="Insert Bibliography">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M5 4h10v12H5zM7.5 4v12M10 7.5h3M10 10.5h3" /></svg>
+            </button>
+          {/if}
+        </div>
+        <div class="gr-row">
+          <select
+            class="gr-sel ins-sel"
+            value={citationStyle}
+            onchange={(e) => onCitationStyleChange?.((e.currentTarget as HTMLSelectElement).value as 'APA' | 'MLA' | 'Chicago' | 'IEEE')}
+            title="Citation Style (APA, MLA, Chicago, IEEE)"
+            aria-label="Citation Style"
+          >
+            <option value="APA">APA</option>
+            <option value="MLA">MLA</option>
+            <option value="Chicago">Chicago</option>
+            <option value="IEEE">IEEE</option>
+          </select>
+        </div>
+      </div>
+    </GlassRibbonGroup>
+
+    <GlassRibbonGroup label="Captions" priority={2} order={3}>
       <div class="gr-rows">
         <div class="gr-row">
           {#if onInsertCaption}
-            <button type="button" class="gr-btn" onclick={onInsertCaption} title="Insert auto-numbered Figure or Table caption">+ Caption</button>
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertCaption} title="Insert Caption (Figure / Table)" aria-label="Insert Caption">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3.5" y="4" width="13" height="8.5" rx="1.2" /><path d="M5.5 15.5h9" /></svg>
+            </button>
           {/if}
           {#if onInsertListOfFigures}
-            <button type="button" class="gr-btn" onclick={onInsertListOfFigures} title="Insert clickable List of Figures / Tables">List of Figures</button>
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertListOfFigures} title="Insert Table of Figures / Tables" aria-label="Insert Table of Figures">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="4" height="3.5" rx=".8" /><path d="M9.5 6.2h7M3.5 11.5h13M3.5 15h10" /></svg>
+            </button>
           {/if}
         </div>
         <div class="gr-row">
-          <button type="button" class="gr-btn" onclick={onOpenFootnote} title="Insert footnote">Footnote</button>
-          <button type="button" class="gr-btn" onclick={onOpenEndnote} title="Insert endnote (Roman numeral)">Endnote</button>
+          {#if onRefreshListOfFigures}
+            <button type="button" class="gr-btn gr-ic" onclick={onRefreshListOfFigures} title="Update Table of Figures" aria-label="Update Table of Figures">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M15.5 9.5a5.5 5.5 0 1 1-1.6-3.9M15.5 4.2v3.8h-3.8" /></svg>
+            </button>
+          {/if}
+          <button type="button" class="gr-btn gr-ic" onclick={onOpenCrossRefBar} title="Cross-reference (Headings, Figures, Tables, Bookmarks)" aria-label="Cross-reference">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M5 15L15 5M9 5h6v6M4 7.5h4.5M4 11h3" /></svg>
+          </button>
         </div>
       </div>
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Citations & Links" priority={3} order={2}>
+    <GlassRibbonGroup label="Index" priority={3} order={4}>
       <div class="gr-rows">
         <div class="gr-row">
-          <button type="button" class="gr-btn" onclick={onOpenCitations} title="Offline APA / MLA / IEEE Citations & Bibliography">Citations</button>
-          <button type="button" class="gr-btn" onclick={onOpenBookmarkBar} title="Insert or jump to internal Bookmark">Bookmark</button>
+          {#if onMarkIndexEntry}
+            <button type="button" class="gr-btn gr-ic" onclick={onMarkIndexEntry} title="Mark Entry (tag selected text for A–Z Index)" aria-label="Mark Index Entry">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4 5h6l5.5 5.5-5 5L5 10V5z" /><circle cx="7.5" cy="8.5" r="1" /></svg>
+            </button>
+          {/if}
+          {#if onInsertIndex}
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertIndex} title="Insert Alphabetical A–Z Index" aria-label="Insert Index">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4 14l2.5-8L9 14M4.8 11.5h3.4M12 6h4.5l-4.5 8h4.5" /></svg>
+            </button>
+          {/if}
         </div>
         <div class="gr-row">
-          <button type="button" class="gr-btn" onclick={onOpenCrossRefBar} title="Insert jumpable Cross-Reference">Cross-Ref</button>
+          {#if onUpdateIndex}
+            <button type="button" class="gr-btn gr-ic" onclick={onUpdateIndex} title="Update Index" aria-label="Update Index">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M15.5 9.5a5.5 5.5 0 1 1-1.6-3.9M15.5 4.2v3.8h-3.8" /></svg>
+            </button>
+          {/if}
         </div>
       </div>
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Running Text" priority={4} order={3}>
+    <GlassRibbonGroup label="Authorities" priority={4} order={5}>
       <div class="gr-rows">
         <div class="gr-row">
-          <input type="text" class="gr-inp wm-inp" value={headerText} oninput={(e) => onHeaderText((e.currentTarget as HTMLInputElement).value)} placeholder="Header…" title="Running page header" aria-label="Running header" />
-          <button type="button" class="gr-btn gr-ic" class:active={showPageNumbers} onclick={onTogglePageNumbers} title="Toggle per-page numbers" aria-label="Toggle page numbers">#</button>
+          {#if onMarkAuthority}
+            <select
+              class="gr-sel ins-sel"
+              aria-label="Mark Legal Citation"
+              title="Mark selected text as Table of Authorities citation"
+              onchange={(e) => {
+                const s = e.currentTarget as HTMLSelectElement;
+                const v = s.value as '' | 'Cases' | 'Statutes' | 'Rules';
+                s.value = '';
+                if (v) onMarkAuthority(v);
+              }}
+            >
+              <option value="">Mark ▾</option>
+              <option value="Cases">Case</option>
+              <option value="Statutes">Statute</option>
+              <option value="Rules">Rule</option>
+            </select>
+          {/if}
         </div>
         <div class="gr-row">
-          <input type="text" class="gr-inp wm-inp" value={footerText} oninput={(e) => onFooterText((e.currentTarget as HTMLInputElement).value)} placeholder="Footer…" title="Running page footer" aria-label="Running footer" />
+          {#if onInsertToa}
+            <button type="button" class="gr-btn gr-ic" onclick={onInsertToa} title="Insert Table of Authorities" aria-label="Insert Table of Authorities">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M10 3.5v13M5 6.5h10M4 11l1.8-4.5L7.6 11zM12.4 11l1.8-4.5L16 11zM7 16.5h6" /></svg>
+            </button>
+          {/if}
+          {#if onUpdateToa}
+            <button type="button" class="gr-btn gr-ic" onclick={onUpdateToa} title="Update Table of Authorities" aria-label="Update Table of Authorities">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M15.5 9.5a5.5 5.5 0 1 1-1.6-3.9M15.5 4.2v3.8h-3.8" /></svg>
+            </button>
+          {/if}
         </div>
       </div>
     </GlassRibbonGroup>
@@ -1554,33 +1924,149 @@
     </GlassRibbonGroup>
 
   {:else}
-    <!-- View -->
-    <GlassRibbonGroup label="Document Views" priority={1} order={0}>
+    <!-- View (5 clean minimalist GlassRibbonGroup panels) -->
+    <GlassRibbonGroup label="Views" priority={1} order={0}>
       <div class="gr-rows">
         <div class="gr-row">
-          {#if onToggleOutlineView}
-            <button type="button" class="gr-btn" class:active={outlineViewOpen} onclick={onToggleOutlineView} title="Outline View — drag-reorder chapters">Outline</button>
-          {/if}
-          <button type="button" class="gr-btn" class:active={readMode} onclick={onToggleReadMode} title="Distraction-free Read Mode">Read Mode</button>
+          <button type="button" class="gr-btn gr-ic" class:active={readMode} onclick={onToggleReadMode} title="Read Mode (distraction-free paged reader)" aria-label="Read Mode">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3 5.5c2.2-.8 4.8-.8 7 .5 2.2-1.3 4.8-1.3 7-.5v9.5c-2.2-.8-4.8-.8-7 .5-2.2-1.3-4.8-1.3-7-.5zM10 6v9.5" /></svg>
+          </button>
+          <button
+            type="button"
+            class="gr-btn gr-ic"
+            class:active={!readMode && !outlineViewOpen && docViewMode === 'print'}
+            onclick={() => onDocViewMode?.('print')}
+            title="Print Layout (paginated sheets)"
+            aria-label="Print Layout"
+          >
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="4.5" y="3" width="11" height="14" rx="1.5" /><path d="M7 7h6M7 10h6M7 13h4" /></svg>
+          </button>
+          <button
+            type="button"
+            class="gr-btn gr-ic"
+            class:active={!readMode && !outlineViewOpen && docViewMode === 'web'}
+            onclick={() => onDocViewMode?.('web')}
+            title="Web Layout (fluid full-width canvas)"
+            aria-label="Web Layout"
+          >
+            <svg class="gr-svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" /><path d="M3.5 10h13M10 3.5c2 2 2 11 0 13M10 3.5c-2 2-2 11 0 13" /></svg>
+          </button>
         </div>
         <div class="gr-row">
-          <button type="button" class="gr-btn" class:active={viewLayout === 'single'} onclick={() => onViewLayout('single')} title="Print Layout (Single Page)">Single Page</button>
-          <button type="button" class="gr-btn" class:active={viewLayout === 'side_by_side'} onclick={() => onViewLayout('side_by_side')} title="Side-by-Side 2-Page Spread">Side-by-Side</button>
-          <button type="button" class="gr-btn gr-ic" class:active={focusMode} onclick={onToggleFocus} title="Focus Mode" aria-label="Focus Mode">
-            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3.5 7V3.5H7M13 3.5h3.5V7M16.5 13v3.5H13M7 16.5H3.5V13" /></svg>
+          {#if onToggleOutlineView}
+            <button type="button" class="gr-btn gr-ic" class:active={outlineViewOpen} onclick={onToggleOutlineView} title="Outline View (collapse & drag-reorder chapters)" aria-label="Outline View">
+              <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4 5.5h12M7 10h9M10 14.5h6M4 10h.1M7 14.5h.1" /></svg>
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="gr-btn gr-ic"
+            class:active={!readMode && !outlineViewOpen && docViewMode === 'draft'}
+            onclick={() => onDocViewMode?.('draft')}
+            title="Draft View (continuous flow without page gaps)"
+            aria-label="Draft View"
+          >
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M4 5h12M4 8.5h12M4 12h10M4 15.5h8" /></svg>
           </button>
         </div>
       </div>
     </GlassRibbonGroup>
 
-    <GlassRibbonGroup label="Show" priority={2} order={1}>
+    <GlassRibbonGroup label="Immersive" priority={2} order={1}>
       <div class="gr-rows">
         <div class="gr-row">
-          <button type="button" class="gr-btn" class:active={showRuler} onclick={onToggleRuler} title="Toggle Horizontal & Vertical Rulers">Rulers</button>
-          <button type="button" class="gr-btn" class:active={leftSidebarOpen} onclick={onToggleLeftSidebar} title="Toggle Documents & Outline Pane">Navigation</button>
+          <button type="button" class="gr-btn gr-ic" class:active={focusMode} onclick={onToggleFocus} title="Focus Mode (hide sidebars & ribbon; Esc exits)" aria-label="Focus Mode">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3.5 7V3.5H7M13 3.5h3.5V7M16.5 13v3.5H13M7 16.5H3.5V13" /></svg>
+          </button>
+          {#if onToggleImmersiveReader}
+            <button
+              type="button"
+              class="gr-btn gr-ic"
+              class:active={immersiveReaderOpen}
+              onclick={onToggleImmersiveReader}
+              title="Immersive Reader (line-focus mask, adjustable spacing & offline Read Aloud)"
+              aria-label="Immersive Reader"
+            >
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="4.5" width="14" height="11" rx="1.8" /><path d="M5.5 10h9M6.5 7.5h7M6.5 12.5h5" /></svg>
+            </button>
+          {/if}
+        </div>
+      </div>
+    </GlassRibbonGroup>
+
+    <GlassRibbonGroup label="Page Flow" priority={2} order={2}>
+      <div class="gr-rows">
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" class:active={viewLayout === 'single'} onclick={() => onViewLayout('single')} title="Vertical page flow" aria-label="Vertical Page Flow">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="6" y="3" width="8" height="6" rx="1" /><rect x="6" y="11" width="8" height="6" rx="1" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" class:active={viewLayout === 'side_by_side'} onclick={() => onViewLayout('side_by_side')} title="Side to Side (2-page horizontal spread)" aria-label="Side to Side Page Flow">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="4.5" width="6" height="11" rx="1" /><rect x="11" y="4.5" width="6" height="11" rx="1" /></svg>
+          </button>
+        </div>
+      </div>
+    </GlassRibbonGroup>
+
+    <GlassRibbonGroup label="Show" priority={3} order={3}>
+      <div class="gr-rows">
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" class:active={showRuler} onclick={onToggleRuler} title="Toggle Rulers" aria-label="Toggle Rulers">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="7" width="14" height="6" rx="1" /><path d="M6.5 7v2.5M10 7v3.5M13.5 7v2.5" /></svg>
+          </button>
+          {#if onToggleGridlines}
+            <button type="button" class="gr-btn gr-ic" class:active={showGridlines} onclick={onToggleGridlines} title="Toggle Gridlines overlay" aria-label="Toggle Gridlines">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3.5" y="3.5" width="13" height="13" rx="1" /><path d="M3.5 8h13M3.5 12h13M8 3.5v13M12 3.5v13" /></svg>
+            </button>
+          {/if}
         </div>
         <div class="gr-row">
-          <button type="button" class="gr-btn" class:active={rightInspectorOpen} onclick={onToggleRightInspector} title="Toggle Proofing & Inspector Drawer">Inspector</button>
+          <button type="button" class="gr-btn gr-ic" class:active={leftSidebarOpen} onclick={onToggleLeftSidebar} title="Toggle Navigation Pane (Docs & Outline)" aria-label="Toggle Navigation Pane">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5" /><path d="M7.5 4v12" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" class:active={rightInspectorOpen} onclick={onToggleRightInspector} title="Toggle Inspector Drawer" aria-label="Toggle Inspector">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5" /><path d="M12.5 4v12" /></svg>
+          </button>
+        </div>
+      </div>
+    </GlassRibbonGroup>
+
+    <GlassRibbonGroup label="Zoom & Window" priority={3} order={4}>
+      <div class="gr-rows">
+        <div class="gr-row">
+          <select
+            class="gr-sel ins-sel"
+            value={String(zoom)}
+            onchange={(e) => onZoomChange?.(Number((e.currentTarget as HTMLSelectElement).value) || 100)}
+            title="Zoom level"
+            aria-label="Zoom level"
+          >
+            <option value="50">50%</option>
+            <option value="75">75%</option>
+            <option value="90">90%</option>
+            <option value="100">100%</option>
+            <option value="125">125%</option>
+            <option value="150">150%</option>
+            <option value="200">200%</option>
+          </select>
+          <button type="button" class="gr-btn gr-ic" onclick={() => onZoomPreset?.('100')} title="Zoom to 100%" aria-label="100 percent zoom">
+            <span class="glyph-txt" style="font-size:10px;">100</span>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={() => onZoomPreset?.('one_page')} title="Fit One Page" aria-label="Fit One Page">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="6" y="3.5" width="8" height="13" rx="1.2" /></svg>
+          </button>
+        </div>
+        <div class="gr-row">
+          <button type="button" class="gr-btn gr-ic" onclick={() => onZoomPreset?.('multi_page')} title="Multiple Pages" aria-label="Multiple Pages">
+            <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="5.5" height="11" rx="1" /><rect x="11" y="4.5" width="5.5" height="11" rx="1" /></svg>
+          </button>
+          <button type="button" class="gr-btn gr-ic" onclick={() => onZoomPreset?.('page_width')} title="Fit Page Width" aria-label="Fit Page Width">
+            <svg class="gr-svg" viewBox="0 0 20 20"><path d="M3.5 10h13M6 7.5L3.5 10 6 12.5M14 7.5l2.5 2.5-2.5 2.5" /></svg>
+          </button>
+          {#if onToggleSplitView}
+            <button type="button" class="gr-btn gr-ic" class:active={splitViewOpen} onclick={onToggleSplitView} title="Split Window (independent top/bottom scroll)" aria-label="Split Window">
+              <svg class="gr-svg" viewBox="0 0 20 20"><rect x="3.5" y="3.5" width="13" height="13" rx="1.5" /><path d="M3.5 10h13" /></svg>
+            </button>
+          {/if}
         </div>
       </div>
     </GlassRibbonGroup>
@@ -1768,5 +2254,10 @@
   }
   .pic-swatch.sw-border .pic-sw-box {
     border: 2px solid var(--ink);
+  }
+  .ins-sel {
+    max-width: 86px;
+    padding: 2px 5px;
+    font-size: 10.5px;
   }
 </style>

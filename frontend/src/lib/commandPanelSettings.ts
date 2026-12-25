@@ -34,7 +34,9 @@ export const DEFAULT_COMMAND_PANEL_SETTINGS: CommandPanelSettings = {
   liquidThemeFlow: true
 };
 
-const SETTINGS_STORAGE_KEY = 'juno_command_panel_settings_v1';
+export const COMMAND_PANEL_SETTINGS_STORAGE_KEY = 'juno_command_panel_settings_v1';
+export const COMMAND_PANEL_SETTINGS_EVENT = 'juno-cmd-settings-changed';
+const SETTINGS_STORAGE_KEY = COMMAND_PANEL_SETTINGS_STORAGE_KEY;
 
 export function clampTileGap(val: unknown): number {
   const n = Number(val);
@@ -74,9 +76,15 @@ export function loadCommandPanelSettings(): CommandPanelSettings {
 
 export function saveCommandPanelSettings(settings: CommandPanelSettings): void {
   if (typeof window === 'undefined') return;
+  const normalized = normalizeCommandPanelSettings(settings);
   try {
-    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalizeCommandPanelSettings(settings)));
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // Ignore storage quota errors cleanly
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(COMMAND_PANEL_SETTINGS_EVENT, { detail: normalized }));
+  } catch {
+    // Ignore event dispatch errors in restricted environments
   }
 }

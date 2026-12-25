@@ -351,11 +351,45 @@
   let showBookmarkBar = $state(false);
   let bookmarkDraftName = $state('');
   let showShapeBar = $state(false);
-  let shapeKind = $state<'rect' | 'rounded' | 'arrow' | 'line' | 'callout'>('rounded');
+  let shapeKind = $state<'rect' | 'rounded' | 'circle' | 'arrow' | 'line' | 'callout'>('rounded');
   let shapeLabel = $state('Process Step');
   let shapeColor = $state('#2E75B6');
+  let showSmartArtBar = $state(false);
+  let smartArtKind = $state<'process' | 'cycle' | 'hierarchy' | 'list'>('process');
+  let smartArtItems = $state('Discover, Design, Build, Launch');
+  let showQuickPartsBar = $state(false);
+  let quickPartCustomTitle = $state('');
+  let quickPartCustomText = $state('');
+  interface CustomQuickPart {
+    id: string;
+    title: string;
+    text: string;
+  }
+  const QUICK_PARTS_KEY = 'juno_word_quick_parts_v1';
+  let savedQuickParts = $state<CustomQuickPart[]>(
+    (() => {
+      if (typeof window === 'undefined') return [];
+      try {
+        const raw = window.localStorage.getItem(QUICK_PARTS_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.slice(0, 24) : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+  let showWordArtBar = $state(false);
+  let wordArtText = $state('Featured Headline');
+  let wordArtPreset = $state<'editorial' | 'gradient' | 'outline' | 'glass'>('editorial');
+  let symbolCategory = $state<'greek' | 'math' | 'currency' | 'arrows'>('greek');
+  const SYMBOL_GROUPS: Record<'greek' | 'math' | 'currency' | 'arrows', string[]> = {
+    greek: ['α', 'β', 'γ', 'δ', 'ε', 'θ', 'λ', 'μ', 'π', 'ρ', 'σ', 'τ', 'φ', 'ω', 'Δ', 'Θ', 'Λ', 'Π', 'Σ', 'Ω'],
+    math: ['±', '×', '÷', '≠', '≈', '≤', '≥', '∞', '√', '∑', '∏', '∫', '∂', '∇', '∈', '∉', '⊂', '∪', '∩', '°'],
+    currency: ['$', '€', '£', '¥', '₱', '₩', '₹', '¢', '¤', '₿', '©', '®', '™', '§', '¶', '†', '‡', '•', '—', '…'],
+    arrows: ['←', '→', '↑', '↓', '↔', '↕', '⇐', '⇒', '⇔', '↗', '↘', '↙', '↖', '↺', '↻', '↵', '⇥', '★', '✦', '✓']
+  };
   let showChartBar = $state(false);
-  let chartType = $state<'bar' | 'line'>('bar');
+  let chartType = $state<'bar' | 'line' | 'pie'>('bar');
   let chartTitle = $state('Quarterly Metrics');
   let chartRows = $state<Array<{ label: string; value: number }>>([
     { label: 'Q1', value: 42 },
@@ -398,8 +432,22 @@
     title: string;
     source: string;
   }
-  let citationStyle = $state<'APA' | 'MLA' | 'IEEE'>('APA');
+  let citationStyle = $state<'APA' | 'MLA' | 'Chicago' | 'IEEE'>('APA');
   let citations = $state<CitationEntry[]>([]);
+  let showManageSourcesModal = $state(false);
+  let activeFootnoteCursor = $state(-1);
+  let lastNoteJumpMarker = $state<HTMLElement | null>(null);
+  let docViewMode = $state<'print' | 'web' | 'draft'>('print');
+  let showGridlines = $state(false);
+  let immersiveReaderOpen = $state(false);
+  let immersiveLineFocus = $state<'off' | '1' | '3'>('1');
+  let immersiveSpacing = $state<'normal' | 'wide' | 'extra'>('wide');
+  let immersiveFontPx = $state(20);
+  let immersiveTheme = $state<'sepia' | 'light' | 'dark'>('sepia');
+  let immersiveBandY = $state(46);
+  let immersiveHtmlSnapshot = $state('');
+  let splitViewOpen = $state(false);
+  let splitHtmlSnapshot = $state('');
   let citAuthor = $state('');
   let citYear = $state('2026');
   let citTitle = $state('');
@@ -3030,14 +3078,274 @@
     return `<div class="juno-toc-head"><strong>Table of Contents</strong> <a class="juno-toc-refresh" href="#toc-refresh">↻ Refresh</a></div>${itemsHtml}`;
   }
 
-  function insertTableOfContents() {
+  function insertTableOfContents(tpl: 'classic' | 'modern' | 'minimal' = 'classic') {
     refreshOutlineAndCounts();
     if (outlineItems.length === 0) {
       onNotify('Add Heading 1, 2, or 3 titles first to build a Table of Contents.');
       return;
     }
-    insertHtmlAtCaret(`<div class="juno-toc" data-juno-toc="true">${buildTocBodyHtml()}</div><p><br></p>`);
-    onNotify(`Inserted Auto TOC (${outlineItems.length} headings).`);
+    insertHtmlAtCaret(
+      `<div class="juno-toc toc-${tpl}" data-juno-toc="true" data-toc-tpl="${tpl}">${buildTocBodyHtml()}</div><p><br></p>`
+    );
+    onNotify(`Inserted ${tpl} Table of Contents (${outlineItems.length} headings).`);
+  }
+
+  function setParagraphTocLevel(lvl: 'h1' | 'h2' | 'h3' | 'none') {
+    if (!editorEl) return;
+    restoreSavedSelection();
+    if (lvl === 'none') {
+      execFormat('formatBlock', 'P');
+    } else {
+      execFormat('formatBlock', lvl.toUpperCase());
+    }
+    refreshOutlineAndCounts();
+    scheduleSave();
+  }
+
+  function navigateFootnote(dir: 'prev' | 'next') {
+    if (!editorEl) return;
+    const markers = Array.from(editorEl.querySelectorAll<HTMLElement>('sup.doc-fn, sup.doc-en'));
+    if (markers.length === 0) {
+      onNotify('No footnotes or endnotes in this document.');
+      return;
+    }
+    const delta = dir === 'next' ? 1 : -1;
+    const nextIdx =
+      activeFootnoteCursor < 0
+        ? dir === 'next'
+          ? 0
+          : markers.length - 1
+        : (activeFootnoteCursor + delta + markers.length) % markers.length;
+    activeFootnoteCursor = nextIdx;
+    const target = markers[nextIdx];
+    lastNoteJumpMarker = target;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.classList.remove('juno-heading-flash');
+    void target.offsetWidth;
+    target.classList.add('juno-heading-flash');
+    setTimeout(() => target.classList.remove('juno-heading-flash'), 1600);
+  }
+
+  function showNotesToggle() {
+    if (!editorEl) return;
+    const notesBlock = paperStageEl?.querySelector<HTMLElement>('.paper-footnotes');
+    const markers = Array.from(editorEl.querySelectorAll<HTMLElement>('sup.doc-fn, sup.doc-en'));
+    if (!notesBlock && markers.length === 0) {
+      onNotify('No footnotes or endnotes to show yet.');
+      return;
+    }
+    if (notesBlock) {
+      const nr = notesBlock.getBoundingClientRect();
+      const inView = nr.top >= 40 && nr.top <= window.innerHeight - 60;
+      if (inView && (lastNoteJumpMarker || markers[0])) {
+        const back = lastNoteJumpMarker && editorEl.contains(lastNoteJumpMarker) ? lastNoteJumpMarker : markers[0];
+        back.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        back.classList.add('juno-heading-flash');
+        setTimeout(() => back.classList.remove('juno-heading-flash'), 1600);
+        return;
+      }
+      if (!lastNoteJumpMarker && markers[0]) lastNoteJumpMarker = markers[0];
+      notesBlock.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      notesBlock.classList.add('juno-heading-flash');
+      setTimeout(() => notesBlock.classList.remove('juno-heading-flash'), 1600);
+    }
+  }
+
+  function markIndexEntry() {
+    if (!editorEl) return;
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    const raw = (sel?.toString() || '').trim();
+    if (!raw) {
+      onNotify('Select a word or phrase first to mark as an Index Entry.');
+      return;
+    }
+    const clean = raw.slice(0, 80);
+    insertHtmlAtCaret(
+      `<span class="doc-index-mark" data-index-entry="${escapeHtml(clean)}" title="Index Entry: ${escapeHtml(clean)}">${escapeHtml(clean)}</span>`
+    );
+    onNotify(`Marked "${clean}" as Index Entry.`);
+  }
+
+  function buildIndexHtml(): string | null {
+    if (!editorEl) return null;
+    const marks = Array.from(editorEl.querySelectorAll<HTMLElement>('[data-index-entry]'));
+    if (marks.length === 0) return null;
+    const seen = new Map<string, string>();
+    for (const m of marks) {
+      const entry = (m.getAttribute('data-index-entry') || m.textContent || '').trim();
+      if (!entry) continue;
+      const key = entry.toLowerCase();
+      if (!seen.has(key)) seen.set(key, entry);
+    }
+    const sorted = Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+    const groups = new Map<string, string[]>();
+    for (const item of sorted) {
+      const ch = item[0]?.toUpperCase() || '#';
+      const letter = /[A-Z]/.test(ch) ? ch : '#';
+      const arr = groups.get(letter) || [];
+      arr.push(item);
+      groups.set(letter, arr);
+    }
+    const sections = Array.from(groups.entries())
+      .map(
+        ([letter, items]) =>
+          `<div class="doc-idx-group"><p class="doc-idx-letter"><strong>${escapeHtml(letter)}</strong></p>` +
+          items.map((it) => `<p class="doc-idx-item">${escapeHtml(it)}</p>`).join('') +
+          `</div>`
+      )
+      .join('');
+    return `<div class="doc-idx-head"><strong>Index</strong></div><div class="doc-idx-cols">${sections}</div>`;
+  }
+
+  function insertIndexBlock() {
+    const inner = buildIndexHtml();
+    if (!inner) {
+      onNotify('Mark at least one Index Entry first.');
+      return;
+    }
+    insertHtmlAtCaret(`<div class="doc-index" data-juno-index="true">${inner}</div><p><br></p>`);
+    onNotify('Inserted Alphabetical Index.');
+  }
+
+  function updateIndexBlock() {
+    if (!editorEl) return;
+    const inner = buildIndexHtml();
+    if (!inner) {
+      onNotify('No marked Index Entries found.');
+      return;
+    }
+    const existing = Array.from(editorEl.querySelectorAll<HTMLElement>('.doc-index, [data-juno-index="true"]'));
+    if (existing.length === 0) {
+      insertIndexBlock();
+      return;
+    }
+    for (const el of existing) el.innerHTML = inner;
+    scheduleSave();
+    onNotify('Updated Alphabetical Index.');
+  }
+
+  function markAuthorityCitation(category: 'Cases' | 'Statutes' | 'Rules') {
+    if (!editorEl) return;
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    const raw = (sel?.toString() || '').trim();
+    if (!raw) {
+      onNotify(`Select citation text first to mark under ${category}.`);
+      return;
+    }
+    const clean = raw.slice(0, 120);
+    insertHtmlAtCaret(
+      `<span class="doc-toa-mark" data-toa-cat="${category}" data-toa-cite="${escapeHtml(clean)}" title="Authority (${category}): ${escapeHtml(clean)}">${escapeHtml(clean)}</span>`
+    );
+    onNotify(`Marked "${clean}" under ${category}.`);
+  }
+
+  function buildToaHtml(): string | null {
+    if (!editorEl) return null;
+    const marks = Array.from(editorEl.querySelectorAll<HTMLElement>('[data-toa-cite]'));
+    if (marks.length === 0) return null;
+    const cats: Array<'Cases' | 'Statutes' | 'Rules'> = ['Cases', 'Statutes', 'Rules'];
+    const byCat: Record<string, string[]> = { Cases: [], Statutes: [], Rules: [] };
+    const seen = new Set<string>();
+    for (const m of marks) {
+      const cat = m.getAttribute('data-toa-cat') || 'Cases';
+      const cite = (m.getAttribute('data-toa-cite') || m.textContent || '').trim();
+      if (!cite) continue;
+      const key = `${cat}::${cite.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!byCat[cat]) byCat[cat] = [];
+      byCat[cat].push(cite);
+    }
+    const blocks = cats
+      .filter((c) => byCat[c] && byCat[c].length > 0)
+      .map((c) => {
+        const items = byCat[c]
+          .sort((a, b) => a.localeCompare(b))
+          .map((it) => `<p class="doc-toa-item">${escapeHtml(it)}</p>`)
+          .join('');
+        return `<div class="doc-toa-cat"><p class="doc-toa-cat-h"><strong>${c}</strong></p>${items}</div>`;
+      })
+      .join('');
+    if (!blocks) return null;
+    return `<div class="doc-toa-head"><strong>Table of Authorities</strong></div>${blocks}`;
+  }
+
+  function insertToaBlock() {
+    const inner = buildToaHtml();
+    if (!inner) {
+      onNotify('Mark at least one legal citation (Case, Statute, or Rule) first.');
+      return;
+    }
+    insertHtmlAtCaret(`<div class="doc-toa" data-juno-toa="true">${inner}</div><p><br></p>`);
+    onNotify('Inserted Table of Authorities.');
+  }
+
+  function updateToaBlock() {
+    if (!editorEl) return;
+    const inner = buildToaHtml();
+    if (!inner) {
+      onNotify('No marked Authorities citations found.');
+      return;
+    }
+    const existing = Array.from(editorEl.querySelectorAll<HTMLElement>('.doc-toa, [data-juno-toa="true"]'));
+    if (existing.length === 0) {
+      insertToaBlock();
+      return;
+    }
+    for (const el of existing) el.innerHTML = inner;
+    scheduleSave();
+    onNotify('Updated Table of Authorities.');
+  }
+
+  function setDocViewMode(mode: 'print' | 'web' | 'draft') {
+    readMode = false;
+    outlineViewOpen = false;
+    docViewMode = mode;
+    if (mode === 'web' || mode === 'draft') {
+      viewLayout = 'single';
+    }
+  }
+
+  function toggleImmersiveReader() {
+    if (!immersiveReaderOpen && editorEl) {
+      immersiveHtmlSnapshot = sanitizeDocumentHtml(editorEl.innerHTML);
+    }
+    immersiveReaderOpen = !immersiveReaderOpen;
+  }
+
+  function applyZoomPreset(preset: '100' | 'one_page' | 'multi_page' | 'page_width') {
+    if (preset === '100') {
+      zoom = 100;
+      return;
+    }
+    const hostW = paperScrollEl?.clientWidth || 960;
+    const hostH = paperScrollEl?.clientHeight || 720;
+    if (preset === 'one_page') {
+      viewLayout = 'single';
+      docViewMode = 'print';
+      const byH = Math.floor(((hostH - 48) / Math.max(400, paperMinHeightPx)) * 100);
+      const byW = Math.floor(((hostW - 64) / Math.max(400, paperWidthPx)) * 100);
+      zoom = Math.max(50, Math.min(160, Math.min(byH, byW)));
+    } else if (preset === 'multi_page') {
+      viewLayout = 'side_by_side';
+      docViewMode = 'print';
+      const spreadW = paperWidthPx * 2 + 28;
+      const byW = Math.floor(((hostW - 64) / Math.max(600, spreadW)) * 100);
+      zoom = Math.max(50, Math.min(125, byW));
+    } else if (preset === 'page_width') {
+      viewLayout = 'single';
+      const byW = Math.floor(((hostW - 56) / Math.max(400, paperWidthPx)) * 100);
+      zoom = Math.max(60, Math.min(200, byW));
+    }
+  }
+
+  function toggleSplitView() {
+    if (!splitViewOpen && editorEl) {
+      splitHtmlSnapshot = sanitizeDocumentHtml(editorEl.innerHTML);
+    }
+    splitViewOpen = !splitViewOpen;
   }
 
   function refreshTableOfContents() {
@@ -3312,7 +3620,7 @@
   }
 
   function buildShapeSvg(
-    kind: 'rect' | 'rounded' | 'arrow' | 'line' | 'callout',
+    kind: 'rect' | 'rounded' | 'circle' | 'arrow' | 'line' | 'callout',
     label: string,
     color: string
   ): { svg: string; w: number; h: number } {
@@ -3325,6 +3633,8 @@
       body = `<rect x="12" y="14" width="396" height="108" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="3" />`;
     } else if (kind === 'rounded') {
       body = `<rect x="12" y="14" width="396" height="108" rx="18" ry="18" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="3" />`;
+    } else if (kind === 'circle') {
+      body = `<ellipse cx="210" cy="68" rx="146" ry="54" fill="${col}" fill-opacity="0.14" stroke="${col}" stroke-width="3" />`;
     } else if (kind === 'arrow') {
       body = `<path d="M 16 44 L 316 44 L 316 18 L 404 68 L 316 118 L 316 92 L 16 92 Z" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="3" stroke-linejoin="round" />`;
     } else if (kind === 'line') {
@@ -3362,7 +3672,7 @@
   }
 
   function buildChartSvg(
-    kind: 'bar' | 'line',
+    kind: 'bar' | 'line' | 'pie',
     title: string,
     rows: Array<{ label: string; value: number }>
   ): { svg: string; w: number; h: number } {
@@ -3370,6 +3680,57 @@
     const data = cleanRows.length > 0 ? cleanRows : [{ label: 'A', value: 10 }];
     const w = 560;
     const h = 300;
+    const palette = ['#2E75B6', '#10B981', '#F59E0B', '#EC4899', '#6366F1', '#0EA5E9', '#8B5CF6', '#14B8A6'];
+
+    if (kind === 'pie') {
+      const total = Math.max(
+        1,
+        data.reduce((acc, d) => acc + Math.max(0, Number(d.value) || 0), 0)
+      );
+      const cx = 178;
+      const cy = 166;
+      const r = 98;
+      let startAng = -Math.PI / 2;
+      const slices: string[] = [];
+      const legend: string[] = [];
+      data.forEach((d, i) => {
+        const val = Math.max(0, Number(d.value) || 0);
+        const frac = val / total;
+        const sweep = frac * Math.PI * 2;
+        const endAng = startAng + sweep;
+        const col = palette[i % palette.length];
+        if (frac >= 0.999) {
+          slices.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" stroke="#ffffff" stroke-width="2" />`);
+        } else if (sweep > 0.001) {
+          const x1 = cx + r * Math.cos(startAng);
+          const y1 = cy + r * Math.sin(startAng);
+          const x2 = cx + r * Math.cos(endAng);
+          const y2 = cy + r * Math.sin(endAng);
+          const largeArc = sweep > Math.PI ? 1 : 0;
+          slices.push(
+            `<path d="M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${col}" stroke="#ffffff" stroke-width="2" />`
+          );
+        }
+        const ly = 78 + i * 24;
+        if (ly < h - 18) {
+          const pct = Math.round(frac * 100);
+          legend.push(
+            `<rect x="322" y="${ly - 10}" width="12" height="12" rx="3" fill="${col}" />` +
+              `<text x="342" y="${ly}" font-family="Segoe UI, sans-serif" font-size="12" fill="#1e293b">${escapeHtml(d.label.slice(0, 16))} (${pct}%)</text>`
+          );
+        }
+        startAng = endAng;
+      });
+      const svg =
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+        `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />` +
+        `<text x="${w / 2}" y="30" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="15" font-weight="700" fill="#0f172a">${escapeHtml(title.trim() || 'Chart')}</text>` +
+        slices.join('') +
+        legend.join('') +
+        `</svg>`;
+      return { svg, w, h };
+    }
+
     const padL = 56;
     const padR = 24;
     const padT = 48;
@@ -3388,7 +3749,6 @@
       );
     }
 
-    const palette = ['#2E75B6', '#10B981', '#F59E0B', '#EC4899', '#6366F1', '#0EA5E9'];
     let series = '';
     if (kind === 'bar') {
       const slotW = plotW / data.length;
@@ -3478,7 +3838,41 @@
   }
 
   function formatUnicodeEquation(raw: string): string {
+    const supMap: Record<string, string> = {
+      '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', n: 'ⁿ', i: 'ⁱ'
+    };
+    const subMap: Record<string, string> = {
+      '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉', i: 'ᵢ', n: 'ₙ'
+    };
     return raw
+      .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)')
+      .replace(/\\sqrt\{([^}]+)\}/g, '√($1)')
+      .replace(/\\sum\b/g, '∑')
+      .replace(/\\prod\b/g, '∏')
+      .replace(/\\int\b/g, '∫')
+      .replace(/\\infty\b/g, '∞')
+      .replace(/\\pm\b/g, '±')
+      .replace(/\\times\b/g, '×')
+      .replace(/\\cdot\b/g, '·')
+      .replace(/\\div\b/g, '÷')
+      .replace(/\\approx\b/g, '≈')
+      .replace(/\\neq\b/g, '≠')
+      .replace(/\\leq\b/g, '≤')
+      .replace(/\\geq\b/g, '≥')
+      .replace(/\\alpha\b/g, 'α')
+      .replace(/\\beta\b/g, 'β')
+      .replace(/\\gamma\b/g, 'γ')
+      .replace(/\\delta\b/g, 'δ')
+      .replace(/\\theta\b/g, 'θ')
+      .replace(/\\lambda\b/g, 'λ')
+      .replace(/\\mu\b/g, 'μ')
+      .replace(/\\pi\b/g, 'π')
+      .replace(/\\sigma\b/g, 'σ')
+      .replace(/\\omega\b/g, 'ω')
+      .replace(/\\Delta\b/g, 'Δ')
+      .replace(/\\Sigma\b/g, 'Σ')
+      .replace(/\\Pi\b/g, 'Π')
+      .replace(/\\Omega\b/g, 'Ω')
       .replaceAll('<=', '≤')
       .replaceAll('>=', '≥')
       .replaceAll('!=', '≠')
@@ -3491,8 +3885,8 @@
       .replace(/\bbeta\b/gi, 'β')
       .replace(/\btheta\b/gi, 'θ')
       .replace(/\bDelta\b/g, 'Δ')
-      .replaceAll('^2', '²')
-      .replaceAll('^3', '³');
+      .replace(/\^([0-9ni])/g, (_, ch: string) => supMap[ch] || `^${ch}`)
+      .replace(/_([0-9in])/g, (_, ch: string) => subMap[ch] || `_${ch}`);
   }
 
   function confirmInsertEquation() {
@@ -3500,6 +3894,203 @@
     if (!clean) return;
     insertHtmlAtCaret(`<div class="doc-equation"><span class="eq-formula">${escapeHtml(clean)}</span></div><p><br></p>`);
     showEquationBar = false;
+  }
+
+  function insertBlankPage() {
+    insertHtmlAtCaret(
+      '<hr class="juno-page-break" data-page-break="true" /><p><br></p><hr class="juno-page-break" data-page-break="true" /><p><br></p>'
+    );
+    onNotify('Inserted Blank Page.');
+  }
+
+  function insertQuickTable(preset: 'calendar' | 'comparison' | 'pricing' | 'matrix') {
+    let html = '';
+    if (preset === 'calendar') {
+      html =
+        `<table class="juno-table"><thead><tr><th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th><th>Sat</th><th>Sun</th></tr></thead>` +
+        `<tbody><tr><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td></tr>` +
+        `<tr><td>8</td><td>9</td><td>10</td><td>11</td><td>12</td><td>13</td><td>14</td></tr>` +
+        `<tr><td>15</td><td>16</td><td>17</td><td>18</td><td>19</td><td>20</td><td>21</td></tr>` +
+        `<tr><td>22</td><td>23</td><td>24</td><td>25</td><td>26</td><td>27</td><td>28</td></tr></tbody></table><p><br></p>`;
+    } else if (preset === 'comparison') {
+      html =
+        `<table class="juno-table"><thead><tr><th>Criteria</th><th>Option A</th><th>Option B</th></tr></thead>` +
+        `<tbody><tr><td><strong>Strengths</strong></td><td>Fast local execution</td><td>Extended capacity</td></tr>` +
+        `<tr><td><strong>Trade-offs</strong></td><td>Compact footprint</td><td>Higher memory use</td></tr>` +
+        `<tr><td><strong>Verdict</strong></td><td>Recommended</td><td>Optional</td></tr></tbody></table><p><br></p>`;
+    } else if (preset === 'pricing') {
+      html =
+        `<table class="juno-table"><thead><tr><th>Deliverable</th><th>Qty</th><th>Rate</th><th>Subtotal</th></tr></thead>` +
+        `<tbody><tr><td>Discovery &amp; Architecture</td><td>1</td><td>1200</td><td>1200</td></tr>` +
+        `<tr><td>Implementation Sprint</td><td>2</td><td>1500</td><td>3000</td></tr>` +
+        `<tr><td><strong>Total</strong></td><td></td><td></td><td><strong>4200</strong></td></tr></tbody></table><p><br></p>`;
+    } else {
+      html =
+        `<table class="juno-table"><thead><tr><th>High Impact / Low Effort</th><th>High Impact / High Effort</th></tr></thead>` +
+        `<tbody><tr><td>Quick wins to ship immediately.</td><td>Strategic milestones to schedule.</td></tr>` +
+        `<tr><td><strong>Low Impact / Low Effort</strong><br>Batch as fill-in polish.</td><td><strong>Low Impact / High Effort</strong><br>Defer or simplify.</td></tr></tbody></table><p><br></p>`;
+    }
+    insertHtmlAtCaret(html);
+    onNotify(`Inserted ${preset} Quick Table.`);
+  }
+
+  function confirmInsertSmartArt() {
+    const items = smartArtItems
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    const list = items.length > 0 ? items : ['Step 1', 'Step 2', 'Step 3'];
+    let body = '';
+    if (smartArtKind === 'process') {
+      body = list
+        .map(
+          (item, i) =>
+            `<div class="sa-node"><span class="sa-idx">${i + 1}</span><p><strong>${escapeHtml(item)}</strong></p></div>` +
+            (i < list.length - 1 ? `<span class="sa-arrow">→</span>` : '')
+        )
+        .join('');
+    } else if (smartArtKind === 'cycle') {
+      body = list
+        .map(
+          (item, i) =>
+            `<div class="sa-node sa-pill"><span class="sa-idx">${i + 1}</span><p><strong>${escapeHtml(item)}</strong></p></div>` +
+            `<span class="sa-arrow">${i < list.length - 1 ? '↻' : '↺'}</span>`
+        )
+        .join('');
+    } else if (smartArtKind === 'hierarchy') {
+      const [root, ...children] = list;
+      const kids = (children.length > 0 ? children : ['Branch A', 'Branch B'])
+        .map((c) => `<div class="sa-node"><p><strong>${escapeHtml(c)}</strong></p></div>`)
+        .join('');
+      body = `<div class="sa-root"><div class="sa-node sa-root-node"><p><strong>${escapeHtml(root)}</strong></p></div></div><div class="sa-branch-row">${kids}</div>`;
+    } else {
+      body = list
+        .map(
+          (item, i) =>
+            `<div class="sa-list-row"><span class="sa-idx">${i + 1}</span><div class="sa-list-txt"><strong>${escapeHtml(item)}</strong><p>Click to edit details…</p></div></div>`
+        )
+        .join('');
+    }
+    insertHtmlAtCaret(`<div class="doc-smartart sa-${smartArtKind}" data-smartart="${smartArtKind}">${body}</div><p><br></p>`);
+    showSmartArtBar = false;
+    onNotify(`Inserted ${smartArtKind} SmartArt.`);
+  }
+
+  async function insertCanvasSnapshot() {
+    try {
+      const selText = (window.getSelection()?.toString() || '').trim();
+      const rawText = selText || (editorEl?.innerText || '').trim();
+      const excerpt = rawText.replace(/\s+/g, ' ').slice(0, 220) || 'Offline snapshot of the current document.';
+      const title = (docTitle || 'Untitled Document').slice(0, 48);
+      const dateStr = new Date().toLocaleDateString(dialect === 'en-GB' ? 'en-GB' : 'en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric'
+      });
+      const lines: string[] = [];
+      for (let i = 0; i < excerpt.length && lines.length < 4; i += 54) {
+        lines.push(excerpt.slice(i, i + 54).trim());
+      }
+      const lineSvg = lines
+        .map(
+          (ln, idx) =>
+            `<text x="28" y="${84 + idx * 22}" font-family="Segoe UI, system-ui, sans-serif" font-size="13.5" fill="#334155">${escapeHtml(ln)}</text>`
+        )
+        .join('');
+      const w = 520;
+      const h = 196;
+      const svg =
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+        `<rect x="1" y="1" width="${w - 2}" height="${h - 2}" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" />` +
+        `<rect x="1" y="1" width="8" height="${h - 2}" rx="4" fill="#2E75B6" />` +
+        `<text x="28" y="34" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" fill="#0f172a">${escapeHtml(title)}</text>` +
+        `<text x="28" y="54" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#64748b">${escapeHtml(dateStr)} · ${liveWordCount} words · Snapshot</text>` +
+        lineSvg +
+        `</svg>`;
+      await rasterizeSvgAndInsert(svg, `snapshot_${Date.now()}.png`, w, h, `Snapshot: ${title}`, 74);
+      onNotify('Inserted Canvas Snapshot.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not insert snapshot.');
+    }
+  }
+
+  function insertQuickPart(kind: 'author' | 'title' | 'date' | 'wordcount' | 'custom', custom?: CustomQuickPart) {
+    if (kind === 'author') {
+      insertHtmlAtCaret(`<span class="doc-quickpart" data-qp="author">${escapeHtml(coverAuthor || 'Author Name')}</span> `);
+    } else if (kind === 'title') {
+      insertHtmlAtCaret(`<span class="doc-quickpart" data-qp="title">${escapeHtml(docTitle || 'Untitled Document')}</span> `);
+    } else if (kind === 'date') {
+      const d = new Date().toLocaleDateString(dialect === 'en-GB' ? 'en-GB' : 'en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
+      });
+      insertHtmlAtCaret(`<span class="doc-quickpart" data-qp="date">${escapeHtml(d)}</span> `);
+    } else if (kind === 'wordcount') {
+      insertHtmlAtCaret(`<span class="doc-quickpart" data-qp="wordcount">${liveWordCount} words</span> `);
+    } else if (custom) {
+      insertHtmlAtCaret(`<div class="doc-quickpart-block"><p>${escapeHtml(custom.text)}</p></div><p><br></p>`);
+    }
+    showQuickPartsBar = false;
+  }
+
+  function saveCustomQuickPart() {
+    const t = quickPartCustomTitle.trim();
+    const body = quickPartCustomText.trim();
+    if (!t || !body) return;
+    const next: CustomQuickPart[] = [
+      { id: `qp_${Date.now()}`, title: t.slice(0, 40), text: body.slice(0, 600) },
+      ...savedQuickParts
+    ].slice(0, 24);
+    savedQuickParts = next;
+    try {
+      window.localStorage.setItem(QUICK_PARTS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+    quickPartCustomTitle = '';
+    quickPartCustomText = '';
+    onNotify(`Saved Quick Part "${t}".`);
+  }
+
+  function confirmInsertWordArt() {
+    const txt = wordArtText.trim() || 'Featured Headline';
+    insertHtmlAtCaret(`<div class="doc-wordart wa-${wordArtPreset}" data-wordart="${wordArtPreset}"><p>${escapeHtml(txt)}</p></div><p><br></p>`);
+    showWordArtBar = false;
+    onNotify('Inserted WordArt.');
+  }
+
+  function applyDropCapMode(mode: 'dropped' | 'margin' | 'none') {
+    if (!editorEl) return;
+    restoreSavedSelection();
+    const sel = window.getSelection();
+    const node = sel?.anchorNode;
+    const el = node?.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node?.parentElement;
+    const para = el?.closest('p') as HTMLElement | null;
+    if (!para || !editorEl.contains(para)) {
+      onNotify('Place your cursor inside a paragraph for Drop Cap.');
+      return;
+    }
+    para.classList.remove('doc-dropcap', 'doc-dropcap-margin');
+    if (mode === 'dropped') para.classList.add('doc-dropcap');
+    else if (mode === 'margin') para.classList.add('doc-dropcap-margin');
+    scheduleSave();
+  }
+
+  function insertSignatureLine() {
+    const signer = escapeHtml(coverAuthor.trim() || 'Signatory Name');
+    const dateStr = escapeHtml(
+      new Date().toLocaleDateString(dialect === 'en-GB' ? 'en-GB' : 'en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric'
+      })
+    );
+    insertHtmlAtCaret(
+      `<div class="doc-signature" data-signature="true"><div class="sig-line"></div><p class="sig-name"><strong>${signer}</strong></p><p class="sig-role">Title / Role · ${dateStr}</p></div><p><br></p>`
+    );
+    onNotify('Inserted Signature Line.');
   }
 
   function toggleDropCapOnCaret() {
@@ -3513,7 +4104,11 @@
       onNotify('Place your cursor inside a paragraph to toggle Drop Cap.');
       return;
     }
-    para.classList.toggle('doc-dropcap');
+    if (para.classList.contains('doc-dropcap') || para.classList.contains('doc-dropcap-margin')) {
+      para.classList.remove('doc-dropcap', 'doc-dropcap-margin');
+    } else {
+      para.classList.add('doc-dropcap');
+    }
     scheduleSave();
   }
 
@@ -3737,10 +4332,11 @@
     citSource = '';
   }
 
-  function formatInTextCitation(entry: CitationEntry, idx: number, style: 'APA' | 'MLA' | 'IEEE'): string {
+  function formatInTextCitation(entry: CitationEntry, idx: number, style: 'APA' | 'MLA' | 'Chicago' | 'IEEE'): string {
     const surname = entry.author.split(',')[0].trim().split(/\s+/).slice(-1)[0] || entry.author;
     if (style === 'IEEE') return `[${idx + 1}]`;
     if (style === 'MLA') return `(${surname})`;
+    if (style === 'Chicago') return `(${surname} ${entry.year})`;
     return `(${surname}, ${entry.year})`;
   }
 
@@ -3758,7 +4354,8 @@
       citationStyle === 'IEEE'
         ? citations
         : [...citations].sort((a, b) => a.author.localeCompare(b.author));
-    const heading = citationStyle === 'MLA' ? 'Works Cited' : 'References';
+    const heading =
+      citationStyle === 'MLA' ? 'Works Cited' : citationStyle === 'Chicago' ? 'Bibliography' : 'References';
     const items = ordered
       .map((c, idx) => {
         const a = escapeHtml(c.author);
@@ -3771,10 +4368,21 @@
         if (citationStyle === 'MLA') {
           return `<p class="doc-bib-item">${a}. <em>${t}</em>. ${s}, ${y}.</p>`;
         }
+        if (citationStyle === 'Chicago') {
+          return `<p class="doc-bib-item">${a}. <em>${t}</em>. ${s}, ${y}.</p>`;
+        }
         return `<p class="doc-bib-item">${a} (${y}). <em>${t}</em>. ${s}.</p>`;
       })
       .join('');
-    insertHtmlAtCaret(`<h2>${heading}</h2>${items}<p><br></p>`);
+    const inner = `<h2>${heading}</h2>${items}`;
+    const existing = editorEl?.querySelector<HTMLElement>('.doc-bibliography, [data-bib="true"]');
+    if (existing) {
+      existing.innerHTML = inner;
+      scheduleSave();
+      onNotify(`Updated ${citationStyle} bibliography (${ordered.length} sources).`);
+      return;
+    }
+    insertHtmlAtCaret(`<div class="doc-bibliography" data-bib="true">${inner}</div><p><br></p>`);
     onNotify(`Inserted ${citationStyle} bibliography (${ordered.length} sources).`);
   }
 
@@ -5197,9 +5805,19 @@
       exitHeaderFooterMode();
       return;
     }
+    if (immersiveReaderOpen && e.key === 'Escape') {
+      e.preventDefault();
+      immersiveReaderOpen = false;
+      return;
+    }
     if (readMode && e.key === 'Escape') {
       e.preventDefault();
       readMode = false;
+      return;
+    }
+    if (focusMode && e.key === 'Escape') {
+      e.preventDefault();
+      focusMode = false;
       return;
     }
     if (wordMode !== 'document') return;
@@ -6508,6 +7126,12 @@
             hasSelectedTrackedChange={selectedTrackedEl !== null}
             {dialect}
             {showRuler}
+            {showGridlines}
+            {docViewMode}
+            {immersiveReaderOpen}
+            {splitViewOpen}
+            {zoom}
+            {citationStyle}
             {viewLayout}
             {focusMode}
             {leftSidebarOpen}
@@ -6566,6 +7190,7 @@
               showTableGrid = !showTableGrid;
               showSymbolsMenu = false;
             }}
+            onInsertQuickTable={insertQuickTable}
             onTableStyle={(s) => (tableStyle = s)}
             onTableRowAdd={() => mutateCurrentTable('addRow')}
             onTableColAdd={() => mutateCurrentTable('addCol')}
@@ -6581,18 +7206,25 @@
             onUploadImage={() => mediaInputEl?.click()}
             onOpenGallery={openGalleryModal}
             onOpenShapeBar={() => (showShapeBar = !showShapeBar)}
+            onOpenSmartArtBar={() => (showSmartArtBar = !showSmartArtBar)}
             onOpenChartBar={openChartBuilder}
+            onInsertCanvasSnapshot={() => void insertCanvasSnapshot()}
             onOpenEquationBar={() => (showEquationBar = !showEquationBar)}
             onOpenCodeBar={() => (showCodeBar = !showCodeBar)}
             onOpenIconPicker={() => (showIconPicker = true)}
             onOpenQuickInsert={() => openWordQuickInsert(false)}
+            onOpenQuickPartsBar={() => (showQuickPartsBar = !showQuickPartsBar)}
+            onOpenWordArtBar={() => (showWordArtBar = !showWordArtBar)}
             onToggleDropCap={toggleDropCapOnCaret}
+            onDropCapMode={applyDropCapMode}
+            onInsertSignatureLine={insertSignatureLine}
             onOpenBookmarkBar={() => (showBookmarkBar = !showBookmarkBar)}
             onOpenCrossRefBar={() => {
               refreshOutlineAndCounts();
               showCrossRefBar = !showCrossRefBar;
             }}
             onOpenCoverPageBar={() => (showCoverPageBar = !showCoverPageBar)}
+            onInsertBlankPage={insertBlankPage}
             onOpenDateTimeBar={() => (showDateTimeBar = !showDateTimeBar)}
             onInsertTextBox={insertFloatingTextBox}
             onToggleFormattingMarks={() => (showFormattingMarks = !showFormattingMarks)}
@@ -6660,13 +7292,27 @@
             }}
             onEditHeader={() => void enterHeaderFooterMode('header', Math.max(0, currentPageNum - 1), 'left')}
             onEditFooter={() => void enterHeaderFooterMode('footer', Math.max(0, currentPageNum - 1), 'left')}
-            onInsertToc={insertTableOfContents}
+            onInsertToc={() => insertTableOfContents('classic')}
+            onInsertTocTemplate={(tpl) => insertTableOfContents(tpl)}
+            onSetTocLevel={setParagraphTocLevel}
             onRefreshToc={refreshTableOfContents}
             onInsertCaption={insertAutoCaptionForContext}
             onInsertListOfFigures={insertOrRefreshListOfFigures}
+            onRefreshListOfFigures={insertOrRefreshListOfFigures}
             onOpenFootnote={() => (showFootnoteBar = !showFootnoteBar)}
             onOpenEndnote={() => (showEndnoteBar = !showEndnoteBar)}
+            onNavigateFootnote={navigateFootnote}
+            onShowNotes={showNotesToggle}
             onOpenCitations={() => (showCitationsBar = !showCitationsBar)}
+            onOpenManageSources={() => (showManageSourcesModal = true)}
+            onCitationStyleChange={(st) => (citationStyle = st)}
+            onInsertBibliography={insertBibliographyBlock}
+            onMarkIndexEntry={markIndexEntry}
+            onInsertIndex={insertIndexBlock}
+            onUpdateIndex={updateIndexBlock}
+            onMarkAuthority={markAuthorityCitation}
+            onInsertToa={insertToaBlock}
+            onUpdateToa={updateToaBlock}
             onDialect={(d) => {
               dialect = d;
               scheduleSave();
@@ -6703,7 +7349,16 @@
             onReadAloud={handleWordReadAloud}
             onAskAi={handleOptInAiPolish}
             onToggleRuler={() => (showRuler = !showRuler)}
-            onViewLayout={(v) => (viewLayout = v)}
+            onToggleGridlines={() => (showGridlines = !showGridlines)}
+            onDocViewMode={setDocViewMode}
+            onToggleImmersiveReader={toggleImmersiveReader}
+            onZoomPreset={applyZoomPreset}
+            onZoomChange={(z) => (zoom = Math.max(50, Math.min(200, z)))}
+            onToggleSplitView={toggleSplitView}
+            onViewLayout={(v) => {
+              viewLayout = v;
+              if (v === 'side_by_side') docViewMode = 'print';
+            }}
             onToggleFocus={() => (focusMode = !focusMode)}
             onToggleLeftSidebar={() => (leftSidebarOpen = !leftSidebarOpen)}
             onToggleRightInspector={() => (rightInspectorOpen = !rightInspectorOpen)}
@@ -6862,8 +7517,8 @@
         {#if showCrossRefBar && wordMode !== 'storyboard'}
           <div class="micro-bar hairline-b no-print wrap-bar">
             <span class="tc-lbl" title="Insert jumpable cross-reference">↗</span>
-            {#if outlineItems.length === 0 && figureItems.length === 0}
-              <span class="tc-lbl">Add headings or figures first.</span>
+            {#if outlineItems.length === 0 && figureItems.length === 0 && bookmarksList.length === 0}
+              <span class="tc-lbl">Add headings, figures, tables, or bookmarks first.</span>
             {:else}
               <div class="bm-chips">
                 {#each outlineItems as h (h.id)}
@@ -6873,7 +7528,19 @@
                 {/each}
                 {#each figureItems as fg (fg.id)}
                   <button type="button" class="bm-chip inner-fill" onclick={() => insertCrossReference('figure', fg.id, fg.label)}>
-                    🖼 {fg.label}
+                    {fg.label.toLowerCase().startsWith('table') ? '⊞' : '🖼'} {fg.label}
+                  </button>
+                {/each}
+                {#each bookmarksList as bm (bm.href)}
+                  <button
+                    type="button"
+                    class="bm-chip inner-fill"
+                    onclick={() => {
+                      insertHtmlAtCaret(`<a class="doc-bookmark" href="${escapeHtml(bm.href)}">See ${escapeHtml(bm.label)}</a> `);
+                      showCrossRefBar = false;
+                    }}
+                  >
+                    🔖 {bm.label}
                   </button>
                 {/each}
               </div>
@@ -6886,6 +7553,7 @@
             <select class="mb-sel inner-fill" bind:value={shapeKind} aria-label="Shape type">
               <option value="rect">Rectangle</option>
               <option value="rounded">Rounded Box</option>
+              <option value="circle">Circle / Oval</option>
               <option value="arrow">Arrow</option>
               <option value="line">Arrow Line</option>
               <option value="callout">Callout</option>
@@ -6896,11 +7564,62 @@
             <button type="button" class="mb-btn inner-fill" onclick={() => (showShapeBar = false)}>×</button>
           </div>
         {/if}
+        {#if showSmartArtBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <select class="mb-sel inner-fill" bind:value={smartArtKind} aria-label="SmartArt template">
+              <option value="process">Process Flow</option>
+              <option value="cycle">Cycle Loop</option>
+              <option value="hierarchy">Hierarchy Tree</option>
+              <option value="list">Structured List</option>
+            </select>
+            <input
+              type="text"
+              class="mb-inp inner-fill eq-inp"
+              bind:value={smartArtItems}
+              placeholder="Comma-separated steps (e.g. Plan, Build, Test, Ship)…"
+            />
+            <button type="button" class="orange-pop-cta mb-cta" onclick={confirmInsertSmartArt}>Insert SmartArt</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showSmartArtBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showQuickPartsBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <div class="bm-chips">
+              <button type="button" class="bm-chip inner-fill" onclick={() => insertQuickPart('author')}>Author</button>
+              <button type="button" class="bm-chip inner-fill" onclick={() => insertQuickPart('title')}>Document Title</button>
+              <button type="button" class="bm-chip inner-fill" onclick={() => insertQuickPart('date')}>Current Date</button>
+              <button type="button" class="bm-chip inner-fill" onclick={() => insertQuickPart('wordcount')}>Word Count</button>
+              {#each savedQuickParts as qp (qp.id)}
+                <button type="button" class="bm-chip inner-fill" onclick={() => insertQuickPart('custom', qp)} title={qp.text}>
+                  ✦ {qp.title}
+                </button>
+              {/each}
+            </div>
+            <input type="text" class="mb-inp inner-fill cit-sm" bind:value={quickPartCustomTitle} placeholder="Snippet name…" />
+            <input type="text" class="mb-inp inner-fill" bind:value={quickPartCustomText} placeholder="Reusable snippet text…" />
+            <button type="button" class="mb-btn inner-fill" onclick={saveCustomQuickPart}>+ Save Snippet</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showQuickPartsBar = false)}>×</button>
+          </div>
+        {/if}
+        {#if showWordArtBar && wordMode !== 'storyboard'}
+          <div class="micro-bar hairline-b no-print wrap-bar">
+            <select class="mb-sel inner-fill" bind:value={wordArtPreset} aria-label="WordArt preset">
+              <option value="editorial">Editorial Serif</option>
+              <option value="gradient">Accent Gradient</option>
+              <option value="outline">Architectural Outline</option>
+              <option value="glass">Liquid Glass Banner</option>
+            </select>
+            <input type="text" class="mb-inp inner-fill eq-inp" bind:value={wordArtText} placeholder="WordArt headline text…" />
+            <button type="button" class="orange-pop-cta mb-cta" onclick={confirmInsertWordArt}>Insert WordArt</button>
+            <button type="button" class="mb-btn inner-fill" onclick={() => (showWordArtBar = false)}>×</button>
+          </div>
+        {/if}
         {#if showChartBar && wordMode !== 'storyboard'}
           <div class="micro-bar hairline-b no-print wrap-bar chart-bar">
             <select class="mb-sel inner-fill" bind:value={chartType} aria-label="Chart type">
               <option value="bar">Bar Chart</option>
               <option value="line">Line Chart</option>
+              <option value="pie">Pie Chart</option>
             </select>
             <input type="text" class="mb-inp inner-fill" bind:value={chartTitle} placeholder="Chart title…" />
             <div class="chart-rows-inline">
@@ -6943,6 +7662,7 @@
             <select class="mb-sel inner-fill" bind:value={citationStyle} aria-label="Citation style">
               <option value="APA">APA 7th</option>
               <option value="MLA">MLA 9th</option>
+              <option value="Chicago">Chicago</option>
               <option value="IEEE">IEEE</option>
             </select>
             <input type="text" class="mb-inp inner-fill cit-sm" bind:value={citAuthor} placeholder="Author (e.g. Reyes, M.)" />
@@ -7046,11 +7766,37 @@
             />
           {/if}
 
+          <!-- Split Window Top Reference Pane (Independent Scroll) -->
+          {#if splitViewOpen && wordMode === 'document'}
+            <div class="split-ref-pane hairline-b no-print" aria-label="Split reference pane">
+              <div class="split-ref-bar hairline-b">
+                <span>Split Reference View</span>
+                <div class="split-ref-acts">
+                  <button
+                    type="button"
+                    class="mb-btn inner-fill"
+                    onclick={() => {
+                      if (editorEl) splitHtmlSnapshot = sanitizeDocumentHtml(editorEl.innerHTML);
+                    }}
+                    title="Sync reference pane with latest edits"
+                  >↻ Sync</button>
+                  <button type="button" class="mb-btn inner-fill" onclick={() => (splitViewOpen = false)} title="Close split view">×</button>
+                </div>
+              </div>
+              <div class="split-ref-body paper-white">
+                {@html splitHtmlSnapshot}
+              </div>
+            </div>
+          {/if}
+
           <!-- Safe Block-Scroll Desk: margin: 0 auto + exact scaled bounding box (ZERO left-edge clipping!) -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="paper-scroll"
             class:is-drop-target={isPaperDropActive}
+            class:view-web={docViewMode === 'web'}
+            class:view-draft={docViewMode === 'draft'}
+            class:show-gridlines={showGridlines}
             bind:this={paperScrollEl}
             onscroll={handlePaperScroll}
             oncontextmenu={handleWordContextMenu}
@@ -8006,6 +8752,138 @@
   </div>
 {/if}
 
+<!-- Manage Citation Sources Modal (Local Per-Document List) -->
+{#if showManageSourcesModal}
+  <div class="modal-backdrop no-print" role="presentation" onclick={() => (showManageSourcesModal = false)}>
+    <div
+      class="modal-card aerogel-rain wide"
+      role="dialog"
+      tabindex="-1"
+      aria-label="Manage Citation Sources"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => e.key === 'Escape' && (showManageSourcesModal = false)}
+    >
+      <div class="modal-head hairline-b">
+        <h3 class="font-juno-serif">Manage Sources ({citationStyle})</h3>
+        <button type="button" class="mb-btn inner-fill" onclick={() => (showManageSourcesModal = false)}>×</button>
+      </div>
+      <div class="src-modal-body">
+        <div class="src-form">
+          <input type="text" class="mb-inp inner-fill" bind:value={citAuthor} placeholder="Author (e.g. Reyes, M.)" />
+          <input type="text" class="mb-inp inner-fill cit-yr" bind:value={citYear} placeholder="Year" />
+          <input type="text" class="mb-inp inner-fill" bind:value={citTitle} placeholder="Title" />
+          <input type="text" class="mb-inp inner-fill" bind:value={citSource} placeholder="Publisher / Journal" />
+          <button type="button" class="orange-pop-cta mb-cta" onclick={addCitationSource}>+ Add</button>
+        </div>
+        {#if citations.length === 0}
+          <p class="dr-empty">No sources added to this document yet.</p>
+        {:else}
+          <div class="src-list">
+            {#each citations as c, idx (c.id)}
+              <div class="src-row inner-fill">
+                <div class="src-meta">
+                  <strong>{c.author} ({c.year})</strong>
+                  <span>{c.title} · <em>{c.source}</em></span>
+                </div>
+                <div class="src-acts">
+                  <button
+                    type="button"
+                    class="mb-btn inner-fill"
+                    onclick={() => {
+                      insertInTextCitation(c, idx);
+                      showManageSourcesModal = false;
+                    }}
+                  >Insert {formatInTextCitation(c, idx, citationStyle)}</button>
+                  <button
+                    type="button"
+                    class="mb-btn inner-fill"
+                    onclick={() => (citations = citations.filter((x) => x.id !== c.id))}
+                    title="Remove source"
+                  >×</button>
+                </div>
+              </div>
+            {/each}
+          </div>
+          <div class="src-foot">
+            <button
+              type="button"
+              class="orange-pop-cta mb-cta"
+              onclick={() => {
+                insertBibliographyBlock();
+                showManageSourcesModal = false;
+              }}
+            >Insert / Update {citationStyle} Bibliography</button>
+          </div>
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Immersive Reader Overlay (Line-Focus Mask + Adjustable Spacing + Offline Read Aloud) -->
+{#if immersiveReaderOpen}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    use:portal
+    class="imm-overlay no-print imm-{immersiveTheme}"
+    onmousemove={(e) => {
+      if (immersiveLineFocus !== 'off') {
+        immersiveBandY = Math.max(14, Math.min(86, Math.round((e.clientY / Math.max(1, window.innerHeight)) * 100)));
+      }
+    }}
+  >
+    <header class="imm-bar hairline-b">
+      <strong class="imm-title">{docTitle || 'Immersive Reader'}</strong>
+      <div class="imm-ctrl-row">
+        <select class="mb-sel inner-fill" bind:value={immersiveLineFocus} aria-label="Line focus mask" title="Line Focus Mask">
+          <option value="off">Line Focus: Off</option>
+          <option value="1">Focus: 1 Line</option>
+          <option value="3">Focus: 3 Lines</option>
+        </select>
+        <select class="mb-sel inner-fill" bind:value={immersiveSpacing} aria-label="Text spacing" title="Text Spacing">
+          <option value="normal">Spacing: Normal</option>
+          <option value="wide">Spacing: Wide</option>
+          <option value="extra">Spacing: Extra</option>
+        </select>
+        <select class="mb-sel inner-fill" bind:value={immersiveTheme} aria-label="Reader theme" title="Reader Theme">
+          <option value="sepia">Sepia</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <input
+          type="range"
+          min="15"
+          max="30"
+          step="1"
+          bind:value={immersiveFontPx}
+          aria-label="Immersive font size"
+          title="Font size ({immersiveFontPx}px)"
+          class="imm-rng"
+        />
+        <button type="button" class="orange-pop-cta mb-cta" onclick={handleWordReadAloud} title="Read aloud using local offline TTS">
+          🔊 Read Aloud
+        </button>
+        <button type="button" class="mb-btn inner-fill" onclick={() => (immersiveReaderOpen = false)} title="Exit Immersive Reader (Esc)">
+          Exit (Esc)
+        </button>
+      </div>
+    </header>
+    <div class="imm-scroll">
+      <article
+        class="imm-doc sp-{immersiveSpacing}"
+        style="font-size: {immersiveFontPx}px;"
+      >
+        {@html immersiveHtmlSnapshot}
+      </article>
+    </div>
+    {#if immersiveLineFocus !== 'off'}
+      {@const bandHalf = immersiveLineFocus === '1' ? 5 : 12}
+      <div class="imm-mask-top" style="height: {Math.max(0, immersiveBandY - bandHalf)}%;" aria-hidden="true"></div>
+      <div class="imm-mask-bot" style="top: {Math.min(100, immersiveBandY + bandHalf)}%;" aria-hidden="true"></div>
+    {/if}
+  </div>
+{/if}
+
 <!-- Table Grid Picker & Symbols Popovers -->
 {#if showTableGrid}
   <div use:portal class="doc-pop-portal no-print">
@@ -8037,16 +8915,35 @@
   <div use:portal class="doc-pop-portal no-print">
     <div class="pop-backdrop no-print" role="presentation" onclick={() => (showSymbolsMenu = false)}></div>
     <div class="sym-pop aerogel-rain no-print" style="left: {symbolsPos.x}px; top: {symbolsPos.y}px;">
-      {#each SYMBOLS as sym}
-        <button
-          type="button"
-          class="sym-btn inner-fill"
-          onclick={() => {
-            insertHtmlAtCaret(escapeHtml(sym));
-            showSymbolsMenu = false;
-          }}
-        >{sym}</button>
-      {/each}
+      <div class="sym-tabs" role="tablist" aria-label="Symbol categories">
+        {#each ([
+          { id: 'greek', label: 'Greek' },
+          { id: 'math', label: 'Math' },
+          { id: 'currency', label: 'Currency' },
+          { id: 'arrows', label: 'Arrows' }
+        ] as const) as cat (cat.id)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={symbolCategory === cat.id}
+            class="sym-tab"
+            class:active={symbolCategory === cat.id}
+            onclick={() => (symbolCategory = cat.id)}
+          >{cat.label}</button>
+        {/each}
+      </div>
+      <div class="sym-grid">
+        {#each SYMBOL_GROUPS[symbolCategory] as sym}
+          <button
+            type="button"
+            class="sym-btn inner-fill"
+            onclick={() => {
+              insertHtmlAtCaret(escapeHtml(sym));
+              showSymbolsMenu = false;
+            }}
+          >{sym}</button>
+        {/each}
+      </div>
     </div>
   </div>
 {/if}
@@ -10279,5 +11176,449 @@
   .wmm-type {
     font-size: 10px;
     color: var(--muted);
+  }
+  /* Phase 3 Insert Widgets: SmartArt, WordArt, Signature Line, Quick Parts, Drop Cap In Margin, Categorized Symbols */
+  .sym-pop {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 248px;
+    padding: 8px;
+  }
+  .sym-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 3px;
+  }
+  .sym-tab {
+    padding: 3px 4px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .sym-tab:hover {
+    color: var(--ink);
+    background: rgba(var(--accent-rgb), 0.12);
+  }
+  .sym-tab.active {
+    color: var(--ink);
+    background: rgba(var(--brand-rgb), 0.22);
+    border-color: rgba(var(--brand-rgb), 0.5);
+  }
+  .sym-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+  }
+  .word-paper :global(.doc-smartart) {
+    margin: 14px 0;
+    padding: 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(46, 117, 182, 0.28);
+    background: rgba(46, 117, 182, 0.05);
+  }
+  .word-paper :global(.doc-smartart.sa-process),
+  .word-paper :global(.doc-smartart.sa-cycle) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .word-paper :global(.doc-smartart .sa-node) {
+    flex: 1 1 110px;
+    min-width: 96px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1.5px solid rgba(46, 117, 182, 0.48);
+    background: rgba(255, 255, 255, 0.72);
+    color: #1e293b;
+    text-align: center;
+  }
+  .word-paper :global(.doc-smartart .sa-node.sa-pill) {
+    border-radius: 999px;
+  }
+  .word-paper :global(.doc-smartart .sa-node p) {
+    margin: 2px 0 0;
+    font-size: 11pt;
+  }
+  .word-paper :global(.doc-smartart .sa-idx) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #2e75b6;
+    color: #ffffff;
+    font-size: 9pt;
+    font-weight: 700;
+  }
+  .word-paper :global(.doc-smartart .sa-arrow) {
+    font-size: 14pt;
+    font-weight: 700;
+    color: #2e75b6;
+  }
+  .word-paper :global(.doc-smartart.sa-hierarchy .sa-root) {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 10px;
+  }
+  .word-paper :global(.doc-smartart.sa-hierarchy .sa-root-node) {
+    max-width: 240px;
+    background: rgba(46, 117, 182, 0.14);
+  }
+  .word-paper :global(.doc-smartart.sa-hierarchy .sa-branch-row) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+  }
+  .word-paper :global(.doc-smartart.sa-list) {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .word-paper :global(.doc-smartart .sa-list-row) {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.72);
+    border-left: 3px solid #2e75b6;
+    color: #1e293b;
+  }
+  .word-paper :global(.doc-smartart .sa-list-txt p) {
+    margin: 2px 0 0;
+    font-size: 10pt;
+    opacity: 0.8;
+  }
+  .word-paper :global(.doc-wordart) {
+    margin: 14px 0;
+    padding: 10px 14px;
+    text-align: center;
+  }
+  .word-paper :global(.doc-wordart p) {
+    margin: 0;
+    font-size: 26pt;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+  .word-paper :global(.doc-wordart.wa-editorial p) {
+    font-family: Georgia, 'Times New Roman', serif;
+    letter-spacing: 0.04em;
+    border-bottom: 2px solid currentColor;
+    display: inline-block;
+    padding-bottom: 4px;
+  }
+  .word-paper :global(.doc-wordart.wa-gradient p) {
+    color: #2e75b6;
+    text-shadow: 0 2px 10px rgba(46, 117, 182, 0.28);
+  }
+  .word-paper :global(.doc-wordart.wa-outline p) {
+    color: transparent;
+    -webkit-text-stroke: 1.4px #1e293b;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .word-paper :global(.doc-wordart.wa-glass) {
+    border-radius: 12px;
+    border: 1px solid rgba(46, 117, 182, 0.35);
+    background: rgba(46, 117, 182, 0.08);
+  }
+  .word-paper :global(.doc-signature) {
+    margin: 22px 0 12px;
+    max-width: 280px;
+  }
+  .word-paper :global(.doc-signature .sig-line) {
+    height: 28px;
+    border-bottom: 1.5px solid currentColor;
+    margin-bottom: 5px;
+    opacity: 0.72;
+  }
+  .word-paper :global(.doc-signature .sig-name) {
+    margin: 0;
+    font-size: 11pt;
+  }
+  .word-paper :global(.doc-signature .sig-role) {
+    margin: 1px 0 0;
+    font-size: 9.5pt;
+    opacity: 0.72;
+  }
+  .word-paper :global(.doc-quickpart) {
+    padding: 0 3px;
+    border-radius: 3px;
+    background: rgba(46, 117, 182, 0.1);
+  }
+  .word-paper :global(p.doc-dropcap-margin) {
+    position: relative;
+    padding-left: 3.1em;
+  }
+  .word-paper :global(p.doc-dropcap-margin::first-letter) {
+    float: left;
+    margin-left: -1.1em;
+    font-size: 3.1em;
+    line-height: 0.82;
+    font-weight: 700;
+    font-family: Georgia, serif;
+  }
+  /* Phase 4 References & View Styles */
+  .word-paper :global(.juno-toc.toc-modern) {
+    border-left: 4px solid #2e75b6;
+    background: rgba(46, 117, 182, 0.05);
+    padding: 12px 16px;
+    border-radius: 8px;
+  }
+  .word-paper :global(.juno-toc.toc-minimal) {
+    border: none;
+    border-top: 1px solid rgba(100, 116, 139, 0.32);
+    border-bottom: 1px solid rgba(100, 116, 139, 0.32);
+    background: transparent;
+    padding: 10px 4px;
+  }
+  .word-paper :global(.doc-index-mark) {
+    border-bottom: 1px dotted #10b981;
+  }
+  .word-paper :global(.doc-toa-mark) {
+    border-bottom: 1px dotted #8b5cf6;
+  }
+  .word-paper :global(.doc-index),
+  .word-paper :global(.doc-toa),
+  .word-paper :global(.doc-bibliography) {
+    margin: 16px 0;
+    padding: 12px 16px;
+    border-radius: 8px;
+    border: 1px solid rgba(100, 116, 139, 0.28);
+    background: rgba(100, 116, 139, 0.04);
+  }
+  .word-paper :global(.doc-idx-cols) {
+    column-count: 2;
+    column-gap: 24px;
+    margin-top: 8px;
+  }
+  .word-paper :global(.doc-idx-letter) {
+    margin: 8px 0 2px;
+    font-size: 11.5pt;
+    border-bottom: 1px solid rgba(100, 116, 139, 0.25);
+  }
+  .word-paper :global(.doc-idx-item),
+  .word-paper :global(.doc-toa-item) {
+    margin: 2px 0;
+    font-size: 10.5pt;
+  }
+  .word-paper :global(.doc-toa-cat-h) {
+    margin: 10px 0 3px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 10pt;
+  }
+  /* View Modes: Web Layout, Draft View, Gridlines, Split Window */
+  .paper-scroll.view-web .paper-zoom-frame,
+  .paper-scroll.view-web .paper-scale-stage {
+    width: 100% !important;
+    transform: none !important;
+  }
+  .paper-scroll.view-web .page-sheets-backdrop {
+    display: none;
+  }
+  .paper-scroll.view-web .word-paper {
+    width: 100% !important;
+    max-width: 1180px;
+    margin: 0 auto;
+    background: rgba(255, 255, 255, 0.96);
+    color: #1e293b;
+    border-radius: 10px;
+    min-height: calc(100vh - 180px);
+    padding: 28px 44px !important;
+  }
+  .paper-scroll.view-draft .page-sheets-backdrop {
+    display: none;
+  }
+  .paper-scroll.view-draft .word-paper {
+    background: rgba(255, 255, 255, 0.96);
+    color: #1e293b;
+    border-radius: 6px;
+    border: 1px dashed rgba(100, 116, 139, 0.35);
+    padding: 20px 36px !important;
+  }
+  .paper-scroll.show-gridlines .word-paper {
+    background-image:
+      linear-gradient(to right, rgba(46, 117, 182, 0.14) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(46, 117, 182, 0.14) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+  .split-ref-pane {
+    height: 36%;
+    min-height: 150px;
+    max-height: 46%;
+    display: flex;
+    flex-direction: column;
+    background: rgba(var(--panel-rgb), 0.72);
+    flex-shrink: 0;
+  }
+  .split-ref-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 12px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .split-ref-acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .split-ref-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 28px;
+    font-size: 11.5pt;
+    line-height: 1.5;
+  }
+  /* Manage Sources Modal */
+  .src-modal-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .src-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .src-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+  .src-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 9px;
+  }
+  .src-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .src-meta span {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .src-acts {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .src-foot {
+    display: flex;
+    justify-content: flex-end;
+  }
+  /* Immersive Reader Overlay */
+  .imm-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .imm-overlay.imm-sepia {
+    background: #f6f0e4;
+    color: #2b241c;
+  }
+  .imm-overlay.imm-light {
+    background: #ffffff;
+    color: #111827;
+  }
+  .imm-overlay.imm-dark {
+    background: #0f172a;
+    color: #e2e8f0;
+  }
+  .imm-bar {
+    position: relative;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px;
+    background: rgba(var(--panel-rgb), 0.92);
+    color: var(--ink);
+  }
+  .imm-title {
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .imm-ctrl-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .imm-rng {
+    width: 78px;
+    accent-color: var(--brand);
+  }
+  .imm-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 44px 24px 96px;
+  }
+  .imm-doc {
+    max-width: 740px;
+    margin: 0 auto;
+    font-family: Georgia, 'Times New Roman', serif;
+  }
+  .imm-doc.sp-normal {
+    line-height: 1.65;
+    letter-spacing: 0.01em;
+    word-spacing: 0.04em;
+  }
+  .imm-doc.sp-wide {
+    line-height: 1.95;
+    letter-spacing: 0.04em;
+    word-spacing: 0.14em;
+  }
+  .imm-doc.sp-extra {
+    line-height: 2.25;
+    letter-spacing: 0.07em;
+    word-spacing: 0.24em;
+  }
+  .imm-mask-top,
+  .imm-mask-bot {
+    position: fixed;
+    left: 0;
+    right: 0;
+    background: rgba(0, 0, 0, 0.52);
+    pointer-events: none;
+    z-index: 10;
+    transition: height 80ms ease-out, top 80ms ease-out;
+  }
+  .imm-mask-top {
+    top: 52px;
+  }
+  .imm-mask-bot {
+    bottom: 0;
   }
 </style>

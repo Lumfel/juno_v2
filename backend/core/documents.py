@@ -1525,7 +1525,10 @@ class _RichHtmlToBlocks(HTMLParser):
         self._block_align: str = ""
         self._block_meta: dict[str, Any] = {}
         self._figure_align: str = "center"
-        self._figure_wrap: str = "top_bottom"
+        self._figure_wrap: str = "inline"
+        self._figure_x: float = 0.0
+        self._figure_y: float = 0.0
+        self._figure_z: int = 0
         self._runs: list[dict[str, Any]] = []
         self._list_stack: list[str] = []
         self._bold = 0
@@ -1634,13 +1637,26 @@ class _RichHtmlToBlocks(HTMLParser):
         if t == "figure":
             self._flush_runs()
             wr = attr_map.get("data-wrap", "").strip().lower()
-            self._figure_wrap = wr if wr in ("inline", "square_left", "square_right", "top_bottom") else "top_bottom"
+            valid_wraps = ("inline", "square", "square_left", "square_right", "tight", "through", "top_bottom", "behind", "in_front")
+            self._figure_wrap = wr if wr in valid_wraps else "inline"
             if self._figure_wrap == "square_left":
                 self._figure_align = "left"
             elif self._figure_wrap == "square_right":
                 self._figure_align = "right"
             else:
                 self._figure_align = _parse_css_align(style) or attr_map.get("data-align", "center") or "center"
+            try:
+                self._figure_x = max(-2000.0, min(2000.0, float(attr_map.get("data-x", "0") or 0)))
+            except ValueError:
+                self._figure_x = 0.0
+            try:
+                self._figure_y = max(-2000.0, min(2000.0, float(attr_map.get("data-y", "0") or 0)))
+            except ValueError:
+                self._figure_y = 0.0
+            try:
+                self._figure_z = max(-10, min(100, int(attr_map.get("data-z", "0") or 0)))
+            except ValueError:
+                self._figure_z = 0
         elif t == "figcaption":
             self._flush_runs()
             self._block_kind = "p"
@@ -1653,7 +1669,8 @@ class _RichHtmlToBlocks(HTMLParser):
             self._block_meta = self._capture_para_meta(attr_map)
         elif t in ("p", "div"):
             self._flush_runs()
-            if t == "div" and ("doc-section-break" in cls.split() or attr_map.get("data-section-id")):
+            cls_tokens = cls.split()
+            if t == "div" and ("doc-section-break" in cls_tokens or attr_map.get("data-section-id")):
                 self._section_break_depth += 1
                 bt = attr_map.get("data-break-type", "next_page").strip().lower()
                 self.blocks.append(
@@ -1663,6 +1680,11 @@ class _RichHtmlToBlocks(HTMLParser):
                         "break_type": "continuous" if bt == "continuous" else "next_page",
                     }
                 )
+                return
+            if t == "div" and "doc-equation" in cls_tokens:
+                self._block_kind = "equation"
+                self._block_align = "center"
+                self._block_meta = {}
                 return
             self._block_kind = "p"
             self._block_align = _parse_css_align(style) or attr_map.get("align", "").lower()
@@ -1678,6 +1700,18 @@ class _RichHtmlToBlocks(HTMLParser):
             src = attr_map.get("src", "").strip()
             alt = attr_map.get("alt", "").strip()
             crop_str = attr_map.get("data-crop", "").strip()
+            try:
+                w_px = max(24, min(2400, int(attr_map.get("data-w-px", "0") or 0))) if attr_map.get("data-w-px") else 0
+            except ValueError:
+                w_px = 0
+            try:
+                h_px = max(24, min(2400, int(attr_map.get("data-h-px", "0") or 0))) if attr_map.get("data-h-px") else 0
+            except ValueError:
+                h_px = 0
+            try:
+                rot_deg = max(-360, min(360, int(round(float(attr_map.get("data-rot", "0") or 0)))))
+            except ValueError:
+                rot_deg = 0
             if src:
                 self.blocks.append(
                     {
@@ -1685,8 +1719,14 @@ class _RichHtmlToBlocks(HTMLParser):
                         "src": src,
                         "alt": alt,
                         "width_pct": _parse_img_width_pct(attr_map),
+                        "width_px": w_px,
+                        "height_px": h_px,
+                        "rotation": rot_deg,
                         "align": self._figure_align,
                         "wrap": self._figure_wrap,
+                        "x_px": self._figure_x,
+                        "y_px": self._figure_y,
+                        "z_idx": self._figure_z,
                         "crop": crop_str if _CROP_ATTR_RE.match(crop_str) else "",
                     }
                 )
@@ -3383,6 +3423,153 @@ class DocumentsService:
                             }
                             _append_hf_text_with_tokens(paragraph, txt, r_style)
 
+                def _prepare_hf_logo_source(logo_p: Path, opacity: float, washout: bool) -> Any:
+                    if not washout and opacity >= 0.99:
+                        return str(logo_p)
+                    try:
+                        from PIL import ImageEnhance
+                        with Image.open(logo_p) as im_l:
+                            rgba = im_l.convert("RGBA")
+                            if washout:
+                                rgb = rgba.convert("RGB")
+                                rgb = ImageEnhance.Brightness(rgb).enhance(1.38)
+                                rgb = ImageEnhance.Contrast(rgb).enhance(0.45)
+                                r_ch, g_ch, b_ch = rgb.split()
+                                a_ch = rgba.split()[3]
+                                rgba = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+                            eff_op = max(0.15, min(1.0, opacity * (0.55 if washout else 1.0)))
+                            if eff_op < 0.99:
+                                r_ch, g_ch, b_ch, a_ch = rgba.split()
+                                a_ch = a_ch.point(lambda px: int(round(px * eff_op)))
+                                rgba = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+                            buf_l = io.BytesIO()
+                            rgba.save(buf_l, format="PNG")
+                            buf_l.seek(0)
+                            return buf_l
+                    except Exception:
+                        return str(logo_p)
+
+                def _apply_drawing_ooxml(
+                    run_obj: Any,
+                    *,
+                    wrap_mode: str = "inline",
+                    align: str = "center",
+                    x_px: float = 0.0,
+                    y_px: float = 0.0,
+                    z_idx: int = 0,
+                    rot_deg: int = 0,
+                    alt_text: str = "",
+                ) -> None:
+                    """Apply alt text, rotation, and optional OOXML wp:anchor wrapping to a picture run."""
+                    try:
+                        from copy import deepcopy
+                        drawing = run_obj._r.find(qn("w:drawing"))
+                        if drawing is None:
+                            return
+                        inline = drawing.find(qn("wp:inline"))
+                        if inline is None:
+                            return
+                        doc_pr = inline.find(qn("wp:docPr"))
+                        if doc_pr is not None and alt_text:
+                            doc_pr.set("descr", alt_text[:240])
+                        graphic = inline.find(qn("a:graphic"))
+                        if graphic is not None and rot_deg:
+                            for xfrm in graphic.iter(qn("a:xfrm")):
+                                rot_60k = int(round((rot_deg % 360) * 60000))
+                                xfrm.set("rot", str(rot_60k))
+                                break
+                        wm = (wrap_mode or "inline").strip().lower()
+                        if wm == "inline":
+                            return
+                        extent = inline.find(qn("wp:extent"))
+                        if extent is None or graphic is None:
+                            return
+                        anchor = OxmlElement("wp:anchor")
+                        anchor.set("distT", "0")
+                        anchor.set("distB", "0")
+                        anchor.set("distL", "114300")
+                        anchor.set("distR", "114300")
+                        anchor.set("simplePos", "0")
+                        rel_h = 251658240 + max(-10, min(100, int(z_idx))) * 100
+                        anchor.set("relativeHeight", str(rel_h))
+                        anchor.set("behindDoc", "1" if wm == "behind" else "0")
+                        anchor.set("locked", "0")
+                        anchor.set("layoutInCell", "1")
+                        anchor.set("allowOverlap", "1")
+
+                        simple_pos = OxmlElement("wp:simplePos")
+                        simple_pos.set("x", "0")
+                        simple_pos.set("y", "0")
+                        anchor.append(simple_pos)
+
+                        pos_h = OxmlElement("wp:positionH")
+                        pos_h.set("relativeFrom", "column")
+                        if abs(x_px) > 0.5 and wm in ("behind", "in_front"):
+                            h_off = OxmlElement("wp:posOffset")
+                            h_off.text = str(int(round(x_px * 9525)))
+                            pos_h.append(h_off)
+                        else:
+                            h_al = OxmlElement("wp:align")
+                            h_al.text = "left" if align == "left" else ("right" if align == "right" else "center")
+                            pos_h.append(h_al)
+                        anchor.append(pos_h)
+
+                        pos_v = OxmlElement("wp:positionV")
+                        pos_v.set("relativeFrom", "paragraph")
+                        v_off = OxmlElement("wp:posOffset")
+                        v_off.text = str(int(round(y_px * 9525)))
+                        pos_v.append(v_off)
+                        anchor.append(pos_v)
+
+                        anchor.append(deepcopy(extent))
+                        eff_ext = inline.find(qn("wp:effectExtent"))
+                        if eff_ext is not None:
+                            anchor.append(deepcopy(eff_ext))
+                        else:
+                            ee = OxmlElement("wp:effectExtent")
+                            for a_k in ("l", "t", "r", "b"):
+                                ee.set(a_k, "0")
+                            anchor.append(ee)
+
+                        if wm in ("square", "square_left", "square_right"):
+                            w_el = OxmlElement("wp:wrapSquare")
+                            w_el.set("wrapText", "bothSides")
+                            anchor.append(w_el)
+                        elif wm in ("tight", "through"):
+                            w_el = OxmlElement("wp:wrapTight" if wm == "tight" else "wp:wrapThrough")
+                            w_el.set("wrapText", "bothSides")
+                            poly = OxmlElement("wp:wrapPolygon")
+                            poly.set("edited", "0")
+                            for tag_p, px, py in (
+                                ("wp:start", "0", "0"),
+                                ("wp:lineTo", "0", "21600"),
+                                ("wp:lineTo", "21600", "21600"),
+                                ("wp:lineTo", "21600", "0"),
+                                ("wp:lineTo", "0", "0"),
+                            ):
+                                pt_el = OxmlElement(tag_p)
+                                pt_el.set("x", px)
+                                pt_el.set("y", py)
+                                poly.append(pt_el)
+                            w_el.append(poly)
+                            anchor.append(w_el)
+                        elif wm == "top_bottom":
+                            anchor.append(OxmlElement("wp:wrapTopAndBottom"))
+                        else:
+                            # behind / in_front
+                            anchor.append(OxmlElement("wp:wrapNone"))
+
+                        if doc_pr is not None:
+                            anchor.append(deepcopy(doc_pr))
+                        c_nv = inline.find(qn("wp:cNvGraphicFramePr"))
+                        if c_nv is not None:
+                            anchor.append(deepcopy(c_nv))
+                        anchor.append(deepcopy(graphic))
+                        drawing.remove(inline)
+                        drawing.append(anchor)
+                    except Exception:
+                        pass
+
                 def _write_hf_part(
                     part_obj: Any,
                     left_t: str,
@@ -3395,6 +3582,9 @@ class DocumentsService:
                     logo_url: str = "",
                     logo_height_px: int = 32,
                     logo_align: str = "left",
+                    logo_opacity: float = 1.0,
+                    logo_washout: bool = False,
+                    logo_behind: bool = False,
                     bg_tint: str = "",
                 ) -> None:
                     l_txt = sanitize_hf_slot_html(left_t).strip()
@@ -3422,8 +3612,16 @@ class DocumentsService:
                         if logo_path is not None and logo_align == slot_name:
                             try:
                                 run_img = p_hf.add_run()
-                                run_img.add_picture(str(logo_path), height=Inches(max(18, min(72, int(logo_height_px))) / 96.0))
-                                if slot_html:
+                                logo_src = _prepare_hf_logo_source(logo_path, logo_opacity, logo_washout)
+                                run_img.add_picture(logo_src, height=Inches(max(18, min(72, int(logo_height_px))) / 96.0))
+                                if logo_behind:
+                                    _apply_drawing_ooxml(
+                                        run_img,
+                                        wrap_mode="behind",
+                                        align=logo_align,
+                                        alt_text="Header/Footer Logo",
+                                    )
+                                if slot_html and not logo_behind:
                                     p_hf.add_run("  ")
                             except Exception:
                                 pass
@@ -3498,6 +3696,15 @@ class DocumentsService:
                 wm_text = str(hf_cfg.get("watermark_text") or base_hf_cfg.get("watermark_text") or record.get("watermark_text") or "").strip()
 
                 if sec_index == 0 or not link_hdr:
+                    hdr_logo_kw = dict(
+                        logo_url=str(hf_cfg.get("header_logo_url") or ""),
+                        logo_height_px=int(hf_cfg.get("header_logo_height_px") or 32),
+                        logo_align=str(hf_cfg.get("header_logo_align") or "left"),
+                        logo_opacity=float(hf_cfg.get("header_logo_opacity", 1.0)),
+                        logo_washout=bool(hf_cfg.get("header_logo_washout", False)),
+                        logo_behind=bool(hf_cfg.get("header_logo_behind", False)),
+                        bg_tint=str(hf_cfg.get("header_bg_tint") or ""),
+                    )
                     _write_hf_part(
                         target_sec.header,
                         hf_cfg["header_left"],
@@ -3506,10 +3713,7 @@ class DocumentsService:
                         is_header=True,
                         include_auto_pn=pn_in_header,
                         add_border=bool(hf_cfg["header_border"]),
-                        logo_url=str(hf_cfg.get("header_logo_url") or ""),
-                        logo_height_px=int(hf_cfg.get("header_logo_height_px") or 32),
-                        logo_align=str(hf_cfg.get("header_logo_align") or "left"),
-                        bg_tint=str(hf_cfg.get("header_bg_tint") or ""),
+                        **hdr_logo_kw,
                     )
                     if wm_text:
                         _inject_docx_watermark(target_sec.header, wm_text, sec_index * 3 + 1)
@@ -3522,10 +3726,7 @@ class DocumentsService:
                             is_header=True,
                             include_auto_pn=False,
                             add_border=bool(hf_cfg["header_border"]),
-                            logo_url=str(hf_cfg.get("header_logo_url") or ""),
-                            logo_height_px=int(hf_cfg.get("header_logo_height_px") or 32),
-                            logo_align=str(hf_cfg.get("header_logo_align") or "left"),
-                            bg_tint=str(hf_cfg.get("header_bg_tint") or ""),
+                            **hdr_logo_kw,
                         )
                         if wm_text:
                             _inject_docx_watermark(target_sec.first_page_header, wm_text, sec_index * 3 + 2)
@@ -3538,15 +3739,21 @@ class DocumentsService:
                             is_header=True,
                             include_auto_pn=pn_in_header,
                             add_border=bool(hf_cfg["header_border"]),
-                            logo_url=str(hf_cfg.get("header_logo_url") or ""),
-                            logo_height_px=int(hf_cfg.get("header_logo_height_px") or 32),
-                            logo_align=str(hf_cfg.get("header_logo_align") or "left"),
-                            bg_tint=str(hf_cfg.get("header_bg_tint") or ""),
+                            **hdr_logo_kw,
                         )
                         if wm_text:
                             _inject_docx_watermark(target_sec.even_page_header, wm_text, sec_index * 3 + 3)
 
                 if sec_index == 0 or not link_ftr:
+                    ftr_logo_kw = dict(
+                        logo_url=str(hf_cfg.get("footer_logo_url") or ""),
+                        logo_height_px=int(hf_cfg.get("footer_logo_height_px") or 24),
+                        logo_align=str(hf_cfg.get("footer_logo_align") or "left"),
+                        logo_opacity=float(hf_cfg.get("footer_logo_opacity", 1.0)),
+                        logo_washout=bool(hf_cfg.get("footer_logo_washout", False)),
+                        logo_behind=bool(hf_cfg.get("footer_logo_behind", False)),
+                        bg_tint=str(hf_cfg.get("footer_bg_tint") or ""),
+                    )
                     _write_hf_part(
                         target_sec.footer,
                         hf_cfg["footer_left"],
@@ -3555,10 +3762,7 @@ class DocumentsService:
                         is_header=False,
                         include_auto_pn=pn_in_footer,
                         add_border=bool(hf_cfg["footer_border"]),
-                        logo_url=str(hf_cfg.get("footer_logo_url") or ""),
-                        logo_height_px=int(hf_cfg.get("footer_logo_height_px") or 24),
-                        logo_align=str(hf_cfg.get("footer_logo_align") or "left"),
-                        bg_tint=str(hf_cfg.get("footer_bg_tint") or ""),
+                        **ftr_logo_kw,
                     )
                     if hf_cfg["different_first_page"]:
                         _write_hf_part(
@@ -3569,10 +3773,7 @@ class DocumentsService:
                             is_header=False,
                             include_auto_pn=False,
                             add_border=bool(hf_cfg["footer_border"]),
-                            logo_url=str(hf_cfg.get("footer_logo_url") or ""),
-                            logo_height_px=int(hf_cfg.get("footer_logo_height_px") or 24),
-                            logo_align=str(hf_cfg.get("footer_logo_align") or "left"),
-                            bg_tint=str(hf_cfg.get("footer_bg_tint") or ""),
+                            **ftr_logo_kw,
                         )
                     if hf_cfg["different_odd_even"]:
                         _write_hf_part(
@@ -3583,10 +3784,7 @@ class DocumentsService:
                             is_header=False,
                             include_auto_pn=pn_in_footer,
                             add_border=bool(hf_cfg["footer_border"]),
-                            logo_url=str(hf_cfg.get("footer_logo_url") or ""),
-                            logo_height_px=int(hf_cfg.get("footer_logo_height_px") or 24),
-                            logo_align=str(hf_cfg.get("footer_logo_align") or "left"),
-                            bg_tint=str(hf_cfg.get("footer_bg_tint") or ""),
+                            **ftr_logo_kw,
                         )
             except Exception:
                 if sec_index == 0:
@@ -3652,14 +3850,43 @@ class DocumentsService:
                 p = docx_obj.add_paragraph("─" * 48)
                 p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 continue
+            if kind == "equation":
+                eq_txt = "".join(r.get("text", "") for r in blk.get("runs", [])).strip()
+                if eq_txt:
+                    p_eq = docx_obj.add_paragraph()
+                    p_eq.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    p_eq.paragraph_format.space_before = Pt(8)
+                    p_eq.paragraph_format.space_after = Pt(8)
+                    r_eq = p_eq.add_run(eq_txt)
+                    r_eq.font.name = "Cambria Math"
+                    r_eq.font.size = Pt(13)
+                    try:
+                        from docx.oxml import OxmlElement as _EqEl
+                        from docx.oxml.ns import qn as _eq_qn
+
+                        pPr = p_eq._p.get_or_add_pPr()
+                        shd = _EqEl("w:shd")
+                        shd.set(_eq_qn("w:val"), "clear")
+                        shd.set(_eq_qn("w:color"), "auto")
+                        shd.set(_eq_qn("w:fill"), "F8FAFC")
+                        pPr.append(shd)
+                    except Exception:
+                        pass
+                continue
             if kind == "img":
                 img_path = self._resolve_local_image(str(blk.get("src", "")))
                 if img_path is not None:
                     p = docx_obj.add_paragraph()
                     img_al = str(blk.get("align", "center")).lower()
                     p.alignment = align_map.get(img_al, WD_ALIGN_PARAGRAPH.CENTER)
+                    w_px = int(blk.get("width_px", 0) or 0)
+                    h_px = int(blk.get("height_px", 0) or 0)
                     w_pct = int(blk.get("width_pct", 85))
-                    target_w = max(1.2, min(max_img_w, max_img_w * (w_pct / 100.0)))
+                    target_w = (
+                        max(0.4, min(max_img_w, w_px / 96.0))
+                        if w_px > 0
+                        else max(1.2, min(max_img_w, max_img_w * (w_pct / 100.0)))
+                    )
                     crop_raw = str(blk.get("crop") or "").strip()
                     try:
                         img_source: Any = str(img_path)
@@ -3679,7 +3906,117 @@ class DocumentsService:
                                     cropped.save(cbuf, format="PNG")
                                     cbuf.seek(0)
                                     img_source = cbuf
-                        p.add_run().add_picture(img_source, width=Inches(target_w))
+                        img_run = p.add_run()
+                        if h_px > 0 and w_px > 0:
+                            img_run.add_picture(img_source, width=Inches(target_w), height=Inches(max(0.3, min(10.0, h_px / 96.0))))
+                        else:
+                            img_run.add_picture(img_source, width=Inches(target_w))
+                        # Apply OOXML wp:anchor wrapping, rotation, and alt text
+                        wrap_m = str(blk.get("wrap", "inline") or "inline").lower()
+                        alt_t = str(blk.get("alt", "") or "")
+                        rot_d = int(blk.get("rotation", 0) or 0)
+                        if wrap_m != "inline" or alt_t or rot_d:
+                            from docx.oxml import OxmlElement as _ImgEl
+                            from docx.oxml.ns import qn as _img_qn
+                            from copy import deepcopy as _img_deepcopy
+
+                            drawing = img_run._r.find(_img_qn("w:drawing"))
+                            inline = drawing.find(_img_qn("wp:inline")) if drawing is not None else None
+                            if drawing is not None and inline is not None:
+                                doc_pr = inline.find(_img_qn("wp:docPr"))
+                                if doc_pr is not None and alt_t:
+                                    doc_pr.set("descr", alt_t[:240])
+                                graphic = inline.find(_img_qn("a:graphic"))
+                                if graphic is not None and rot_d:
+                                    for xfrm in graphic.iter(_img_qn("a:xfrm")):
+                                        xfrm.set("rot", str(int(round((rot_d % 360) * 60000))))
+                                        break
+                                if wrap_m != "inline":
+                                    extent = inline.find(_img_qn("wp:extent"))
+                                    if extent is not None and graphic is not None:
+                                        anchor = _ImgEl("wp:anchor")
+                                        anchor.set("distT", "0")
+                                        anchor.set("distB", "0")
+                                        anchor.set("distL", "114300")
+                                        anchor.set("distR", "114300")
+                                        anchor.set("simplePos", "0")
+                                        rel_h = 251658240 + max(-10, min(100, int(blk.get("z_idx", 0) or 0))) * 100
+                                        anchor.set("relativeHeight", str(rel_h))
+                                        anchor.set("behindDoc", "1" if wrap_m == "behind" else "0")
+                                        anchor.set("locked", "0")
+                                        anchor.set("layoutInCell", "1")
+                                        anchor.set("allowOverlap", "1")
+
+                                        sp = _ImgEl("wp:simplePos")
+                                        sp.set("x", "0")
+                                        sp.set("y", "0")
+                                        anchor.append(sp)
+
+                                        ph = _ImgEl("wp:positionH")
+                                        ph.set("relativeFrom", "column")
+                                        x_val = float(blk.get("x_px", 0.0) or 0.0)
+                                        if abs(x_val) > 0.5 and wrap_m in ("behind", "in_front"):
+                                            ho = _ImgEl("wp:posOffset")
+                                            ho.text = str(int(round(x_val * 9525)))
+                                            ph.append(ho)
+                                        else:
+                                            ha = _ImgEl("wp:align")
+                                            ha.text = "left" if img_al == "left" else ("right" if img_al == "right" else "center")
+                                            ph.append(ha)
+                                        anchor.append(ph)
+
+                                        pv = _ImgEl("wp:positionV")
+                                        pv.set("relativeFrom", "paragraph")
+                                        vo = _ImgEl("wp:posOffset")
+                                        vo.text = str(int(round(float(blk.get("y_px", 0.0) or 0.0) * 9525)))
+                                        pv.append(vo)
+                                        anchor.append(pv)
+
+                                        anchor.append(_img_deepcopy(extent))
+                                        ee_src = inline.find(_img_qn("wp:effectExtent"))
+                                        if ee_src is not None:
+                                            anchor.append(_img_deepcopy(ee_src))
+                                        else:
+                                            ee = _ImgEl("wp:effectExtent")
+                                            for ak in ("l", "t", "r", "b"):
+                                                ee.set(ak, "0")
+                                            anchor.append(ee)
+
+                                        if wrap_m in ("square", "square_left", "square_right"):
+                                            we = _ImgEl("wp:wrapSquare")
+                                            we.set("wrapText", "bothSides")
+                                            anchor.append(we)
+                                        elif wrap_m in ("tight", "through"):
+                                            we = _ImgEl("wp:wrapTight" if wrap_m == "tight" else "wp:wrapThrough")
+                                            we.set("wrapText", "bothSides")
+                                            poly = _ImgEl("wp:wrapPolygon")
+                                            poly.set("edited", "0")
+                                            for t_p, px_s, py_s in (
+                                                ("wp:start", "0", "0"),
+                                                ("wp:lineTo", "0", "21600"),
+                                                ("wp:lineTo", "21600", "21600"),
+                                                ("wp:lineTo", "21600", "0"),
+                                                ("wp:lineTo", "0", "0"),
+                                            ):
+                                                pe = _ImgEl(t_p)
+                                                pe.set("x", px_s)
+                                                pe.set("y", py_s)
+                                                poly.append(pe)
+                                            we.append(poly)
+                                            anchor.append(we)
+                                        elif wrap_m == "top_bottom":
+                                            anchor.append(_ImgEl("wp:wrapTopAndBottom"))
+                                        else:
+                                            anchor.append(_ImgEl("wp:wrapNone"))
+
+                                        if doc_pr is not None:
+                                            anchor.append(_img_deepcopy(doc_pr))
+                                        cnv = inline.find(_img_qn("wp:cNvGraphicFramePr"))
+                                        if cnv is not None:
+                                            anchor.append(_img_deepcopy(cnv))
+                                        anchor.append(_img_deepcopy(graphic))
+                                        drawing.remove(inline)
+                                        drawing.append(anchor)
                     except Exception:
                         pass
                 continue

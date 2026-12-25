@@ -581,9 +581,10 @@
   .hf-top-strip {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
     padding: 5px 12px;
-    overflow-x: auto;
+    overflow: hidden;
   }
   .hf-ctx-badge {
     font-size: 10.5px;
@@ -673,9 +674,10 @@
   .hf-band {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
     padding: 5px 12px;
-    overflow-x: auto;
+    overflow: hidden;
     min-height: 36px;
   }
   .hf-grp {

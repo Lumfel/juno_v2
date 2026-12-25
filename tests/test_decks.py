@@ -826,3 +826,108 @@ def test_slides_phase8_crop_shape_filters_custom_svg_and_summary_zoom_pptx(tmp_p
     slide_xml = prs.slides[0]._element.xml
     assert 'descr="Team milestone portrait"' in slide_xml
 
+
+def test_slides_phase6_equation_media_motion_path_and_wipe_roundtrip(tmp_path: Path):
+    """Phase 6: Equation, local media, motion_path metadata, and wipe transition persist and export cleanly to .pptx."""
+    import xml.etree.ElementTree as ET
+
+    app = create_app(
+        mode="web",
+        db_path=tmp_path / "decks_p6.db",
+        music_dir=tmp_path / "music",
+        gallery_dir=tmp_path / "gallery",
+        media_dir=tmp_path / "media",
+    )
+    client = TestClient(app)
+
+    slides = [
+        {
+            "id": "p6_s1",
+            "layout": "blank",
+            "transition": "wipe",
+            "transition_ms": 650,
+            "notes": "Phase 6 round-trip slide.",
+            "elements": [
+                {
+                    "id": "eq_1",
+                    "kind": "equation",
+                    "x": 12,
+                    "y": 14,
+                    "w": 42,
+                    "h": 18,
+                    "z": 1,
+                    "text": "E = mc²",
+                    "font_size": 28,
+                },
+                {
+                    "id": "med_1",
+                    "kind": "media",
+                    "x": 58,
+                    "y": 14,
+                    "w": 34,
+                    "h": 28,
+                    "z": 2,
+                    "media_kind": "video",
+                    "title": "Product Walkthrough",
+                    "filename": "demo_clip.mp4",
+                    "autoplay": True,
+                    "loop": True,
+                },
+                {
+                    "id": "shp_mp",
+                    "kind": "shape",
+                    "x": 20,
+                    "y": 54,
+                    "w": 24,
+                    "h": 16,
+                    "z": 3,
+                    "shape_kind": "rounded",
+                    "text": "Animated Node",
+                    "motion_path": {"kind": "arc", "dxPct": 24, "dyPct": -12},
+                },
+            ],
+        }
+    ]
+
+    r_create = client.post(
+        "/api/decks",
+        json={"title": "Phase 6 PPTX Parity", "theme_preset": "juno_night", "slides": slides},
+    )
+    assert r_create.status_code == 201
+    deck = r_create.json()["deck"]
+    assert deck["slides"][0]["transition"] == "wipe"
+    by_id = {e["id"]: e for e in deck["slides"][0]["elements"]}
+    assert by_id["eq_1"]["kind"] == "equation"
+    assert by_id["eq_1"]["text"] == "E = mc²"
+    assert by_id["med_1"]["kind"] == "media"
+    assert by_id["med_1"]["filename"] == "demo_clip.mp4"
+    assert by_id["shp_mp"]["motion_path"] == {"kind": "arc", "dxPct": 24.0, "dyPct": -12.0}
+
+    r_exp = client.get(f"/api/decks/{deck['id']}/export")
+    assert r_exp.status_code == 200
+    assert r_exp.content[:2] == b"PK"
+
+    prs = Presentation(io.BytesIO(r_exp.content))
+    assert len(prs.slides) == 1
+    slide_xml = prs.slides[0]._element.xml
+    ET.fromstring(slide_xml)
+    assert "E = mc²" in slide_xml
+    assert "LOCAL VIDEO" in slide_xml
+    assert "media/demo_clip.mp4" in slide_xml
+    assert "juno:motionPath=arc:24.0:-12.0" in slide_xml
+
+    # Re-import exported .pptx to confirm clean round-trip
+    r_imp = client.post(
+        "/api/decks/import",
+        files={
+            "file": (
+                "phase6_roundtrip.pptx",
+                r_exp.content,
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            )
+        },
+    )
+    assert r_imp.status_code == 201
+    assert len(r_imp.json()["deck"]["slides"]) == 1
+
+

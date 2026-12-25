@@ -18,7 +18,13 @@
 
 <script lang="ts">
   import { onDestroy, onMount, setContext, type Snippet } from 'svelte';
-  import { loadCommandPanelSettings } from '../../lib/commandPanelSettings';
+  import {
+    COMMAND_PANEL_SETTINGS_EVENT,
+    COMMAND_PANEL_SETTINGS_STORAGE_KEY,
+    loadCommandPanelSettings,
+    normalizeCommandPanelSettings,
+    type CommandPanelSettings
+  } from '../../lib/commandPanelSettings';
 
   interface Props {
     tabs: RibbonTabItem[];
@@ -42,7 +48,7 @@
     belowDeck
   }: Props = $props();
 
-  const savedPrefs = loadCommandPanelSettings();
+  let savedPrefs = $state<CommandPanelSettings>(loadCommandPanelSettings());
   const effTransitionStyle = $derived(transitionStyle ?? savedPrefs.transitionStyle ?? 'panes');
   const effPaneTransitions = $derived(paneTransitions ?? savedPrefs.paneTransitions ?? true);
 
@@ -86,6 +92,18 @@
     };
     mq?.addEventListener?.('change', onMqChange);
 
+    const onSettingsEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<CommandPanelSettings>).detail;
+      savedPrefs = detail ? normalizeCommandPanelSettings(detail) : loadCommandPanelSettings();
+    };
+    const onStorageChange = (ev: StorageEvent) => {
+      if (!ev.key || ev.key === COMMAND_PANEL_SETTINGS_STORAGE_KEY) {
+        savedPrefs = loadCommandPanelSettings();
+      }
+    };
+    window.addEventListener(COMMAND_PANEL_SETTINGS_EVENT, onSettingsEvent);
+    window.addEventListener('storage', onStorageChange);
+
     if (deckEl) {
       deckWidth = Math.round(deckEl.getBoundingClientRect().width) || 1440;
       if (typeof ResizeObserver !== 'undefined') {
@@ -101,6 +119,8 @@
 
     return () => {
       mq?.removeEventListener?.('change', onMqChange);
+      window.removeEventListener(COMMAND_PANEL_SETTINGS_EVENT, onSettingsEvent);
+      window.removeEventListener('storage', onStorageChange);
     };
   });
 

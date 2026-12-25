@@ -21,7 +21,7 @@ export type DeckThemePreset =
   | 'monochrome_noir'
   | 'gradient_prism';
 
-export type SlideTransition = 'none' | 'fade' | 'slide' | 'zoom';
+export type SlideTransition = 'none' | 'fade' | 'slide' | 'wipe' | 'zoom';
 export type ElementAnim = 'none' | 'fade_in' | 'fly_up' | 'zoom_in';
 export type SlideElementKind = 'text' | 'image' | 'shape' | 'table' | 'chart' | 'connector';
 export type ConnectorStyle = 'straight' | 'elbow' | 'curved';

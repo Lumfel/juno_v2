@@ -99,7 +99,8 @@ const SAFE_CSS_PROPS = new Set([
 
 const CLIP_PATH_INSET_RE =
   /^(?:inset\(\s*\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%\s+\d{1,2}(?:\.\d+)?%(?:\s+round\s+\d{1,3}px)?\s*\)|ellipse\([0-9.% a-z]+\)|polygon\([0-9.%, ]+\))$/i;
-const SAFE_TRANSFORM_RE = /^(?:(?:rotate\(-?\d{1,3}(?:\.\d+)?deg\)|scaleX\(-?1\)|scaleY\(-?1\)|scale\(-?1,\s*-?1\)|translate3d\([^)]+\))\s*){1,4}$/i;
+const SAFE_TRANSFORM_RE =
+  /^(?:(?:rotate\(-?\d{1,3}(?:\.\d+)?deg\)|scaleX\(-?1\)|scaleY\(-?1\)|scale\(-?1,\s*-?1\)|translate3d\(-?\d{1,4}(?:\.\d+)?px,\s*-?\d{1,4}(?:\.\d+)?px,\s*0(?:px)?\))\s*){1,4}$/i;
 const SAFE_FILTER_RE = /^(?:none|(?:(?:brightness|contrast|grayscale|sepia|opacity)\(\d{1,3}%\)\s*){1,5})$/i;
 const SAFE_ZINDEX_RE = /^-?\d{1,3}$/;
 const IMG_WRAP_MODES = new Set([
@@ -430,6 +431,20 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
     const sbn = (el.getAttribute('data-sb-node-id') || '').trim();
     if (sbn && SAFE_ID_ATTR_RE.test(sbn)) {
       outEl.setAttribute('data-sb-node-id', sbn);
+    }
+    const idxEntry = (el.getAttribute('data-index-entry') || '').replace(/\u0000/g, '').trim().slice(0, 100);
+    if (idxEntry) outEl.setAttribute('data-index-entry', idxEntry);
+    const toaCat = (el.getAttribute('data-toa-cat') || '').trim();
+    if (toaCat === 'Cases' || toaCat === 'Statutes' || toaCat === 'Rules') {
+      outEl.setAttribute('data-toa-cat', toaCat);
+    }
+    const toaCite = (el.getAttribute('data-toa-cite') || '').replace(/\u0000/g, '').trim().slice(0, 140);
+    if (toaCite) outEl.setAttribute('data-toa-cite', toaCite);
+    const qp = (el.getAttribute('data-qp') || '').trim().toLowerCase();
+    if (qp === 'author' || qp === 'title' || qp === 'date' || qp === 'wordcount') {
+      outEl.setAttribute('data-qp', qp);
+    }
+    if (sbn || idxEntry || toaCite) {
       const ttl = (el.getAttribute('title') || '').replace(/\u0000/g, '').trim().slice(0, 140);
       if (ttl) outEl.setAttribute('title', ttl);
     }
@@ -471,11 +486,22 @@ function cleanNode(node: Node, outDoc: Document): Node | null {
       }
     }
   } else if (tag === 'DIV') {
-    if ((el.getAttribute('data-juno-toc') || '').toLowerCase() === 'true') {
-      outEl.setAttribute('data-juno-toc', 'true');
+    for (const boolDivAttr of ['data-juno-toc', 'data-juno-lof', 'data-juno-index', 'data-juno-toa', 'data-bib', 'data-signature'] as const) {
+      if ((el.getAttribute(boolDivAttr) || '').toLowerCase() === 'true') {
+        outEl.setAttribute(boolDivAttr, 'true');
+      }
     }
-    if ((el.getAttribute('data-juno-lof') || '').toLowerCase() === 'true') {
-      outEl.setAttribute('data-juno-lof', 'true');
+    const tocTpl = (el.getAttribute('data-toc-tpl') || '').trim().toLowerCase();
+    if (tocTpl === 'classic' || tocTpl === 'modern' || tocTpl === 'minimal') {
+      outEl.setAttribute('data-toc-tpl', tocTpl);
+    }
+    const saKind = (el.getAttribute('data-smartart') || '').trim().toLowerCase();
+    if (saKind === 'process' || saKind === 'cycle' || saKind === 'hierarchy' || saKind === 'list') {
+      outEl.setAttribute('data-smartart', saKind);
+    }
+    const waKind = (el.getAttribute('data-wordart') || '').trim().toLowerCase();
+    if (waKind === 'editorial' || waKind === 'gradient' || waKind === 'outline' || waKind === 'glass') {
+      outEl.setAttribute('data-wordart', waKind);
     }
     const lang = (el.getAttribute('data-lang') || '').trim();
     if (lang && /^[A-Za-z0-9_+.# -]{1,24}$/.test(lang)) {
