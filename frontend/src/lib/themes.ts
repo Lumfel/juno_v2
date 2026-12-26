@@ -273,6 +273,87 @@ export function hexToRgbTuple(hex: string): [number, number, number] {
   ];
 }
 
+function mixHex(a: string, b: string, t: number): string {
+  const [ar, ag, ab] = hexToRgbTuple(a);
+  const [br, bg, bb] = hexToRgbTuple(b);
+  const clamped = Math.max(0, Math.min(1, t));
+  const r = Math.round(ar + (br - ar) * clamped);
+  const g = Math.round(ag + (bg - ag) * clamped);
+  const bl = Math.round(ab + (bb - ab) * clamped);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1)}`;
+}
+
+export interface GalleryThemePalette {
+  bg: string;
+  fog: string;
+  floorTint: string;
+  floorTintMix: number;
+  ambientColor: string;
+  ambientIntensity: number;
+  keyColor: string;
+  keyIntensity: number;
+  rimColor: string;
+  rimIntensity: number;
+  frameColor: string;
+  backingColor: string;
+  plinthColor: string;
+  glassTint: string;
+  glassEdge: string;
+  wallColor: string;
+  isDark: boolean;
+}
+
+/**
+ * Minimal theme bridge deriving cohesive 3D Gallery scene, fog, floor, light,
+ * frame, and easel tones dynamically from any of the 10 Juno themes (including `sill`).
+ */
+export function deriveGalleryThemePalette(theme: JunoTheme): GalleryThemePalette {
+  const isDark = theme.scheme === 'dark';
+  if (!isDark) {
+    // Light theme (`sill` Window Sill): bright airy gallery tone faithful to theme palette
+    const bg = mixHex(theme.bg, '#e6eef7', 0.38);
+    return {
+      bg,
+      fog: bg,
+      floorTint: mixHex(theme.panel, '#f2f6fb', 0.45),
+      floorTintMix: 0.48,
+      ambientColor: '#f7fbff',
+      ambientIntensity: 0.94,
+      keyColor: mixHex('#fffcf4', theme.glow, 0.14),
+      keyIntensity: 0.5,
+      rimColor: mixHex(theme.accent, theme.b1, 0.45),
+      rimIntensity: 0.28,
+      frameColor: mixHex(theme.ink, theme.line, 0.35),
+      backingColor: mixHex(theme.panel, '#dde7f2', 0.5),
+      plinthColor: mixHex('#b8bfc8', theme.panel, 0.32),
+      glassTint: mixHex('#d8eef2', theme.b2, 0.28),
+      glassEdge: mixHex(theme.accent, '#ffffff', 0.35),
+      wallColor: mixHex(theme.panel, '#edf3fa', 0.55),
+      isDark: false
+    };
+  }
+
+  return {
+    bg: theme.bg,
+    fog: theme.bg,
+    floorTint: mixHex(theme.bg, theme.panel, 0.58),
+    floorTintMix: 0.72,
+    ambientColor: mixHex('#ffffff', theme.ink, 0.28),
+    ambientIntensity: 0.88,
+    keyColor: mixHex('#fffdf7', theme.accent, 0.16),
+    keyIntensity: 0.54,
+    rimColor: mixHex(theme.accent, theme.glow, 0.45),
+    rimIntensity: 0.36,
+    frameColor: mixHex(theme.panel, theme.line, 0.52),
+    backingColor: mixHex(theme.bg, theme.panel, 0.65),
+    plinthColor: mixHex('#2f333a', theme.panel, 0.48),
+    glassTint: mixHex('#b8d6dc', theme.accent, 0.22),
+    glassEdge: mixHex(theme.accent, '#ffffff', 0.28),
+    wallColor: mixHex(theme.bg, theme.panel, 0.5),
+    isDark: true
+  };
+}
+
 export function isValidThemeKey(val: unknown): val is ThemeKey {
   return typeof val === 'string' && val in THEMES;
 }

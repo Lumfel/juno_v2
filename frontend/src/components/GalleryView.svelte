@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-import { engineScheduler } from '../lib/engineScheduler';
+  import { engineScheduler } from '../lib/engineScheduler';
   import {
+    GALLERY_CLOSET_ROOM,
+    createGalleryRoom,
     deleteGalleryArtwork,
+    deleteGalleryRoom,
     getGallery,
+    renameGalleryRoom,
     resetGallerySettings,
     updateGalleryArtwork,
     updateGallerySettings,
@@ -12,16 +16,20 @@ import { engineScheduler } from '../lib/engineScheduler';
     type GalleryItem,
     type GalleryMarbleStyle,
     type GalleryRoom,
+    type GalleryRoomInfo,
     type GallerySettings,
     type GallerySpatialMode
   } from '../lib/bridge';
   import {
     GalleryEngine,
     type GalleryDisplayArtwork,
-    type GalleryFilter,
     type GalleryHudSnapshot
   } from '../lib/gallery/GalleryEngine';
   import { THEMES, type ThemeKey } from '../lib/themes';
+  import GalleryCloset from './gallery/GalleryCloset.svelte';
+  import GalleryEditModal from './gallery/GalleryEditModal.svelte';
+  import GalleryPlacard from './gallery/GalleryPlacard.svelte';
+  import GallerySubSettings from './gallery/GallerySubSettings.svelte';
 
   interface Props {
     themeKey: ThemeKey;
@@ -31,25 +39,41 @@ import { engineScheduler } from '../lib/engineScheduler';
 
   let { themeKey, onZenChange, onNotify }: Props = $props();
 
-  const ROOMS: GalleryRoom[] = ['01', '02', '03', '04'];
-  const MODES: GallerySpatialMode[] = ['ORBIT', 'PINCH', 'SOLID', 'FAN', 'WARP'];
+  type GalleryTab = '3d' | 'closet';
+
+  const QUICK_MODES: GallerySpatialMode[] = ['MASP', 'LOUVRE', 'ORANGERIE', 'BARNES', 'ORBIT', 'SOLID'];
+
   const MODE_HINTS: Record<GallerySpatialMode, string> = {
-    ORBIT: 'DRAG OR SCROLL TO ORBIT · DROP IMAGE TO HANG',
-    PINCH: 'SCROLL FORWARD TO PINCH · DROP IMAGE TO HANG',
-    SOLID: 'DRAG TO TURN · SCROLL TO WALK · DROP IMAGE TO HANG',
-    FAN: 'DRAG OR SCROLL TO SPIN · DROP IMAGE TO HANG',
-    WARP: 'SCROLL TO WALK · DRAG TO WARP · DROP IMAGE TO HANG'
+    ORBIT: 'DRAG OR SCROLL TO ORBIT · CLICK ARTWORK TO INSPECT · DROP IMAGE TO HANG',
+    PINCH: 'SCROLL FORWARD TO PINCH · CLICK ARTWORK TO INSPECT · DROP IMAGE TO HANG',
+    SOLID: 'DRAG TO TURN · SCROLL TO WALK · CLICK ARTWORK TO INSPECT',
+    FAN: 'DRAG OR SCROLL TO SPIN · CLICK ARTWORK TO INSPECT',
+    WARP: 'SCROLL TO WALK · DRAG TO WARP · CLICK ARTWORK TO INSPECT',
+    MASP: 'SCROLL GLASS EASELS · DRAG TO LOOK · CLICK ARTWORK TO INSPECT',
+    LOUVRE: 'SCROLL GRAND CORRIDOR · DRAG TO LOOK · CLICK ARTWORK TO INSPECT',
+    ORANGERIE: 'DRAG OR SCROLL OVAL ROOM · CLICK ARTWORK TO INSPECT',
+    BARNES: 'DRAG OR SCROLL ENSEMBLE WALLS · CLICK ARTWORK TO INSPECT'
   };
 
+  const DEFAULT_ROOMS: GalleryRoomInfo[] = [
+    { code: '01', name: 'RAUM 01 · KONSTRUKTIVE KUNST', sort_order: 1, created_at: '' },
+    { code: '02', name: 'RAUM 02 · SKULPTUREN', sort_order: 2, created_at: '' },
+    { code: '03', name: 'RAUM 03 · MINIMALISMUS', sort_order: 3, created_at: '' },
+    { code: '04', name: 'RAUM 04 · GRAFIK & TYPOGRAFIE', sort_order: 4, created_at: '' }
+  ];
+
   const DEFAULT_SETTINGS: GallerySettings = {
-    atmosphere: 'swiss_white',
+    atmosphere: 'juno_theme',
     zen_mode: false,
     show_samples: true,
-    raytrace_enabled: true,
+    sketch_placard_enabled: false,
+    raytrace_enabled: false,
+    lod_enabled: true,
     reflect_strength: 68,
     marble_roughness: 18,
     floor_visible: true,
     marble_style: 'CARRARA',
+    midline_inches: 57,
     fabric_strength: 100,
     base_fov: 44,
     default_mode: 'ORBIT',
@@ -62,13 +86,17 @@ import { engineScheduler } from '../lib/engineScheduler';
   };
 
   let canvasHost = $state<HTMLDivElement | null>(null);
-  let bulletLabelEl = $state<HTMLDivElement | null>(null);
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let labelInputEl = $state<HTMLInputElement | null>(null);
 
   let engine: GalleryEngine | null = null;
+  let activeTab = $state<GalleryTab>('3d');
   let userItems = $state<GalleryItem[]>([]);
-  let settings = $state<GallerySettings>({ ...DEFAULT_SETTINGS, room_names: { ...DEFAULT_SETTINGS.room_names } });
+  let rooms = $state<GalleryRoomInfo[]>([...DEFAULT_ROOMS]);
+  let settings = $state<GallerySettings>({
+    ...DEFAULT_SETTINGS,
+    room_names: { ...DEFAULT_SETTINGS.room_names }
+  });
   let hud = $state<GalleryHudSnapshot>({
     artworks: [],
     activeIdx: 0,
@@ -82,7 +110,7 @@ import { engineScheduler } from '../lib/engineScheduler';
   let hintFaded = $state(false);
   let settingsOpen = $state(false);
 
-  // Drag & Drop Hang Modal state
+  // Drag & Drop / Upload Modal state
   let dragDepth = $state(0);
   let uploadOpen = $state(false);
   let uploadFile = $state<File | null>(null);
@@ -90,32 +118,127 @@ import { engineScheduler } from '../lib/engineScheduler';
   let uploadMeta = $state('NO FILE SELECTED');
   let uploadTitle = $state('');
   let uploadYear = $state(String(new Date().getFullYear()));
+  let uploadDescription = $state('');
   let uploadRoom = $state<GalleryRoom>('01');
   let uploadBusy = $state(false);
 
-  // Edit User Artwork Modal state
+  // Edit Artwork Modal state
   let editingItem = $state<GalleryItem | null>(null);
-  let editTitle = $state('');
-  let editYear = $state('');
-  let editRoom = $state<GalleryRoom>('01');
   let editBusy = $state(false);
+
+  // Confirmation Modal state (Move Placement, Delete Artwork, Delete Room)
+  type ConfirmDialogState =
+    | { kind: 'move'; item: GalleryItem; targetRoom: string; targetLabel: string }
+    | { kind: 'delete_art'; item: GalleryItem }
+    | { kind: 'delete_room'; room: GalleryRoomInfo; count: number };
+
+  let confirmDialog = $state<ConfirmDialogState | null>(null);
+  let confirmBusy = $state(false);
 
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeJunoTheme = $derived(THEMES[themeKey] ?? THEMES.paul);
-  const isThemeMatch = $derived(settings.atmosphere === 'match_theme');
-  const isDarkSurface = $derived(isThemeMatch && activeJunoTheme.scheme === 'dark');
-
-  const activeArtwork = $derived<GalleryDisplayArtwork | null>(
-    hud.labelIdx >= 0 && hud.labelIdx < hud.artworks.length ? hud.artworks[hud.labelIdx] : null
+  const isJunoSynced = $derived(
+    settings.atmosphere === 'juno_theme' || settings.atmosphere === 'match_theme'
   );
+  const isDarkAtmosphere = $derived(
+    settings.atmosphere === 'dark_gallery' || (isJunoSynced && activeJunoTheme.scheme === 'dark')
+  );
+
+  const surfaceVars = $derived.by(() => {
+    if (isJunoSynced) {
+      const dark = activeJunoTheme.scheme === 'dark';
+      return {
+        bg: activeJunoTheme.bg,
+        ink: activeJunoTheme.ink,
+        muted: activeJunoTheme.muted,
+        accent: dark ? activeJunoTheme.accent : activeJunoTheme.brand,
+        veil: dark ? 'rgba(10, 14, 24, 0.88)' : 'rgba(222, 234, 246, 0.92)',
+        drop: dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(16, 32, 51, 0.08)',
+        line: dark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(16, 32, 51, 0.24)'
+      };
+    }
+    if (settings.atmosphere === 'dark_gallery') {
+      return {
+        bg: '#0E0F12',
+        ink: '#F2F3F5',
+        muted: '#9EA3AE',
+        accent: '#E8A148',
+        veil: 'rgba(14, 15, 18, 0.92)',
+        drop: 'rgba(255, 255, 255, 0.06)',
+        line: 'rgba(255, 255, 255, 0.18)'
+      };
+    }
+    if (settings.atmosphere === 'museum_warm') {
+      return {
+        bg: '#F2ECE1',
+        ink: '#221C16',
+        muted: '#61564A',
+        accent: '#9C4A22',
+        veil: 'rgba(242, 236, 225, 0.94)',
+        drop: 'rgba(34, 28, 22, 0.06)',
+        line: 'rgba(34, 28, 22, 0.2)'
+      };
+    }
+    if (settings.atmosphere === 'louvre_stone') {
+      return {
+        bg: '#E4DFD5',
+        ink: '#1E1B18',
+        muted: '#59534B',
+        accent: '#8A5A2B',
+        veil: 'rgba(228, 223, 213, 0.94)',
+        drop: 'rgba(30, 27, 24, 0.07)',
+        line: 'rgba(30, 27, 24, 0.22)'
+      };
+    }
+    // swiss_white
+    return {
+      bg: '#FAFAFA',
+      ink: '#111111',
+      muted: '#595959',
+      accent: '#E30613',
+      veil: 'rgba(250, 250, 250, 0.94)',
+      drop: '#F1F1EC',
+      line: 'rgba(17, 17, 17, 0.2)'
+    };
+  });
+
   const focusedArtwork = $derived<GalleryDisplayArtwork | null>(
     hud.focusedIdx >= 0 && hud.focusedIdx < hud.artworks.length ? hud.artworks[hud.focusedIdx] : null
   );
 
-  const roomSubtitle = $derived(
-    hud.filter === 'ALL' ? 'ALL WORKS' : settings.room_names[hud.filter] || `RAUM ${hud.filter}`
-  );
+  const roomItemCounts = $derived.by(() => {
+    const counts: Record<string, number> = {};
+    for (const item of userItems) {
+      counts[item.room] = (counts[item.room] ?? 0) + 1;
+    }
+    return counts;
+  });
+
+  const closetCount = $derived(roomItemCounts[GALLERY_CLOSET_ROOM] ?? 0);
+
+  const roomSubtitle = $derived.by(() => {
+    if (activeTab === 'closet') return `2D CLOSET & ARCHIVE · ${userItems.length} WORKS`;
+    if (hud.filter === 'ALL') return 'ALL 3D ROOMS';
+    const found = rooms.find((r) => r.code === hud.filter);
+    return found ? found.name : settings.room_names[hud.filter] || `ROOM ${hud.filter}`;
+  });
+
+  function resolveRoomLabel(code: string): string {
+    if (code === GALLERY_CLOSET_ROOM) return 'CLOSET (2D STORAGE)';
+    const found = rooms.find((r) => r.code === code);
+    return found ? found.name : settings.room_names[code] || `ROOM ${code}`;
+  }
+
+  function switchTab(next: GalleryTab) {
+    if (activeTab === next) return;
+    activeTab = next;
+    if (next === 'closet') {
+      engine?.pause();
+    } else {
+      engine?.resume();
+    }
+  }
 
   function schedulePersist(patch: Partial<GallerySettings>, immediate = false) {
     if (persistTimer) clearTimeout(persistTimer);
@@ -148,8 +271,16 @@ import { engineScheduler } from '../lib/engineScheduler';
   }
 
   function setAtmosphere(next: GalleryAtmosphere) {
-    const autoMarble: GalleryMarbleStyle =
-      next === 'match_theme' ? (activeJunoTheme.scheme === 'dark' ? 'NERO' : 'CARRARA') : 'CARRARA';
+    let autoMarble: GalleryMarbleStyle = settings.marble_style;
+    if (next === 'juno_theme' || next === 'match_theme') {
+      autoMarble = activeJunoTheme.scheme === 'dark' ? 'NERO' : 'CARRARA';
+    } else if (next === 'dark_gallery') {
+      autoMarble = 'NERO';
+    } else if (next === 'museum_warm' || next === 'louvre_stone') {
+      autoMarble = 'TRAVERTINE';
+    } else {
+      autoMarble = 'CARRARA';
+    }
     applyAndSaveSettings({ atmosphere: next, marble_style: autoMarble }, true);
   }
 
@@ -157,25 +288,73 @@ import { engineScheduler } from '../lib/engineScheduler';
     try {
       const res = await resetGallerySettings();
       settings = res.settings;
+      const refreshed = await getGallery();
+      rooms = refreshed.rooms.length > 0 ? refreshed.rooms : [...DEFAULT_ROOMS];
       engine?.applySettings(settings, activeJunoTheme);
       engine?.setMode(settings.default_mode);
       engine?.syncCollection(userItems, settings.show_samples);
       onZenChange(settings.zen_mode);
-      onNotify('Gallery settings reset to Swiss defaults.');
+      onNotify('Gallery sub-settings reset to defaults.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not reset gallery defaults.');
     }
   }
 
   // ------------------------------------------------------------------
-  // Hang Artwork Modal & Drag/Drop
+  // Dynamic Room Manager CRUD
   // ------------------------------------------------------------------
-  function openUploadModal() {
+  async function handleCreateRoom(name: string) {
+    try {
+      const res = await createGalleryRoom({ name });
+      rooms = res.rooms;
+      settings = {
+        ...settings,
+        room_names: Object.fromEntries(res.rooms.map((r) => [r.code, r.name]))
+      };
+      onNotify(`Created Room ${res.room.code} (${res.room.name}).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not create room.');
+    }
+  }
+
+  async function handleRenameRoom(code: string, name: string) {
+    try {
+      const res = await renameGalleryRoom(code, name);
+      rooms = res.rooms;
+      settings = {
+        ...settings,
+        room_names: Object.fromEntries(res.rooms.map((r) => [r.code, r.name]))
+      };
+      onNotify(`Renamed Room ${code}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not rename room.');
+    }
+  }
+
+  function requestDeleteRoom(room: GalleryRoomInfo) {
+    confirmDialog = {
+      kind: 'delete_room',
+      room,
+      count: roomItemCounts[room.code] ?? 0
+    };
+    engine?.setModalOpen(true);
+  }
+
+  // ------------------------------------------------------------------
+  // Upload / Hang Artwork Modal & Drag/Drop
+  // ------------------------------------------------------------------
+  function openUploadModal(preferredRoom?: string) {
     uploadOpen = true;
     settingsOpen = false;
     engine?.setModalOpen(true);
-    if (hud.filter !== 'ALL') {
+    if (preferredRoom) {
+      uploadRoom = preferredRoom;
+    } else if (activeTab === 'closet') {
+      uploadRoom = GALLERY_CLOSET_ROOM;
+    } else if (hud.filter !== 'ALL') {
       uploadRoom = hud.filter;
+    } else {
+      uploadRoom = rooms[0]?.code ?? '01';
     }
     if (uploadFile) {
       void tick().then(() => labelInputEl?.focus());
@@ -191,12 +370,13 @@ import { engineScheduler } from '../lib/engineScheduler';
     uploadMeta = 'NO FILE SELECTED';
     uploadTitle = '';
     uploadYear = String(new Date().getFullYear());
+    uploadDescription = '';
     if (fileInputEl) fileInputEl.value = '';
   }
 
   function closeUploadModal() {
     uploadOpen = false;
-    engine?.setModalOpen(false);
+    engine?.setModalOpen(Boolean(editingItem || confirmDialog));
     resetUploadForm();
   }
 
@@ -227,7 +407,7 @@ import { engineScheduler } from '../lib/engineScheduler';
           .replace(/\.[^/.]+$/, '')
           .replace(/[_-]+/g, ' ')
           .trim()
-          .slice(0, 48)
+          .slice(0, 64)
           .toUpperCase();
         uploadTitle = cleaned || 'UNTITLED STUDY';
       }
@@ -253,13 +433,19 @@ import { engineScheduler } from '../lib/engineScheduler';
     try {
       const res = await uploadGalleryArtwork(uploadFile, {
         title: (uploadTitle.trim() || 'UNTITLED STUDY').toUpperCase(),
-        year: (uploadYear.trim() || String(new Date().getFullYear())).slice(0, 4),
+        year: (uploadYear.trim() || String(new Date().getFullYear())).slice(0, 8),
+        description: uploadDescription.trim(),
         room: uploadRoom
       });
       userItems = [...userItems, res.item];
       closeUploadModal();
-      engine?.syncCollection(userItems, settings.show_samples, res.item.id);
-      onNotify(`Hung "${res.item.title}" in Room ${res.item.room}.`);
+      const focusId = res.item.room === GALLERY_CLOSET_ROOM ? undefined : res.item.id;
+      engine?.syncCollection(userItems, settings.show_samples, focusId);
+      onNotify(
+        res.item.room === GALLERY_CLOSET_ROOM
+          ? `Stored "${res.item.title}" in Closet.`
+          : `Hung "${res.item.title}" in Room ${res.item.room}.`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to upload artwork.');
     } finally {
@@ -268,37 +454,37 @@ import { engineScheduler } from '../lib/engineScheduler';
   }
 
   // ------------------------------------------------------------------
-  // Edit / Delete User-Hung Artwork
+  // Edit Details, Move Placement & Confirmation Flows
   // ------------------------------------------------------------------
-  function openEditModal(art: GalleryDisplayArtwork) {
-    if (!art.isUser || !art.dbId) return;
-    const found = userItems.find((i) => i.id === art.dbId);
-    if (!found) return;
-    editingItem = found;
-    editTitle = found.title;
-    editYear = found.year;
-    editRoom = found.room;
+  function openEditModalForItem(item: GalleryItem) {
+    editingItem = item;
     settingsOpen = false;
     engine?.setModalOpen(true);
   }
 
-  function closeEditModal() {
-    editingItem = null;
-    engine?.setModalOpen(false);
+  function openEditFromPlacard(art: GalleryDisplayArtwork) {
+    if (!art.isUser || !art.dbId) return;
+    const found = userItems.find((i) => i.id === art.dbId);
+    if (found) openEditModalForItem(found);
   }
 
-  async function saveEditedArtwork() {
+  function closeEditModal() {
+    editingItem = null;
+    if (!confirmDialog && !uploadOpen) {
+      engine?.setModalOpen(false);
+    }
+  }
+
+  async function handleSaveDetails(payload: { title: string; year: string; description: string }) {
     if (!editingItem || editBusy) return;
     editBusy = true;
     try {
-      const res = await updateGalleryArtwork(editingItem.id, {
-        title: (editTitle.trim() || editingItem.title).toUpperCase(),
-        year: editYear.trim().slice(0, 4),
-        room: editRoom
-      });
+      const res = await updateGalleryArtwork(editingItem.id, payload);
       userItems = userItems.map((i) => (i.id === res.item.id ? res.item : i));
       closeEditModal();
-      engine?.syncCollection(userItems, settings.show_samples, res.item.id);
+      const focusId =
+        activeTab === '3d' && res.item.room !== GALLERY_CLOSET_ROOM ? res.item.id : undefined;
+      engine?.syncCollection(userItems, settings.show_samples, focusId);
       onNotify(`Updated "${res.item.title}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update artwork.');
@@ -307,16 +493,96 @@ import { engineScheduler } from '../lib/engineScheduler';
     }
   }
 
-  async function removeArtwork(dbId: number, title: string) {
-    try {
-      await deleteGalleryArtwork(dbId);
-      userItems = userItems.filter((i) => i.id !== dbId);
-      if (editingItem?.id === dbId) closeEditModal();
-      engine?.syncCollection(userItems, settings.show_samples);
-      onNotify(`Removed "${title}" from gallery.`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not delete artwork.');
+  function requestMoveArtwork(targetRoom: string, targetLabel: string) {
+    if (!editingItem) return;
+    confirmDialog = {
+      kind: 'move',
+      item: editingItem,
+      targetRoom,
+      targetLabel
+    };
+    engine?.setModalOpen(true);
+  }
+
+  function requestDeleteArtwork(item: GalleryItem) {
+    confirmDialog = { kind: 'delete_art', item };
+    engine?.setModalOpen(true);
+  }
+
+  function requestDeleteFromPlacard(art: GalleryDisplayArtwork) {
+    if (!art.isUser || !art.dbId) return;
+    const found = userItems.find((i) => i.id === art.dbId);
+    if (found) requestDeleteArtwork(found);
+  }
+
+  function closeConfirmDialog() {
+    confirmDialog = null;
+    if (!editingItem && !uploadOpen) {
+      engine?.setModalOpen(false);
     }
+  }
+
+  async function executeConfirmDialog() {
+    if (!confirmDialog || confirmBusy) return;
+    confirmBusy = true;
+    const dlg = confirmDialog;
+    try {
+      if (dlg.kind === 'move') {
+        const res = await updateGalleryArtwork(dlg.item.id, { room: dlg.targetRoom });
+        userItems = userItems.map((i) => (i.id === res.item.id ? res.item : i));
+        confirmDialog = null;
+        editingItem = null;
+        engine?.setModalOpen(false);
+        const focusId =
+          activeTab === '3d' && res.item.room !== GALLERY_CLOSET_ROOM ? res.item.id : undefined;
+        engine?.syncCollection(userItems, settings.show_samples, focusId);
+        onNotify(
+          res.item.room === GALLERY_CLOSET_ROOM
+            ? `Moved "${res.item.title}" to Closet.`
+            : `Moved "${res.item.title}" to ${dlg.targetLabel}.`
+        );
+      } else if (dlg.kind === 'delete_art') {
+        await deleteGalleryArtwork(dlg.item.id);
+        userItems = userItems.filter((i) => i.id !== dlg.item.id);
+        if (editingItem?.id === dlg.item.id) editingItem = null;
+        confirmDialog = null;
+        engine?.setModalOpen(false);
+        engine?.syncCollection(userItems, settings.show_samples);
+        onNotify(`Deleted "${dlg.item.title}".`);
+      } else if (dlg.kind === 'delete_room') {
+        const res = await deleteGalleryRoom(dlg.room.code);
+        rooms = res.rooms;
+        settings = {
+          ...settings,
+          room_names: Object.fromEntries(res.rooms.map((r) => [r.code, r.name]))
+        };
+        // Reassign affected local items to CLOSET immediately
+        userItems = userItems.map((i) =>
+          i.room === dlg.room.code ? { ...i, room: GALLERY_CLOSET_ROOM } : i
+        );
+        if (hud.filter === dlg.room.code) {
+          engine?.setFilter('ALL');
+        }
+        confirmDialog = null;
+        engine?.setModalOpen(Boolean(editingItem || uploadOpen));
+        engine?.syncCollection(userItems, settings.show_samples);
+        onNotify(
+          res.reassigned_to_closet > 0
+            ? `Deleted Room ${dlg.room.code}. ${res.reassigned_to_closet} artwork(s) safely moved to Closet.`
+            : `Deleted Room ${dlg.room.code}.`
+        );
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Action failed.');
+    } finally {
+      confirmBusy = false;
+    }
+  }
+
+  function handleInspectIn3D(item: GalleryItem) {
+    if (item.room === GALLERY_CLOSET_ROOM) return;
+    switchTab('3d');
+    engine?.syncCollection(userItems, settings.show_samples, item.id);
   }
 
   // Window drag & drop + Escape handling
@@ -347,7 +613,9 @@ import { engineScheduler } from '../lib/engineScheduler';
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      if (uploadOpen) {
+      if (confirmDialog) {
+        closeConfirmDialog();
+      } else if (uploadOpen) {
         closeUploadModal();
       } else if (editingItem) {
         closeEditModal();
@@ -357,14 +625,10 @@ import { engineScheduler } from '../lib/engineScheduler';
     }
   }
 
-  // Sync automatically whenever Juno's global theme changes while `Match Juno Theme` is active
+  // Sync automatically whenever Juno's global theme changes while `juno_theme` is active
   $effect(() => {
     const t = activeJunoTheme;
-    if (settings.atmosphere === 'match_theme' && engine) {
-      const desiredMarble: GalleryMarbleStyle = t.scheme === 'dark' ? 'NERO' : 'CARRARA';
-      if (settings.marble_style !== desiredMarble) {
-        settings = { ...settings, marble_style: desiredMarble };
-      }
+    if (isJunoSynced && engine) {
       engine.applySettings(settings, t);
     }
   });
@@ -382,13 +646,14 @@ import { engineScheduler } from '../lib/engineScheduler';
         hintFaded = true;
       }
     });
-    engine.setFloatingLabelEl(bulletLabelEl);
 
     const unregGallery = engineScheduler.registerEngine({
       id: 'gallery-3d',
       activePages: ['gallery'],
-      pause: () => engine?.setPaused(true),
-      resume: () => engine?.setPaused(false),
+      pause: () => engine?.pause(),
+      resume: () => {
+        if (activeTab === '3d') engine?.resume();
+      },
       dispose: () => {
         engine?.dispose();
         engine = null;
@@ -408,23 +673,18 @@ import { engineScheduler } from '../lib/engineScheduler';
         const data = await getGallery();
         if (unmounted) return;
         userItems = data.items;
+        rooms = data.rooms && data.rooms.length > 0 ? data.rooms : [...DEFAULT_ROOMS];
         settings = data.settings;
-        if (settings.atmosphere === 'match_theme') {
-          settings = {
-            ...settings,
-            marble_style: activeJunoTheme.scheme === 'dark' ? 'NERO' : 'CARRARA'
-          };
-        }
         onZenChange(settings.zen_mode);
         engine?.applySettings(settings, activeJunoTheme);
         engine?.setMode(settings.default_mode);
         engine?.syncCollection(userItems, settings.show_samples);
       } catch {
         if (unmounted) return;
-        // Fallback to local procedural starter artworks if request fails
         engine?.syncCollection([], true);
       }
     })();
+
     return () => {
       unmounted = true;
       unregGallery();
@@ -440,7 +700,6 @@ import { engineScheduler } from '../lib/engineScheduler';
     window.removeEventListener('drop', handleDrop);
     window.removeEventListener('keydown', handleWindowKeydown);
     onZenChange(false);
-    // Strict RTX 4050 VRAM release on leaving Gallery view
     engine?.dispose();
     engine = null;
   });
@@ -449,158 +708,233 @@ import { engineScheduler } from '../lib/engineScheduler';
 <section
   class="gallery-shell"
   class:zen={settings.zen_mode}
-  class:dark-surface={isDarkSurface}
+  class:dark-surface={isDarkAtmosphere}
   style="
-    --g-bg: {isThemeMatch ? activeJunoTheme.bg : '#FAFAFA'};
-    --g-ink: {isThemeMatch ? activeJunoTheme.ink : '#111111'};
-    --g-muted: {isThemeMatch ? activeJunoTheme.muted : '#888888'};
-    --g-accent: {isThemeMatch ? (activeJunoTheme.scheme === 'dark' ? '#ff7a3d' : activeJunoTheme.brand) : '#E30613'};
-    --g-veil: {isThemeMatch ? (activeJunoTheme.scheme === 'dark' ? 'rgba(10, 14, 26, 0.92)' : 'rgba(220, 232, 245, 0.92)') : 'rgba(250, 250, 250, 0.93)'};
-    --g-drop: {isThemeMatch ? (activeJunoTheme.scheme === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(16, 32, 51, 0.08)') : '#F1F1EC'};
-    --g-line: {isThemeMatch ? (activeJunoTheme.scheme === 'dark' ? 'rgba(255, 255, 255, 0.2)' : 'rgba(16, 32, 51, 0.24)') : 'rgba(17, 17, 17, 0.2)'};
+    --g-bg: {surfaceVars.bg};
+    --g-ink: {surfaceVars.ink};
+    --g-muted: {surfaceVars.muted};
+    --g-accent: {surfaceVars.accent};
+    --g-veil: {surfaceVars.veil};
+    --g-drop: {surfaceVars.drop};
+    --g-line: {surfaceVars.line};
   "
 >
-  <!-- Full-Viewport Three.js Canvas Host -->
-  <div class="canvas-host" bind:this={canvasHost}></div>
+  <!-- Full-Viewport Three.js Canvas Host (paused at 0% GPU while Closet tab is active) -->
+  <div class="canvas-host" class:hidden-canvas={activeTab === 'closet'} bind:this={canvasHost}></div>
 
-  <!-- Top-Left: Swiss Brand & Active Room -->
-  <header class="swiss-ui top-left">
-    <button
-      type="button"
-      class="brand-title"
-      onclick={() => {
-        engine?.clearFocus();
-        engine?.setFilter('ALL');
-      }}
-    >
-      JUNO GALLERY
-    </button>
+  <!-- Zero-3D 2D Pinterest-Style Closet Masonry Tab -->
+  {#if activeTab === 'closet'}
+    <GalleryCloset
+      items={userItems}
+      {rooms}
+      onUpload={(preferred) => openUploadModal(preferred)}
+      onEdit={openEditModalForItem}
+      onDelete={requestDeleteArtwork}
+      onInspectIn3D={handleInspectIn3D}
+    />
+  {/if}
+
+  <!-- Top-Left: Main Tab Switcher (3D Gallery | Closet) & Subtitle -->
+  <header class="hud-bar top-left">
+    <div class="tab-switcher" role="tablist" aria-label="Gallery View Mode">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === '3d'}
+        class="tab-pill"
+        class:active={activeTab === '3d'}
+        onclick={() => switchTab('3d')}
+      >
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2L2 7l10 5 10-5-10-5z" />
+          <path d="M2 17l10 5 10-5" />
+          <path d="M2 12l10 5 10-5" />
+        </svg>
+        <span>3D Gallery</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'closet'}
+        class="tab-pill"
+        class:active={activeTab === 'closet'}
+        onclick={() => switchTab('closet')}
+      >
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="9" rx="1" />
+          <rect x="14" y="3" width="7" height="5" rx="1" />
+          <rect x="14" y="12" width="7" height="9" rx="1" />
+          <rect x="3" y="16" width="7" height="5" rx="1" />
+        </svg>
+        <span>Closet</span>
+        {#if closetCount > 0}
+          <span class="tab-badge">{closetCount}</span>
+        {/if}
+      </button>
+    </div>
+
     <span class="room-subtitle">{roomSubtitle}</span>
   </header>
 
-  <!-- Top-Right: Room Filters, + ADD, ZEN, & Dedicated Gallery SETTINGS -->
-  <nav class="swiss-ui top-right" aria-label="Exhibition Rooms">
-    <button type="button" class="ui-btn" class:active={hud.filter === 'ALL'} onclick={() => engine?.setFilter('ALL')}>
-      <span>ALL</span><span class="red-dot"></span>
-    </button>
-    {#each ROOMS as rm}
-      <button type="button" class="ui-btn" class:active={hud.filter === rm} onclick={() => engine?.setFilter(rm)}>
-        <span>{rm}</span><span class="red-dot"></span>
-      </button>
-    {/each}
-    <button type="button" class="ui-btn" onclick={openUploadModal}>
-      <span>+ ADD</span><span class="red-dot"></span>
-    </button>
-    <button
-      type="button"
-      class="ui-btn"
-      class:active={settings.zen_mode}
-      onclick={() => applyAndSaveSettings({ zen_mode: !settings.zen_mode }, true)}
-      title="Toggle Zen / Fullscreen (hides Juno side rail)"
-    >
-      <span>ZEN</span><span class="red-dot"></span>
-    </button>
-    <button
-      type="button"
-      class="ui-btn"
-      class:active={settingsOpen}
-      onclick={() => (settingsOpen = !settingsOpen)}
-    >
-      <span>SETTINGS</span><span class="red-dot"></span>
-    </button>
-  </nav>
-
-  <!-- Bottom-Left: Mode Micro-Hint -->
-  <div class="swiss-ui bottom-left" class:faded={hintFaded}>
-    {MODE_HINTS[hud.mode]}
-  </div>
-
-  <!-- Bottom-Right: Five Spatial Modes -->
-  <nav class="swiss-ui bottom-right" aria-label="Gallery Modes">
-    {#each MODES as m}
-      <button type="button" class="ui-btn" class:active={hud.mode === m} onclick={() => engine?.setMode(m)}>
-        <span>{m}</span><span class="red-dot"></span>
-      </button>
-    {/each}
-  </nav>
-
-  <!-- 3D-Tracked Floating Swiss Bullet Label (positioned directly by GalleryEngine.ts at 60fps) -->
-  <div class="bullet-label" bind:this={bulletLabelEl} aria-live="polite">
-    {#if activeArtwork}
-      <div class="bullet-row">
-        <span class="swiss-bullet"></span>
-        <span>{activeArtwork.code}</span>
-        <span>{activeArtwork.title}</span>
-        <span class="bullet-year">{activeArtwork.year}</span>
-      </div>
-      <div class="bullet-room">{settings.room_names[activeArtwork.room] || `RAUM ${activeArtwork.room}`}</div>
-      {#if focusedArtwork && focusedArtwork.isUser && focusedArtwork.dbId && focusedArtwork.key === activeArtwork.key}
-        <div class="bullet-actions">
-          <button type="button" class="bullet-act-btn" onclick={() => openEditModal(focusedArtwork)}>EDIT</button>
-          <span class="bullet-sep">·</span>
+  <!-- Top-Right: Dynamic Room Filter Pills (3D mode) + Icon-First Controls -->
+  <nav class="hud-bar top-right" aria-label="Gallery Controls">
+    {#if activeTab === '3d'}
+      <div class="room-pills">
+        <button
+          type="button"
+          class="ui-btn"
+          class:active={hud.filter === 'ALL'}
+          onclick={() => engine?.setFilter('ALL')}
+        >
+          <span>ALL</span><span class="dot-ind"></span>
+        </button>
+        {#each rooms as rm (rm.code)}
           <button
             type="button"
-            class="bullet-act-btn danger"
-            onclick={() => removeArtwork(focusedArtwork.dbId!, focusedArtwork.title)}
+            class="ui-btn"
+            class:active={hud.filter === rm.code}
+            onclick={() => engine?.setFilter(rm.code)}
+            title={rm.name}
           >
-            REMOVE
+            <span>{rm.code}</span><span class="dot-ind"></span>
           </button>
-        </div>
-      {/if}
+        {/each}
+      </div>
     {/if}
-  </div>
 
-  <!-- Far-Right Vertical Micro-Tick Index -->
-  <div class="tick-index" aria-label="Artwork Index">
-    {#each hud.artworks as art, idx (art.key)}
-      {@const matches = hud.filter === 'ALL' || art.room === hud.filter}
-      {@const isCurrent = idx === (hud.focusedIdx !== -1 ? hud.focusedIdx : hud.activeIdx)}
+    <div class="hud-icon-group">
       <button
         type="button"
-        class="tick-item"
-        class:active={isCurrent}
-        class:dimmed={!matches}
-        title="{art.code} — {art.title}"
-        onclick={() => engine?.navigateToPanel(idx)}
+        class="hud-icon-btn"
+        onclick={() => openUploadModal()}
+        title="Upload artwork"
+        aria-label="Upload artwork"
       >
-        <span class="tick-bar"></span>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
       </button>
-    {/each}
-  </div>
 
-  <!-- Empty State Hint if Sample Collection is hidden & no user works exist -->
-  {#if hud.artworks.length === 0}
-    <div class="empty-gallery">
-      <div class="drop-title">
-        <span class="swiss-bullet"></span>
-        <span>GALLERY EMPTY</span>
-      </div>
-      <div class="drop-sub">DROP AN IMAGE OR CLICK + ADD TO HANG YOUR FIRST WORK</div>
+      <button
+        type="button"
+        class="hud-icon-btn"
+        class:active={settings.zen_mode}
+        onclick={() => applyAndSaveSettings({ zen_mode: !settings.zen_mode }, true)}
+        title="Toggle Zen / Fullscreen"
+        aria-label="Toggle Zen / Fullscreen"
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 3 21 3 21 9" />
+          <polyline points="9 21 3 21 3 15" />
+          <line x1="21" y1="3" x2="14" y2="10" />
+          <line x1="3" y1="21" x2="10" y2="14" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        class="hud-icon-btn"
+        class:active={settingsOpen}
+        onclick={() => (settingsOpen = !settingsOpen)}
+        title="Gallery Sub-Settings"
+        aria-label="Gallery Sub-Settings"
+      >
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
     </div>
+  </nav>
+
+  <!-- 3D-Only Bottom HUD, Tick Index & Clean Focused Description Placard -->
+  {#if activeTab === '3d'}
+    <div class="hud-bar bottom-left" class:faded={hintFaded}>
+      {MODE_HINTS[hud.mode]}
+    </div>
+
+    <nav class="hud-bar bottom-right" aria-label="Quick Layout Switcher">
+      {#each QUICK_MODES as m}
+        <button
+          type="button"
+          class="ui-btn"
+          class:active={hud.mode === m}
+          onclick={() => {
+            engine?.setMode(m);
+            applyAndSaveSettings({ default_mode: m }, true);
+          }}
+        >
+          <span>{m}</span><span class="dot-ind"></span>
+        </button>
+      {/each}
+    </nav>
+
+    <!-- Focused Description Placard ONLY when user clicks an artwork (zero floating 3D labels) -->
+    {#if focusedArtwork}
+      <GalleryPlacard
+        artwork={focusedArtwork}
+        roomLabel={resolveRoomLabel(focusedArtwork.room)}
+        sketchEnabled={settings.sketch_placard_enabled}
+        onPrev={() => engine?.navigateStep(-1)}
+        onNext={() => engine?.navigateStep(1)}
+        onEdit={() => openEditFromPlacard(focusedArtwork)}
+        onDelete={() => requestDeleteFromPlacard(focusedArtwork)}
+        onClose={() => engine?.clearFocus()}
+      />
+    {/if}
+
+    <!-- Far-Right Vertical Micro-Tick Index -->
+    <div class="tick-index" aria-label="Artwork Index">
+      {#each hud.artworks as art, idx (art.key)}
+        {@const matches = hud.filter === 'ALL' || art.room === hud.filter}
+        {@const isCurrent = idx === (hud.focusedIdx !== -1 ? hud.focusedIdx : hud.activeIdx)}
+        <button
+          type="button"
+          class="tick-item"
+          class:active={isCurrent}
+          class:dimmed={!matches}
+          title="{art.code} — {art.title}"
+          onclick={() => engine?.navigateToPanel(idx)}
+        >
+          <span class="tick-bar"></span>
+        </button>
+      {/each}
+    </div>
+
+    {#if hud.artworks.length === 0}
+      <div class="empty-gallery">
+        <div class="drop-title">
+          <span class="accent-dot"></span>
+          <span>3D GALLERY EMPTY</span>
+        </div>
+        <div class="drop-sub">DROP AN IMAGE OR CLICK + TO HANG YOUR FIRST WORK</div>
+      </div>
+    {/if}
   {/if}
 
   <!-- Full-Screen Drag & Drop Veil -->
   <div class="drop-overlay" class:active={dragDepth > 0 && !uploadOpen} aria-hidden={dragDepth === 0}>
     <div class="drop-title">
-      <span class="swiss-bullet"></span>
-      <span>DROP ARTWORK TO HANG</span>
+      <span class="accent-dot"></span>
+      <span>DROP ARTWORK TO HANG OR STORE</span>
     </div>
-    <div class="drop-sub">PRESERVES 2560 × 1440 · 1223 × 2700 · ANY ASPECT RATIO</div>
+    <div class="drop-sub">PRESERVES NATURAL ASPECT RATIO · PNG / JPG / WEBP</div>
   </div>
 
-  <!-- Minimalist Swiss Hang-Artwork Modal -->
+  <!-- Upload Artwork Modal (supports 3D rooms + Closet + Description) -->
   {#if uploadOpen}
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
       <div class="upload-sheet">
         <div class="upload-header">
-          <span id="uploadModalTitle">HANG ARTWORK</span>
+          <span id="uploadModalTitle">ADD ARTWORK</span>
           <button type="button" class="action-secondary" onclick={closeUploadModal}>ESC</button>
         </div>
 
         <div
           class="upload-dropzone"
           class:has-image={Boolean(uploadPreviewUrl)}
-          class:dragover={dragDepth > 0}
           role="button"
           tabindex="0"
           onclick={() => fileInputEl?.click()}
@@ -626,10 +960,10 @@ import { engineScheduler } from '../lib/engineScheduler';
           {:else}
             <div class="dropzone-prompt">
               <div class="drop-title">
-                <span class="swiss-bullet"></span>
+                <span class="accent-dot"></span>
                 <span>DROP IMAGE OR CLICK TO BROWSE</span>
               </div>
-              <div class="drop-sub">2560 × 1440 · 1223 × 2700 · PNG / JPG / WEBP</div>
+              <div class="drop-sub">PNG / JPG / WEBP · ANY ASPECT RATIO</div>
             </div>
           {/if}
         </div>
@@ -638,22 +972,16 @@ import { engineScheduler } from '../lib/engineScheduler';
 
         <div class="upload-fields">
           <div class="field-group">
-            <label class="field-label" for="artLabelInput">ARTWORK LABEL</label>
+            <label class="field-label" for="artLabelInput">TITLE</label>
             <input
               id="artLabelInput"
               bind:this={labelInputEl}
               bind:value={uploadTitle}
-              class="swiss-input"
+              class="glass-input"
               type="text"
               placeholder="UNTITLED STUDY"
-              maxlength="48"
+              maxlength="64"
               autocomplete="off"
-              onkeydown={(e) => {
-                if (e.key === 'Enter' && uploadFile && !uploadBusy) {
-                  e.preventDefault();
-                  void confirmHangArtwork();
-                }
-              }}
             />
           </div>
           <div class="field-group">
@@ -661,34 +989,34 @@ import { engineScheduler } from '../lib/engineScheduler';
             <input
               id="artYearInput"
               bind:value={uploadYear}
-              class="swiss-input"
+              class="glass-input"
               type="text"
-              maxlength="4"
+              maxlength="8"
               autocomplete="off"
-              onkeydown={(e) => {
-                if (e.key === 'Enter' && uploadFile && !uploadBusy) {
-                  e.preventDefault();
-                  void confirmHangArtwork();
-                }
-              }}
             />
           </div>
         </div>
 
         <div class="field-group">
-          <span class="field-label">ROOM</span>
-          <div class="room-select-row">
-            {#each ROOMS as rm}
-              <button
-                type="button"
-                class="ui-btn"
-                class:active={uploadRoom === rm}
-                onclick={() => (uploadRoom = rm)}
-              >
-                <span>{rm}</span><span class="red-dot"></span>
-              </button>
+          <label class="field-label" for="artDescInput">DESCRIPTION (OPTIONAL)</label>
+          <textarea
+            id="artDescInput"
+            bind:value={uploadDescription}
+            class="glass-textarea"
+            rows="2"
+            maxlength="2000"
+            placeholder="Curatorial note, medium, or provenance…"
+          ></textarea>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="uploadDestSelect">DESTINATION</label>
+          <select id="uploadDestSelect" class="glass-select" bind:value={uploadRoom}>
+            {#each rooms as rm (rm.code)}
+              <option value={rm.code}>Room {rm.code} · {rm.name}</option>
             {/each}
-          </div>
+            <option value={GALLERY_CLOSET_ROOM}>Closet (2D Storage — Zero 3D)</option>
+          </select>
         </div>
 
         <div class="upload-actions">
@@ -699,296 +1027,105 @@ import { engineScheduler } from '../lib/engineScheduler';
             disabled={!uploadFile || uploadBusy}
             onclick={confirmHangArtwork}
           >
-            <span class="swiss-bullet"></span>
-            <span>{uploadBusy ? 'HANGING…' : 'HANG WORK'}</span>
+            {uploadBusy
+              ? 'SAVING…'
+              : uploadRoom === GALLERY_CLOSET_ROOM
+                ? 'STORE IN CLOSET'
+                : 'HANG IN ROOM'}
           </button>
         </div>
       </div>
     </div>
   {/if}
 
-  <!-- Edit Hung Artwork Modal -->
+  <!-- Edit Label, Description & Move Placement Modal -->
   {#if editingItem}
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
-      <div class="upload-sheet">
-        <div class="upload-header">
-          <span id="editModalTitle">EDIT ARTWORK</span>
-          <button type="button" class="action-secondary" onclick={closeEditModal}>ESC</button>
-        </div>
+    <GalleryEditModal
+      item={editingItem}
+      {rooms}
+      busy={editBusy || confirmBusy}
+      onSaveDetails={handleSaveDetails}
+      onRequestMove={requestMoveArtwork}
+      onRequestDelete={() => editingItem && requestDeleteArtwork(editingItem)}
+      onClose={closeEditModal}
+    />
+  {/if}
 
-        <div class="upload-fields">
-          <div class="field-group">
-            <label class="field-label" for="editLabelInput">ARTWORK LABEL</label>
-            <input id="editLabelInput" bind:value={editTitle} class="swiss-input" type="text" maxlength="48" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="editYearInput">YEAR</label>
-            <input id="editYearInput" bind:value={editYear} class="swiss-input" type="text" maxlength="4" />
-          </div>
-        </div>
-
-        <div class="field-group">
-          <span class="field-label">ROOM</span>
-          <div class="room-select-row">
-            {#each ROOMS as rm}
-              <button
-                type="button"
-                class="ui-btn"
-                class:active={editRoom === rm}
-                onclick={() => (editRoom = rm)}
-              >
-                <span>{rm}</span><span class="red-dot"></span>
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <div class="upload-actions">
-          <button
-            type="button"
-            class="action-secondary danger"
-            onclick={() => editingItem && removeArtwork(editingItem.id, editingItem.title)}
-          >
-            DELETE WORK
-          </button>
-          <div class="edit-right-btns">
-            <button type="button" class="action-secondary" onclick={closeEditModal}>CANCEL</button>
-            <button type="button" class="action-primary" disabled={editBusy} onclick={saveEditedArtwork}>
-              <span class="swiss-bullet"></span>
-              <span>{editBusy ? 'SAVING…' : 'SAVE'}</span>
+  <!-- Confirmation Modal (Move to Room / Move to Closet / Delete Artwork / Delete Room) -->
+  {#if confirmDialog}
+    <div class="modal-backdrop confirm-layer" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <div class="confirm-card">
+        {#if confirmDialog.kind === 'move'}
+          <h3 id="confirmTitle" class="confirm-title">
+            {confirmDialog.targetRoom === GALLERY_CLOSET_ROOM
+              ? 'Move to Closet?'
+              : `Move to Room ${confirmDialog.targetRoom}?`}
+          </h3>
+          <p class="confirm-body">
+            Move <strong>{confirmDialog.item.title}</strong> to
+            <strong>{confirmDialog.targetLabel}</strong> and re-balance the gallery?
+          </p>
+          <div class="confirm-actions">
+            <button type="button" class="action-secondary" disabled={confirmBusy} onclick={closeConfirmDialog}>
+              CANCEL
+            </button>
+            <button type="button" class="action-primary" disabled={confirmBusy} onclick={executeConfirmDialog}>
+              {confirmBusy ? 'MOVING…' : 'CONFIRM MOVE'}
             </button>
           </div>
-        </div>
+        {:else if confirmDialog.kind === 'delete_art'}
+          <h3 id="confirmTitle" class="confirm-title">Delete Artwork?</h3>
+          <p class="confirm-body">
+            Permanently remove <strong>{confirmDialog.item.title}</strong> from your gallery and disk? This cannot be undone.
+          </p>
+          <div class="confirm-actions">
+            <button type="button" class="action-secondary" disabled={confirmBusy} onclick={closeConfirmDialog}>
+              CANCEL
+            </button>
+            <button type="button" class="action-danger" disabled={confirmBusy} onclick={executeConfirmDialog}>
+              {confirmBusy ? 'DELETING…' : 'DELETE'}
+            </button>
+          </div>
+        {:else if confirmDialog.kind === 'delete_room'}
+          <h3 id="confirmTitle" class="confirm-title">Delete Room {confirmDialog.room.code}?</h3>
+          <p class="confirm-body">
+            Delete <strong>{confirmDialog.room.name}</strong>?
+            {#if confirmDialog.count > 0}
+              Its <strong>{confirmDialog.count}</strong> artwork(s) will be safely moved to
+              <strong>Closet</strong> (never deleted).
+            {:else}
+              This room has no artworks inside.
+            {/if}
+          </p>
+          <div class="confirm-actions">
+            <button type="button" class="action-secondary" disabled={confirmBusy} onclick={closeConfirmDialog}>
+              CANCEL
+            </button>
+            <button type="button" class="action-danger" disabled={confirmBusy} onclick={executeConfirmDialog}>
+              {confirmBusy ? 'DELETING…' : 'DELETE ROOM'}
+            </button>
+          </div>
+        {/if}
       </div>
     </div>
   {/if}
 
-  <!-- Dedicated Gallery Sub-Settings Drawer (separate from Juno global Settings, persisted to data/juno.db) -->
-  <aside class="settings-panel" class:open={settingsOpen} aria-label="Gallery Sub-Settings">
-    <div class="settings-header">
-      <span>GALLERY SETTINGS</span>
-      <button type="button" class="action-secondary" onclick={() => (settingsOpen = false)}>ESC</button>
-    </div>
-
-    <!-- 1. Atmosphere & Display -->
-    <div class="settings-section">
-      <div class="settings-section-title">ATMOSPHERE &amp; DISPLAY</div>
-
-      <div class="setting-row">
-        <span class="setting-label">GALLERY THEME</span>
-        <div class="choice-row">
-          <button
-            type="button"
-            class="ui-btn"
-            class:active={settings.atmosphere === 'swiss_white'}
-            onclick={() => setAtmosphere('swiss_white')}
-          >
-            <span>SWISS WHITE</span><span class="red-dot"></span>
-          </button>
-          <button
-            type="button"
-            class="ui-btn"
-            class:active={settings.atmosphere === 'match_theme'}
-            onclick={() => setAtmosphere('match_theme')}
-          >
-            <span>MATCH JUNO</span><span class="red-dot"></span>
-          </button>
-        </div>
-      </div>
-
-      <div class="setting-row-inline">
-        <span class="setting-label">ZEN / FULLSCREEN</span>
-        <button
-          type="button"
-          class="swiss-toggle"
-          class:on={settings.zen_mode}
-          onclick={() => applyAndSaveSettings({ zen_mode: !settings.zen_mode }, true)}
-        >
-          <span class="toggle-dot"></span>
-          <span>{settings.zen_mode ? 'ON' : 'OFF'}</span>
-        </button>
-      </div>
-
-      <div class="setting-row-inline">
-        <span class="setting-label">SHOW SAMPLE COLLECTION</span>
-        <button
-          type="button"
-          class="swiss-toggle"
-          class:on={settings.show_samples}
-          onclick={() => applyAndSaveSettings({ show_samples: !settings.show_samples }, true)}
-        >
-          <span class="toggle-dot"></span>
-          <span>{settings.show_samples ? 'ON' : 'OFF'}</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- 2. Ray-Traced Reflection & Floor -->
-    <div class="settings-section">
-      <div class="settings-section-title">RAY-TRACED REFLECTION &amp; FLOOR</div>
-
-      <div class="setting-row-inline">
-        <span class="setting-label">PLANAR RAY-TRACE</span>
-        <button
-          type="button"
-          class="swiss-toggle"
-          class:on={settings.raytrace_enabled}
-          onclick={() => applyAndSaveSettings({ raytrace_enabled: !settings.raytrace_enabled }, true)}
-        >
-          <span class="toggle-dot"></span>
-          <span>{settings.raytrace_enabled ? 'ON' : 'OFF'}</span>
-        </button>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-row-inline">
-          <span class="setting-label">REFLECTION INTENSITY</span>
-          <span class="setting-value">{settings.reflect_strength}%</span>
-        </div>
-        <input
-          class="swiss-range"
-          type="range"
-          min="0"
-          max="100"
-          step="1"
-          value={settings.reflect_strength}
-          oninput={(e) =>
-            applyAndSaveSettings({ reflect_strength: Number((e.currentTarget as HTMLInputElement).value) })}
-        />
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-row-inline">
-          <span class="setting-label">SURFACE GLOSS BLUR</span>
-          <span class="setting-value">{settings.marble_roughness}%</span>
-        </div>
-        <input
-          class="swiss-range"
-          type="range"
-          min="0"
-          max="100"
-          step="1"
-          value={settings.marble_roughness}
-          oninput={(e) =>
-            applyAndSaveSettings({ marble_roughness: Number((e.currentTarget as HTMLInputElement).value) })}
-        />
-      </div>
-
-      <div class="setting-row-inline">
-        <span class="setting-label">FLOOR SURFACE</span>
-        <button
-          type="button"
-          class="swiss-toggle"
-          class:on={settings.floor_visible}
-          onclick={() => applyAndSaveSettings({ floor_visible: !settings.floor_visible }, true)}
-        >
-          <span class="toggle-dot"></span>
-          <span>{settings.floor_visible ? 'ON' : 'OFF'}</span>
-        </button>
-      </div>
-
-      <div class="setting-row">
-        <span class="setting-label">MARBLE FINISH</span>
-        <div class="choice-row">
-          {#each (['CARRARA', 'TRAVERTINE', 'NERO'] as GalleryMarbleStyle[]) as style}
-            <button
-              type="button"
-              class="ui-btn"
-              class:active={settings.marble_style === style}
-              onclick={() => applyAndSaveSettings({ marble_style: style }, true)}
-            >
-              <span>{style === 'TRAVERTINE' ? 'STONE' : style}</span><span class="red-dot"></span>
-            </button>
-          {/each}
-        </div>
-      </div>
-    </div>
-
-    <!-- 3. Physics & Optics -->
-    <div class="settings-section">
-      <div class="settings-section-title">PHYSICS &amp; OPTICS</div>
-
-      <div class="setting-row">
-        <div class="setting-row-inline">
-          <span class="setting-label">FABRIC MOTION</span>
-          <span class="setting-value">{settings.fabric_strength}%</span>
-        </div>
-        <input
-          class="swiss-range"
-          type="range"
-          min="0"
-          max="150"
-          step="5"
-          value={settings.fabric_strength}
-          oninput={(e) =>
-            applyAndSaveSettings({ fabric_strength: Number((e.currentTarget as HTMLInputElement).value) })}
-        />
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-row-inline">
-          <span class="setting-label">OPTICAL FOV</span>
-          <span class="setting-value">{settings.base_fov}°</span>
-        </div>
-        <input
-          class="swiss-range"
-          type="range"
-          min="36"
-          max="60"
-          step="1"
-          value={settings.base_fov}
-          oninput={(e) => applyAndSaveSettings({ base_fov: Number((e.currentTarget as HTMLInputElement).value) })}
-        />
-      </div>
-
-      <div class="setting-row">
-        <span class="setting-label">DEFAULT SPATIAL MODE</span>
-        <div class="choice-row wrap">
-          {#each MODES as m}
-            <button
-              type="button"
-              class="ui-btn"
-              class:active={settings.default_mode === m}
-              onclick={() => {
-                engine?.setMode(m);
-                applyAndSaveSettings({ default_mode: m }, true);
-              }}
-            >
-              <span>{m}</span><span class="red-dot"></span>
-            </button>
-          {/each}
-        </div>
-      </div>
-    </div>
-
-    <!-- 4. Rooms & Reset -->
-    <div class="settings-section">
-      <div class="settings-section-title">ROOMS &amp; RESET</div>
-      {#each ROOMS as rm}
-        <div class="field-group compact">
-          <label class="field-label" for="roomName-{rm}">ROOM {rm}</label>
-          <input
-            id="roomName-{rm}"
-            class="swiss-input small"
-            type="text"
-            maxlength="64"
-            value={settings.room_names[rm]}
-            onchange={(e) => {
-              const val = (e.currentTarget as HTMLInputElement).value.trim();
-              if (val) {
-                applyAndSaveSettings({ room_names: { ...settings.room_names, [rm]: val } }, true);
-              }
-            }}
-          />
-        </div>
-      {/each}
-    </div>
-
-    <div class="settings-footer">
-      <button type="button" class="action-secondary" onclick={handleResetDefaults}>RESET GALLERY DEFAULTS</button>
-      <span class="footer-tag">RT-PLANAR</span>
-    </div>
-  </aside>
+  <!-- Dedicated Gallery-Only Sub-Settings Drawer -->
+  <GallerySubSettings
+    open={settingsOpen}
+    {settings}
+    activeMode={hud.mode}
+    {rooms}
+    {roomItemCounts}
+    onClose={() => (settingsOpen = false)}
+    onSelectMode={(m) => engine?.setMode(m)}
+    onUpdateSettings={applyAndSaveSettings}
+    onSelectAtmosphere={setAtmosphere}
+    onCreateRoom={handleCreateRoom}
+    onRenameRoom={handleRenameRoom}
+    onRequestDeleteRoom={requestDeleteRoom}
+    onResetDefaults={handleResetDefaults}
+  />
 </section>
 
 <style>
@@ -1004,7 +1141,7 @@ import { engineScheduler } from '../lib/engineScheduler';
     color: var(--g-ink);
     font-family: system-ui, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif;
     user-select: none;
-    transition: left 240ms ease, background-color 300ms ease;
+    transition: left 240ms ease, background-color 260ms ease;
   }
 
   .gallery-shell.zen {
@@ -1027,56 +1164,150 @@ import { engineScheduler } from '../lib/engineScheduler';
     cursor: grab;
   }
 
+  .canvas-host.hidden-canvas {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   .canvas-host:active {
     cursor: grabbing;
   }
 
-  .swiss-ui {
+  .hud-bar {
     position: absolute;
-    z-index: 20;
+    z-index: 22;
     font-size: 11px;
     font-weight: 500;
-    letter-spacing: 0.2em;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
     font-variant-numeric: tabular-nums;
     pointer-events: none;
   }
 
   .top-left {
-    top: 22px;
-    left: 28px;
+    top: 16px;
+    left: 22px;
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 14px;
+    pointer-events: auto;
   }
 
-  .brand-title {
-    font-weight: 700;
+  .tab-switcher {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--g-veil);
+    border: 1px solid var(--g-line);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  .tab-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--g-muted);
+    transition: all 160ms ease;
+  }
+
+  .tab-pill:hover {
     color: var(--g-ink);
-    pointer-events: auto;
-    letter-spacing: 0.2em;
-    padding: 0;
+  }
+
+  .tab-pill.active {
+    background: var(--brand);
+    color: var(--brand-ink);
+  }
+
+  .tab-badge {
+    font-size: 9.5px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, currentColor 18%, transparent);
   }
 
   .room-subtitle {
     color: var(--g-muted);
-    font-weight: 400;
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.18em;
+    pointer-events: none;
+  }
+
+  @media (max-width: 960px) {
+    .room-subtitle {
+      display: none;
+    }
   }
 
   .top-right {
-    top: 22px;
-    right: 40px;
+    top: 16px;
+    right: 28px;
     display: flex;
     align-items: center;
-    gap: 18px;
+    gap: 14px;
     pointer-events: auto;
   }
 
+  .room-pills {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--g-veil);
+    border: 1px solid var(--g-line);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    max-width: 360px;
+    overflow-x: auto;
+  }
+
+  .hud-icon-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .hud-icon-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--g-ink);
+    background: var(--g-veil);
+    border: 1px solid var(--g-line);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transition: all 160ms ease;
+  }
+
+  .hud-icon-btn:hover {
+    border-color: var(--g-accent);
+  }
+
+  .hud-icon-btn.active {
+    background: var(--brand);
+    color: var(--brand-ink);
+    border-color: var(--brand);
+  }
+
   .bottom-left {
-    bottom: 22px;
-    left: 28px;
+    bottom: 18px;
+    left: 24px;
     color: var(--g-muted);
-    font-size: 10px;
+    font-size: 9.5px;
     transition: opacity 400ms ease;
   }
 
@@ -1085,28 +1316,29 @@ import { engineScheduler } from '../lib/engineScheduler';
   }
 
   .bottom-right {
-    bottom: 22px;
-    right: 40px;
+    bottom: 16px;
+    right: 34px;
     display: flex;
     align-items: center;
-    gap: 18px;
+    gap: 14px;
     pointer-events: auto;
   }
 
   .ui-btn {
     background: transparent;
     color: var(--g-muted);
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.2em;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
     font-variant-numeric: tabular-nums;
     display: inline-flex;
     flex-direction: column;
     align-items: center;
-    gap: 5px;
-    padding: 4px 2px;
-    transition: color 200ms ease;
+    gap: 4px;
+    padding: 3px 2px;
+    transition: color 180ms ease;
+    flex-shrink: 0;
   }
 
   .ui-btn:hover,
@@ -1114,106 +1346,22 @@ import { engineScheduler } from '../lib/engineScheduler';
     color: var(--g-ink);
   }
 
-  .red-dot {
+  .dot-ind {
     width: 4px;
     height: 4px;
     border-radius: 50%;
     background-color: var(--g-accent);
     opacity: 0;
-    transition: opacity 200ms ease;
+    transition: opacity 180ms ease;
   }
 
-  .ui-btn.active .red-dot {
+  .ui-btn.active .dot-ind {
     opacity: 1;
   }
 
-  /* 3D-Tracked Floating Swiss Bullet Label */
-  .bullet-label {
-    position: absolute;
-    top: 0;
-    left: 0;
-    z-index: 18;
-    pointer-events: none;
-    opacity: 0;
-    transform: translate(-50%, 0);
-    transition: opacity 220ms ease;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
-  }
-
-  :global(.bullet-label.visible) {
-    opacity: 1;
-  }
-
-  .bullet-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: var(--g-ink);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .swiss-bullet {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background-color: var(--g-accent);
-    flex-shrink: 0;
-  }
-
-  .bullet-year {
-    color: var(--g-muted);
-    font-weight: 400;
-  }
-
-  .bullet-room {
-    font-size: 9px;
-    font-weight: 500;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: var(--g-muted);
-  }
-
-  .bullet-actions {
-    margin-top: 4px;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    pointer-events: auto;
-  }
-
-  .bullet-act-btn {
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.2em;
-    color: var(--g-ink);
-    padding: 2px 4px;
-  }
-
-  .bullet-act-btn:hover {
-    color: var(--g-accent);
-  }
-
-  .bullet-act-btn.danger:hover {
-    color: #e30613;
-  }
-
-  .bullet-sep {
-    color: var(--g-muted);
-    font-size: 10px;
-  }
-
-  /* Far-Right Micro-Tick Index */
   .tick-index {
     position: absolute;
-    right: 14px;
+    right: 12px;
     top: 50%;
     transform: translateY(-50%);
     z-index: 20;
@@ -1221,7 +1369,7 @@ import { engineScheduler } from '../lib/engineScheduler';
     flex-direction: column;
     align-items: flex-end;
     gap: 6px;
-    max-height: 70%;
+    max-height: 68%;
     overflow-y: auto;
   }
 
@@ -1235,7 +1383,7 @@ import { engineScheduler } from '../lib/engineScheduler';
     width: 8px;
     height: 1.5px;
     background-color: var(--g-line);
-    transition: width 200ms ease, background-color 200ms ease;
+    transition: width 180ms ease, background-color 180ms ease;
   }
 
   .tick-item:hover .tick-bar {
@@ -1265,7 +1413,14 @@ import { engineScheduler } from '../lib/engineScheduler';
     gap: 10px;
   }
 
-  /* Drag & Drop Veil */
+  .accent-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: var(--g-accent);
+    flex-shrink: 0;
+  }
+
   .drop-overlay {
     position: absolute;
     inset: 0;
@@ -1277,10 +1432,10 @@ import { engineScheduler } from '../lib/engineScheduler';
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 14px;
+    gap: 12px;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 220ms ease;
+    transition: opacity 200ms ease;
   }
 
   .drop-overlay.active {
@@ -1293,20 +1448,18 @@ import { engineScheduler } from '../lib/engineScheduler';
     gap: 10px;
     font-size: 12px;
     font-weight: 600;
-    letter-spacing: 0.24em;
+    letter-spacing: 0.22em;
     text-transform: uppercase;
     color: var(--g-ink);
   }
 
   .drop-sub {
     font-size: 10px;
-    letter-spacing: 0.2em;
+    letter-spacing: 0.18em;
     text-transform: uppercase;
     color: var(--g-muted);
-    font-variant-numeric: tabular-nums;
   }
 
-  /* Hang & Edit Modals */
   .modal-backdrop {
     position: absolute;
     inset: 0;
@@ -1317,15 +1470,58 @@ import { engineScheduler } from '../lib/engineScheduler';
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 24px;
+    padding: 20px;
   }
 
-  .upload-sheet {
+  .modal-backdrop.confirm-layer {
+    z-index: 60;
+  }
+
+  .upload-sheet,
+  .confirm-card {
     width: 100%;
     max-width: 520px;
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    border: 1px solid var(--g-line);
+    border-radius: 16px;
+    padding: 22px 24px;
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 16px;
+    color: var(--g-ink);
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.28);
+  }
+
+  .confirm-card {
+    max-width: 420px;
+    gap: 12px;
+  }
+
+  .confirm-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .confirm-body {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--g-muted);
+  }
+
+  .confirm-body strong {
+    color: var(--g-ink);
+  }
+
+  .confirm-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 6px;
   }
 
   .upload-header {
@@ -1333,109 +1529,90 @@ import { engineScheduler } from '../lib/engineScheduler';
     align-items: center;
     justify-content: space-between;
     font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: var(--g-ink);
+    font-weight: 700;
+    letter-spacing: 0.2em;
   }
 
   .upload-dropzone {
-    position: relative;
     width: 100%;
-    min-height: 200px;
-    max-height: 260px;
+    min-height: 170px;
+    max-height: 230px;
+    border-radius: 12px;
+    border: 1px dashed var(--g-line);
     background: var(--g-drop);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 10px;
     cursor: pointer;
     overflow: hidden;
-    padding: 18px;
+    padding: 14px;
   }
 
   .upload-dropzone img {
     max-width: 100%;
-    max-height: 220px;
+    max-height: 200px;
     width: auto;
     height: auto;
     object-fit: contain;
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+    border-radius: 6px;
   }
 
   .dropzone-prompt {
-    text-align: center;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 8px;
+    text-align: center;
   }
 
   .upload-meta {
     font-size: 10px;
-    letter-spacing: 0.18em;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
     color: var(--g-muted);
-    font-variant-numeric: tabular-nums;
   }
 
   .upload-fields {
     display: grid;
-    grid-template-columns: 1fr 96px;
-    gap: 20px;
+    grid-template-columns: 1fr 100px;
+    gap: 14px;
   }
 
   .field-group {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-  }
-
-  .field-group.compact {
-    gap: 4px;
+    gap: 6px;
   }
 
   .field-label {
-    font-size: 9px;
-    font-weight: 500;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
     color: var(--g-muted);
   }
 
-  .swiss-input {
-    background: transparent;
-    border-bottom: 1px solid var(--g-line);
-    padding: 8px 0;
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+  .glass-input,
+  .glass-textarea,
+  .glass-select {
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    border: 1px solid var(--g-line);
+    border-radius: 9px;
+    padding: 8px 11px;
+    font-size: 12.5px;
     color: var(--g-ink);
-    font-variant-numeric: tabular-nums;
     outline: none;
+    font-family: inherit;
   }
 
-  .swiss-input.small {
-    padding: 5px 0;
-    font-size: 10.5px;
+  .glass-textarea {
+    resize: vertical;
   }
 
-  .swiss-input:focus {
-    border-bottom-color: var(--g-accent);
-  }
-
-  .room-select-row,
-  .choice-row {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-  }
-
-  .choice-row.wrap {
-    flex-wrap: wrap;
-    gap: 12px;
+  .glass-input:focus,
+  .glass-textarea:focus,
+  .glass-select:focus {
+    border-color: var(--g-accent);
   }
 
   .upload-actions {
@@ -1445,205 +1622,45 @@ import { engineScheduler } from '../lib/engineScheduler';
     margin-top: 4px;
   }
 
-  .edit-right-btns {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-  }
-
   .action-primary {
-    color: var(--g-ink);
+    padding: 8px 16px;
+    border-radius: 9px;
     font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 0;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    color: var(--brand-ink);
+    background: var(--brand);
   }
 
   .action-primary:disabled {
-    opacity: 0.3;
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .action-danger {
+    padding: 8px 16px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    color: #ffffff;
+    background: #c92626;
+  }
+
+  .action-danger:disabled {
+    opacity: 0.4;
     cursor: not-allowed;
   }
 
   .action-secondary {
     color: var(--g-muted);
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
-    padding: 6px 0;
-  }
-
-  .action-secondary:hover {
-    color: var(--g-ink);
-  }
-
-  .action-secondary.danger:hover {
-    color: #e30613;
-  }
-
-  /* Dedicated Gallery Sub-Settings Drawer */
-  .settings-panel {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 348px;
-    max-width: 92vw;
-    z-index: 45;
-    background: var(--g-veil);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border-left: 1px solid var(--g-line);
-    padding: 24px 28px;
-    display: flex;
-    flex-direction: column;
-    gap: 22px;
-    overflow-y: auto;
-    transform: translateX(100%);
-    opacity: 0;
-    pointer-events: none;
-    transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
-  }
-
-  .settings-panel.open {
-    transform: translateX(0);
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .settings-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: var(--g-ink);
-  }
-
-  .settings-section {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .settings-section-title {
-    font-size: 9px;
-    font-weight: 600;
-    letter-spacing: 0.24em;
-    text-transform: uppercase;
-    color: var(--g-muted);
-  }
-
-  .setting-row {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .setting-row-inline {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .setting-label {
-    font-size: 10px;
-    font-weight: 500;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: var(--g-ink);
-  }
-
-  .setting-value {
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 600;
     letter-spacing: 0.16em;
-    font-variant-numeric: tabular-nums;
-    color: var(--g-accent);
+    padding: 6px 4px;
   }
 
-  .swiss-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
-    color: var(--g-muted);
-    padding: 4px 0;
-  }
-
-  .swiss-toggle.on {
+  .action-secondary:hover:not(:disabled) {
     color: var(--g-ink);
-  }
-
-  .toggle-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--g-line);
-    transition: background-color 200ms ease;
-  }
-
-  .swiss-toggle.on .toggle-dot {
-    background: var(--g-accent);
-  }
-
-  input[type='range'].swiss-range {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 100%;
-    height: 2px;
-    background: var(--g-line);
-    outline: none;
-    cursor: pointer;
-  }
-
-  input[type='range'].swiss-range::-webkit-slider-thumb {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--g-accent);
-    cursor: pointer;
-  }
-
-  .settings-footer {
-    margin-top: auto;
-    padding-top: 12px;
-    border-top: 1px solid var(--g-line);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .footer-tag {
-    font-size: 9.5px;
-    letter-spacing: 0.18em;
-    color: var(--g-muted);
-  }
-
-  @media (max-width: 640px) {
-    .room-subtitle,
-    .bottom-left {
-      display: none;
-    }
-    .top-right,
-    .bottom-right {
-      right: 26px;
-      gap: 12px;
-    }
-    .upload-fields {
-      grid-template-columns: 1fr;
-    }
   }
 </style>
